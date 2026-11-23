@@ -1,7 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getBlogPostsLocal, saveBlogPostLocal } from "@/lib/localDb";
+import { EDITORIAL_DRAFTS } from "@/lib/editorialDrafts";
 
 export const dynamic = "force-dynamic";
+
+function mergeEditorialDrafts(localPosts: any[], publishedSlugs: Set<string>): any[] {
+  const bySlug = new Map<string, any>();
+
+  for (const draft of EDITORIAL_DRAFTS as any[]) {
+    if (draft?.slug && !publishedSlugs.has(draft.slug)) {
+      bySlug.set(draft.slug, draft);
+    }
+  }
+
+  for (const lp of localPosts || []) {
+    const key = lp?.slug || lp?.id;
+    if (!key) continue;
+    if (lp?.slug && publishedSlugs.has(lp.slug)) continue;
+    bySlug.set(key, { ...bySlug.get(key), ...lp });
+  }
+
+  return Array.from(bySlug.values());
+}
 
 export async function GET() {
   try {
@@ -69,9 +89,14 @@ export async function GET() {
         };
       });
 
-      // Se abbiamo post salvati localmente (es. bozze approvate dall'ecosistema), integrali
+      // Se abbiamo bozze editoriali o post salvati localmente, mettili in testa evitando duplicati con WP live
       const localPosts = getBlogPostsLocal();
-      const combined = [...localPosts, ...formattedPosts.filter((wpP: any) => !localPosts.some(lp => lp.slug === wpP.slug))];
+      const publishedSlugs = new Set<string>(
+        formattedPosts.filter((wpP: any) => wpP.stato === "pubblicato" && wpP.slug).map((wpP: any) => wpP.slug)
+      );
+      const activeDrafts = mergeEditorialDrafts(localPosts, publishedSlugs);
+      const draftSlugs = new Set<string>(activeDrafts.map((d: any) => d.slug).filter(Boolean));
+      const combined = [...activeDrafts, ...formattedPosts.filter((wpP: any) => !draftSlugs.has(wpP.slug))];
 
       return NextResponse.json({ success: true, posts: combined });
     }
@@ -79,9 +104,9 @@ export async function GET() {
     console.warn("Avviso interrogazione WP REST API:", error.message);
   }
 
-  // Fallback con post locali
+  // Fallback con bozze editoriali + post locali
   const localPosts = getBlogPostsLocal();
-  return NextResponse.json({ success: true, posts: localPosts });
+  return NextResponse.json({ success: true, posts: mergeEditorialDrafts(localPosts, new Set()) });
 }
 
 export async function POST(request: NextRequest) {
@@ -139,6 +164,29 @@ export async function POST(request: NextRequest) {
           break;
         case "quote":
           htmlContent += `<!-- wp:quote -->\n<blockquote class="wp-block-quote"><p>${b.text || ""}</p><cite>${b.author || "La Terra degli Aranci"}</cite></blockquote>\n<!-- /wp:quote -->\n\n`;
+          break;
+        case "list":
+          if (Array.isArray(b.items) && b.items.length > 0) {
+            const lis = b.items
+              .filter((item: string) => String(item || "").trim().length > 0)
+              .map((item: string) => `<!-- wp:list-item -->\n<li>${item}</li>\n<!-- /wp:list-item -->`)
+              .join("\n");
+            if (lis) {
+              htmlContent += `<!-- wp:list -->\n<ul class="wp-block-list">\n${lis}\n</ul>\n<!-- /wp:list -->\n\n`;
+            }
+          }
+          break;
+        case "table":
+          if (Array.isArray(b.headers) || Array.isArray(b.rows)) {
+            const thead = Array.isArray(b.headers) && b.headers.length > 0
+              ? `<thead><tr>${b.headers.map((h: string) => `<th>${h || ""}</th>`).join("")}</tr></thead>`
+              : "";
+            const tbody = Array.isArray(b.rows) && b.rows.length > 0
+              ? `<tbody>${b.rows.map((r: string[]) => `<tr>${(Array.isArray(r) ? r : []).map((c: string) => `<td>${c || ""}</td>`).join("")}</tr>`).join("")}</tbody>`
+              : "";
+            const figcaption = b.caption ? `<figcaption class="wp-element-caption">${b.caption}</figcaption>` : "";
+            htmlContent += `<!-- wp:table -->\n<figure class="wp-block-table"><table>${thead}${tbody}</table>${figcaption}</figure>\n<!-- /wp:table -->\n\n`;
+          }
           break;
         case "faq":
           if (Array.isArray(b.faqs) && b.faqs.length > 0) {

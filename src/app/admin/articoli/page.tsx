@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { EDITORIAL_DRAFTS } from "@/lib/editorialDrafts";
 
 interface FAQItem {
   question: string;
@@ -9,9 +10,12 @@ interface FAQItem {
 
 interface ContentBlock {
   id: string;
-  type: "paragraph" | "heading" | "image" | "quote" | "faq";
+  type: "paragraph" | "heading" | "image" | "quote" | "faq" | "table" | "list";
   text?: string;
   items?: string[];
+  headers?: string[];
+  rows?: string[][];
+  caption?: string;
   url?: string;
   alt?: string;
   author?: string;
@@ -47,118 +51,8 @@ interface WPMediaItem {
 }
 
 export default function BlogApprovalAdminPage() {
-  // BOZZA UFFICIALE WORDPRESS DI MARIO & ROBERTO CON SEO RANK MATH & AI FAQ INTEGRATE
-  const [posts, setPosts] = useState<BlogPost[]>([
-    {
-      id: "bozza-vegano-ufficiale",
-      titolo: "Menù di Matrimonio Vegano: Idee e Tendenze Eco-Chic",
-      slug: "menu-matrimonio-vegano-idee-tendenze-eco-chic",
-      estratto: "Scegliere un menù di matrimonio vegano non è più solo una semplice alternativa alimentare, ma una vera e propria dichiarazione di stile. Sempre più coppie desiderano che il giorno del loro 'sì' sia un riflesso profondo dei propri valori.",
-      immagine: "https://laterradegliaranci.it/wp-content/uploads/2025/01/73dc0729e7c1e25df7e0fb1625acd89f.jpg",
-      categoria: "I Menù & Gastronomia Gourmet (Bozza WP)",
-      stato: "in_revisione",
-      dataCreazione: "11 Agosto 2026",
-      autore: "Roberto Sola & Redazione TDA",
-      // Rank Math SEO Defaults
-      focusKeyword: "matrimonio vegano napoli",
-      seoTitle: "Menù di Matrimonio Vegano a Napoli | La Terra degli Aranci",
-      seoDescription: "Scopri come organizzare un banchetto di nozze 100% vegetale ed eco-chic a La Terra degli Aranci tra le colline del Vomero. Cucina interna e materie prime a Km0.",
-      rankMathScore: 92,
-      blocks: [
-        {
-          id: "b1",
-          type: "paragraph",
-          text: "Scegliere un menù di matrimonio vegano non è più solo una semplice alternativa alimentare, ma una vera e propria dichiarazione di stile. Sempre più coppie desiderano che il giorno del loro 'sì' sia un riflesso profondo dei propri valori: un inno all'amore che abbracci anche il rispetto per la natura e per l'ambiente circostante."
-        },
-        {
-          id: "b2",
-          type: "paragraph",
-          text: "Organizzare un banchetto di nozze 100% vegetale significa offrire agli ospiti un'esperienza sensoriale innovativa. A <b>La Terra degli Aranci</b> non ci limitiamo a offrire un menù, ma abbracciamo quella che amiamo chiamare <b>Sostenibilità Sensoriale</b>: un modo di vivere l'evento in armonia con la natura, con le persone e con i 6.000 mq di agrumeto che ci circondano tra le colline del Vomero e Posillipo."
-        },
-        {
-          id: "b3",
-          type: "heading",
-          text: "La Sostenibilità Sensoriale e il Km0"
-        },
-        {
-          id: "b4",
-          type: "paragraph",
-          text: "La chiave per un menù vegano di successo risiede nella qualità assoluta delle materie prime e nella filiera corta. Potendo contare sulla nostra cucina interna e su una brigata di chef residenti, il nostro lavoro nasce esclusivamente per l'evento, senza i compromessi dei catering esterni. Questo ci permette di selezionare verdure di stagione, erbe aromatiche fresche e prodotti locali selezionati accuratamente (pur non avendo un orto interno, ci affidiamo alle migliori filiere corte del territorio)."
-        },
-        {
-          id: "b5",
-          type: "image",
-          url: "https://laterradegliaranci.it/wp-content/uploads/2025/01/73dc0729e7c1e25df7e0fb1625acd89f.jpg",
-          alt: "Banchetto Vegano d'Autore La Terra degli Aranci"
-        },
-        {
-          id: "b6",
-          type: "paragraph",
-          text: "Dall'aperitivo nel <b>Giardino delle Promesse</b>, con finger food creativi e angoli gastronomici rivisitati (come le classiche montanarine e calzoncini napoletani in chiave 100% plant-based), fino ai primi piatti che reinventano la grande tradizione. E per combattere lo spreco alimentare, offriamo soluzioni eleganti come l'esclusivo <b>angolo Doggy Bag</b>, nel pieno rispetto della sicurezza alimentare."
-        },
-        {
-          id: "b7",
-          type: "heading",
-          text: "Un'esperienza che unisce tutti gli ospiti"
-        },
-        {
-          id: "b8",
-          type: "paragraph",
-          text: "Il timore di molti futuri sposi è che un menù privo di derivati animali possa non incontrare i gusti degli ospiti più legati alla tradizione. Come amiamo ripetere sempre alle nostre coppie: <i>non dovete convincere i vostri parenti che il menù vegano sia diverso: dovete far vivere loro un pranzo così buono, ricco e raffinato da far dimenticare ogni pregiudizio</i>."
-        },
-        {
-          id: "b9",
-          type: "quote",
-          text: "Il nostro menu vegano nasce dal desiderio di trasformare la semplicita della natura in un'esperienza elegante, inclusiva e ricca di emozione.",
-          author: "La Terra degli Aranci"
-        },
-        {
-          id: "b10",
-          type: "heading",
-          text: "La Wedding Cake e il Finale a Impatto Zero"
-        },
-        {
-          id: "b11",
-          type: "image",
-          url: "https://laterradegliaranci.it/wp-content/uploads/2025/01/c42f8af69b00ef4678797b3b0241ac2e.jpg",
-          alt: "Dettaglio Piatto Gourmet della Tradizione Vegana"
-        },
-        {
-          id: "b12",
-          type: "paragraph",
-          text: "Il gran finale non è da meno. Dopo aver degustato l'autentico Arancello, Limoncello o Mandarinetto prodotti esclusivamente con gli agrumi biologici del nostro parco, si passa alla torta. La torta nuziale vegana unisce alta pasticceria vegetale, estetica scenografica e ritualità emozionale. Le nostre proposte garantiscono un taglio della torta mozzafiato, mantenendo intatto l'impegno etico degli sposi."
-        },
-        {
-          id: "b13",
-          type: "paragraph",
-          text: "Celebrare il proprio amore rispettando il pianeta è il massimo dell'eleganza. Se sognate un ricevimento che unisca la bellezza di un'oasi verde nel cuore di Napoli a una proposta culinaria eticamente ineccepibile, la nostra direttrice eventi e la wedding planner interna vi aspettano per costruire un progetto su misura."
-        },
-        {
-          id: "b14",
-          type: "paragraph",
-          text: "<b>Contattateci per visitare La Terra degli Aranci e iniziare a progettare il vostro matrimonio eco-chic.</b>"
-        },
-        {
-          id: "b15-faq",
-          type: "faq",
-          faqs: [
-            {
-              question: "È possibile richiedere un menù 100% vegano a La Terra degli Aranci?",
-              answer: "Certamente. La Terra degli Aranci dispone di una cucina interna con chef residenti specializzati in alta pasticceria e banquetting vegano ed eco-chic, senza ricorrere a catering esterni."
-            },
-            {
-              question: "Come viene gestita la torta nuziale per un matrimonio vegano?",
-              answer: "Realizziamo scenografiche Wedding Cake 100% plant-based nate dalla nostra pasticceria interna, abbinate ai liquori biologici del parco (Arancello e Limoncello TDA)."
-            },
-            {
-              question: "Gli ospiti non vegani apprezzeranno il menù?",
-              answer: "Sì, la nostra filosofia di Sostenibilità Sensoriale punta su ricette ricche, ingredienti freschi a Km0 e sapori della tradizione mediterranea rivisitati, capaci di conquistare anche gli invitati più tradizionalisti."
-            }
-          ]
-        }
-      ]
-    }
-  ]);
+  // BOZZE EDITORIALI GEO DI MARIO & ROBERTO CON RANK MATH SEO & AI FAQ INTEGRATE
+  const [posts, setPosts] = useState<BlogPost[]>(EDITORIAL_DRAFTS as BlogPost[]);
 
   const [selectedPost, setSelectedPost] = useState<BlogPost | null>(null);
   const [isEditing, setIsEditing] = useState(false);
@@ -193,9 +87,10 @@ export default function BlogApprovalAdminPage() {
           if (data.posts && data.posts.length > 0) {
             setPosts((prev) => {
               const map = new Map<string, BlogPost>();
-              prev.forEach((p) => map.set(p.id, p));
+              prev.forEach((p) => map.set(p.slug || p.id, p));
               data.posts.forEach((p: any) => {
-                map.set(p.id, { ...map.get(p.id), ...p });
+                const key = p.slug || p.id;
+                map.set(key, { ...map.get(key), ...p });
               });
               return Array.from(map.values());
             });
@@ -306,15 +201,19 @@ export default function BlogApprovalAdminPage() {
   };
 
   // Block Manipulation Functions
-  const handleAddBlock = (type: "paragraph" | "heading" | "image" | "quote" | "faq", indexInsertAfter: number) => {
+  const handleAddBlock = (type: "paragraph" | "heading" | "image" | "quote" | "faq" | "table" | "list", indexInsertAfter: number) => {
     const newBlock: ContentBlock = {
       id: "blk-" + Date.now() + Math.random().toString(36).substring(2, 5),
       type,
-      text: type === "heading" ? "Nuovo Titolo di Sezione" : type === "quote" ? "Citazione in evidenza..." : "Scrivi qui il testo del nuovo paragrafo...",
+      text: type === "heading" ? "Nuovo Titolo di Sezione" : type === "quote" ? "Citazione in evidenza..." : (type === "paragraph" ? "Scrivi qui il testo del nuovo paragrafo..." : undefined),
       author: type === "quote" ? "La Terra degli Aranci" : undefined,
       url: type === "image" ? "https://laterradegliaranci.it/wp-content/uploads/2025/01/73dc0729e7c1e25df7e0fb1625acd89f.jpg" : undefined,
+      items: type === "list" ? ["<b>Punto chiave:</b> Dettaglio operativo..."] : undefined,
+      caption: type === "table" ? "Tabella comparativa" : undefined,
+      headers: type === "table" ? ["Aspetto", "Dettaglio"] : undefined,
+      rows: type === "table" ? [["Voce 1", "Descrizione 1"]] : undefined,
       faqs: type === "faq" ? [
-        { question: "Quali opzioni vegane offre La Terra degli Aranci?", answer: "Offriamo menù 100% plant-based curati dalla pasticceria e dalla cucina interna." }
+        { question: "Domanda frequente...", answer: "Risposta chiara e diretta..." }
       ] : undefined
     };
 
@@ -823,6 +722,50 @@ export default function BlogApprovalAdminPage() {
                         </div>
                       );
                     }
+                    if (b.type === "table" && (b.headers || b.rows)) {
+                      return (
+                        <div key={b.id} style={{ margin: "1rem 0", overflowX: "auto", borderRadius: "16px", border: "1px solid #eee7de", background: "#ffffff" }}>
+                          {b.caption && (
+                            <div style={{ padding: "0.75rem 1rem", background: "#faf8f5", borderBottom: "1px solid #eee7de", fontWeight: 700, fontSize: "0.9rem", color: "#514d48" }}>
+                              📊 {b.caption}
+                            </div>
+                          )}
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.92rem", textAlign: "left" }}>
+                            {b.headers && b.headers.length > 0 && (
+                              <thead>
+                                <tr style={{ background: "#fcf6ed", borderBottom: "2px solid #e58c2c" }}>
+                                  {b.headers.map((h, hIdx) => (
+                                    <th key={hIdx} style={{ padding: "0.75rem 1rem", color: "#1e1b18", fontWeight: 700 }}>
+                                      {h}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                            )}
+                            {b.rows && b.rows.length > 0 && (
+                              <tbody>
+                                {b.rows.map((row, rIdx) => (
+                                  <tr key={rIdx} style={{ borderBottom: "1px solid #f0ede8", background: rIdx % 2 === 1 ? "#faf8f5" : "#ffffff" }}>
+                                    {row.map((cell, cIdx) => (
+                                      <td key={cIdx} style={{ padding: "0.75rem 1rem", color: "#2c2a27", lineHeight: 1.5 }} dangerouslySetInnerHTML={{ __html: cell }} />
+                                    ))}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            )}
+                          </table>
+                        </div>
+                      );
+                    }
+                    if (b.type === "list" && Array.isArray(b.items)) {
+                      return (
+                        <ul key={b.id} style={{ margin: "0.5rem 0", paddingLeft: "1.5rem", display: "flex", flexDirection: "column", gap: "0.6rem", color: "#2c2a27", fontSize: "1.03rem", lineHeight: 1.7 }}>
+                          {b.items.map((item, iIdx) => (
+                            <li key={iIdx} dangerouslySetInnerHTML={{ __html: item }} />
+                          ))}
+                        </ul>
+                      );
+                    }
                     if (b.type === "faq" && b.faqs) {
                       return (
                         <div key={b.id} style={{ background: "#f0fdf4", border: "1.5px solid #bbf7d0", borderRadius: "20px", padding: "1.8rem", margin: "2rem 0" }}>
@@ -1033,12 +976,12 @@ export default function BlogApprovalAdminPage() {
                       
                       {/* Controls Bar Blocco */}
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.6rem", borderBottom: "1px solid #f0ede8", paddingBottom: "0.5rem" }}>
-                        <span style={{ fontSize: "0.75rem", fontWeight: 800, textTransform: "uppercase", color: block.type === "heading" ? "#e58c2c" : block.type === "image" ? "#166534" : block.type === "quote" ? "#0284c7" : block.type === "faq" ? "#15803d" : "#4b5563" }}>
-                          {block.type === "heading" ? "📌 Titolo Sezione (H3)" : block.type === "image" ? "🖼️ Blocco Foto" : block.type === "quote" ? "💬 Citazione in Evidenza" : block.type === "faq" ? "❓ FAQ Schema per AI" : "📝 Paragrafo"}
+                        <span style={{ fontSize: "0.75rem", fontWeight: 800, textTransform: "uppercase", color: block.type === "heading" ? "#e58c2c" : block.type === "image" ? "#166534" : block.type === "quote" ? "#0284c7" : block.type === "faq" ? "#15803d" : block.type === "table" ? "#9333ea" : block.type === "list" ? "#0f766e" : "#4b5563" }}>
+                          {block.type === "heading" ? "📌 Titolo Sezione (H2)" : block.type === "image" ? "🖼️ Blocco Foto" : block.type === "quote" ? "💬 Citazione in Evidenza" : block.type === "faq" ? "❓ FAQ Schema per AI" : block.type === "table" ? "📊 Tabella Comparativa GEO" : block.type === "list" ? "📋 Elenco Puntato" : "📝 Paragrafo"}
                         </span>
 
                         <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
-                          {block.type !== "image" && block.type !== "faq" && (
+                          {block.type !== "image" && block.type !== "faq" && block.type !== "table" && block.type !== "list" && (
                             <>
                               <button
                                 type="button"
@@ -1094,6 +1037,78 @@ export default function BlogApprovalAdminPage() {
                           onChange={(e) => handleUpdateBlockText(block.id, e.target.value)}
                           style={{ width: "100%", padding: "0.7rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.95rem", lineHeight: 1.6, fontStyle: "italic", background: "#f0fdf4" }}
                         />
+                      )}
+
+                      {block.type === "list" && (
+                        <div>
+                          <small style={{ color: "#666", display: "block", marginBottom: "0.35rem" }}>Un punto elenco per riga (supporta tag HTML come &lt;b&gt;...&lt;/b&gt;):</small>
+                          <textarea
+                            rows={Math.max(3, (block.items || []).length)}
+                            value={(block.items || []).join("\n")}
+                            onChange={(e) => {
+                              const nextItems = e.target.value.split("\n");
+                              setEditBlocks(prev => prev.map(b => b.id === block.id ? { ...b, items: nextItems } : b));
+                            }}
+                            style={{ width: "100%", padding: "0.7rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.92rem", lineHeight: 1.6, fontFamily: "inherit" }}
+                          />
+                        </div>
+                      )}
+
+                      {block.type === "table" && (
+                        <div style={{ background: "#faf8f5", padding: "0.9rem", borderRadius: "10px", border: "1px solid #eee7de" }}>
+                          <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.25rem" }}>Titolo / Didascalia Tabella</label>
+                          <input
+                            type="text"
+                            value={block.caption || ""}
+                            onChange={(e) => setEditBlocks(prev => prev.map(b => b.id === block.id ? { ...b, caption: e.target.value } : b))}
+                            style={{ width: "100%", padding: "0.45rem 0.6rem", borderRadius: "6px", border: "1px solid #ddd", fontSize: "0.88rem", marginBottom: "0.7rem" }}
+                          />
+                          <div style={{ overflowX: "auto" }}>
+                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+                              {Array.isArray(block.headers) && (
+                                <thead>
+                                  <tr>
+                                    {block.headers.map((h, hIdx) => (
+                                      <th key={hIdx} style={{ padding: "0.25rem" }}>
+                                        <input
+                                          type="text"
+                                          value={h}
+                                          onChange={(e) => {
+                                            const nextHeaders = [...(block.headers || [])];
+                                            nextHeaders[hIdx] = e.target.value;
+                                            setEditBlocks(prev => prev.map(b => b.id === block.id ? { ...b, headers: nextHeaders } : b));
+                                          }}
+                                          style={{ width: "100%", padding: "0.4rem", borderRadius: "6px", border: "1px solid #e58c2c", fontWeight: 700, background: "#fcf6ed" }}
+                                        />
+                                      </th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                              )}
+                              {Array.isArray(block.rows) && (
+                                <tbody>
+                                  {block.rows.map((row, rIdx) => (
+                                    <tr key={rIdx}>
+                                      {row.map((cell, cIdx) => (
+                                        <td key={cIdx} style={{ padding: "0.25rem" }}>
+                                          <input
+                                            type="text"
+                                            value={cell}
+                                            onChange={(e) => {
+                                              const nextRows = (block.rows || []).map((r, i) => i === rIdx ? r.map((c, j) => j === cIdx ? e.target.value : c) : r);
+                                              setEditBlocks(prev => prev.map(b => b.id === block.id ? { ...b, rows: nextRows } : b));
+                                            }}
+                                            style={{ width: "100%", padding: "0.4rem", borderRadius: "6px", border: "1px solid #ddd", background: "#fff" }}
+                                          />
+                                        </td>
+                                      ))}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              )}
+                            </table>
+                          </div>
+                        </div>
                       )}
 
                       {block.type === "faq" && block.faqs && (
@@ -1171,6 +1186,20 @@ export default function BlogApprovalAdminPage() {
                           style={{ background: "#f0f9ff", border: "1px dashed #bae6fd", color: "#0284c7", padding: "0.3rem 0.8rem", borderRadius: "20px", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
                         >
                           💬 Citazione Qui
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddBlock("list", idx)}
+                          style={{ background: "#f0fdfa", border: "1px dashed #99f6e4", color: "#0f766e", padding: "0.3rem 0.8rem", borderRadius: "20px", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                        >
+                          📋 Lista Qui
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAddBlock("table", idx)}
+                          style={{ background: "#faf5ff", border: "1px dashed #e9d5ff", color: "#7e22ce", padding: "0.3rem 0.8rem", borderRadius: "20px", fontSize: "0.75rem", fontWeight: 600, cursor: "pointer" }}
+                        >
+                          📊 Tabella Qui
                         </button>
                         <button
                           type="button"
