@@ -117,14 +117,14 @@ export const ContractPdfTemplate = ({
   // Art. 4-bis (Wedding): Tariffario (Allegato A) e Scheda di Conferma dei Servizi (Allegato B).
   const servizi4bis: string[] = isEn
     ? [
-        "The Client declares to have received and reviewed the document entitled “La Terra degli Aranci – Price list of wedding reception services”, attached to this agreement as an integral part thereof.",
+        "The Client declares to have received and reviewed the document entitled “La Terra degli Aranci – 2026 Price list of wedding reception services”, attached to this agreement as an integral part thereof.",
         "Signing the Price List does not entail the automatic booking of the additional services listed therein, which the Client may select at a later time, after signing this agreement.",
         "The selected additional services shall be identified by means of a dedicated Service Confirmation Form, which shall list the requested services, their prices and any update to the total amount of the reception.",
         "Once signed by the Client, by Santo Stefano S.r.l. and by Iovino Banqueting S.r.l., the Service Confirmation Form shall become an integral and substantial part of this agreement and a supplement thereto, without the need to enter into a new contract.",
         "Only the services expressly selected and signed by the Client shall be due, in addition to those already provided for in this agreement.",
       ]
     : [
-        "Il Cliente dichiara di aver ricevuto e preso visione del documento denominato “La Terra degli Aranci – Tariffario dei servizi del ricevimento di matrimonio”, allegato al presente contratto quale parte integrante dello stesso.",
+        "Il Cliente dichiara di aver ricevuto e preso visione del documento denominato “La Terra degli Aranci – Tariffario 2026 dei servizi del ricevimento di matrimonio”, allegato al presente contratto quale parte integrante dello stesso.",
         "La sottoscrizione del Tariffario non comporta l'automatica prenotazione dei servizi accessori ivi indicati, la cui eventuale scelta potrà essere effettuata dal Cliente successivamente alla sottoscrizione del presente contratto.",
         "I servizi accessori prescelti saranno individuati mediante apposita Scheda di Conferma dei Servizi, nella quale saranno riportati i servizi richiesti, i relativi prezzi e l'eventuale aggiornamento dell'importo complessivo del ricevimento.",
         "La Scheda di Conferma dei Servizi, una volta sottoscritta dal Cliente, da Santo Stefano S.r.l. e da Iovino Banqueting S.r.l., costituirà parte integrante e sostanziale del presente contratto e integrazione dello stesso, senza necessità di stipulare un nuovo contratto.",
@@ -134,14 +134,14 @@ export const ContractPdfTemplate = ({
   // Stessa disciplina per il contratto Eventi (Conduttore, Tariffario generale dei servizi).
   const servizi4bisEventi: string[] = isEn
     ? [
-        "The Lessee declares to have received and reviewed the document entitled “La Terra degli Aranci – Price list of services”, attached to this agreement as an integral part thereof.",
+        "The Lessee declares to have received and reviewed the document entitled “La Terra degli Aranci – 2026 Price list of services”, attached to this agreement as an integral part thereof.",
         "Signing the Price List does not entail the automatic booking of the additional services listed therein, which the Lessee may select at a later time, after signing this agreement.",
         "The selected additional services shall be identified by means of a dedicated Service Confirmation Form, which shall list the requested services, their prices and any update to the total amount of the event.",
         "Once signed by the Lessee, by Santo Stefano S.r.l. and by Iovino Banqueting S.r.l., the Service Confirmation Form shall become an integral and substantial part of this agreement and a supplement thereto, without the need to enter into a new contract.",
         "Only the services expressly selected and signed by the Lessee shall be due, in addition to those already provided for in this agreement.",
       ]
     : [
-        "Il Conduttore dichiara di aver ricevuto e preso visione del documento denominato “La Terra degli Aranci – Tariffario dei servizi”, allegato al presente contratto quale parte integrante dello stesso.",
+        "Il Conduttore dichiara di aver ricevuto e preso visione del documento denominato “La Terra degli Aranci – Tariffario 2026 dei servizi”, allegato al presente contratto quale parte integrante dello stesso.",
         "La sottoscrizione del Tariffario non comporta l'automatica prenotazione dei servizi accessori ivi indicati, la cui eventuale scelta potrà essere effettuata dal Conduttore successivamente alla sottoscrizione del presente contratto.",
         "I servizi accessori prescelti saranno individuati mediante apposita Scheda di Conferma dei Servizi, nella quale saranno riportati i servizi richiesti, i relativi prezzi e l'eventuale aggiornamento dell'importo complessivo dell'evento.",
         "La Scheda di Conferma dei Servizi, una volta sottoscritta dal Conduttore, da Santo Stefano S.r.l. e da Iovino Banqueting S.r.l., costituirà parte integrante e sostanziale del presente contratto e integrazione dello stesso, senza necessità di stipulare un nuovo contratto.",
@@ -309,12 +309,12 @@ export const ContractPdfTemplate = ({
               </Text>
               <Text>
                 {isEn ? "1st deposit (earnest money) upon signing" : "1° acconto (caparra confirmatoria) alla firma"}: {formatEuro(caparraPdf)}{' '}
-                — {isEn ? "payment method" : "metodo di pagamento"}: {mezzoAnticipoPdf}
+                — {isEn ? "payment method" : "metodo di pagamento"}: {mezzoAnticipoPdf} (Santo Stefano S.r.l. — IBAN IT10 D030 3203 4100 1000 0000 169)
               </Text>
               {secondoAccontoPdf > 0 ? (
                 <Text>
                   {isEn ? "2nd deposit 6 months before the event" : "2° acconto a -6 mesi dall’evento"}: {formatEuro(secondoAccontoPdf)}{' '}
-                  — {isEn ? "payment method" : "metodo di pagamento"}: {mezzoSecondoPdf}
+                  — {isEn ? "payment method" : "metodo di pagamento"}: {mezzoSecondoPdf} (Iovino Banqueting S.r.l. — IBAN IT35 A062 3003 5460 0006 3938 176)
                 </Text>
               ) : null}
               <Text>
@@ -434,7 +434,7 @@ export const ContractPdfTemplate = ({
               {isEn ? "First Deposit (earnest money) upon signing:" : "Primo Acconto (caparra confirmatoria) alla firma:"} {formatEuro(caparraPdf)} — {isEn ? "payment method" : "metodo di pagamento"}: {mezzoAnticipoPdf}.{' '}
               {isEn ? "Bank transfer to Santo Stefano srl (Iban IT10D0303203410010000000169)." : "Bonifico alla Santo Stefano srl (Iban IT10D0303203410010000000169)."}{'\n'}
               {secondoAccontoPdf > 0
-                ? `${isEn ? "Second deposit 6 months before the event:" : "Secondo acconto a -6 mesi dall’evento:"} ${formatEuro(secondoAccontoPdf)} — ${isEn ? "payment method" : "metodo di pagamento"}: ${mezzoSecondoPdf}.${'\n'}`
+                ? `${isEn ? "Second deposit 6 months before the event:" : "Secondo acconto a -6 mesi dall’evento:"} ${formatEuro(secondoAccontoPdf)} — ${isEn ? "payment method" : "metodo di pagamento"}: ${mezzoSecondoPdf} (Iovino Banqueting S.r.l. — IBAN IT35 A062 3003 5460 0006 3938 176).${'\n'}`
                 : ''}
               {isEn ? "Balance on the day of the event:" : "Saldo il giorno dell’evento:"} {formatEuro(saldoPdf)} — {isEn ? "payment method" : "metodo di pagamento"}: {mezzoSaldoPdf}.
             </Text>
@@ -474,15 +474,15 @@ export const ContractPdfTemplate = ({
           </Text>
           <Text style={styles.annexSubtitle}>
             {isEn
-              ? `La Terra degli Aranci – Price list of ${isWedding ? 'wedding reception ' : ''}services`
-              : `La Terra degli Aranci – Tariffario dei servizi${isWedding ? ' del ricevimento di matrimonio' : ''}`}
+              ? `La Terra degli Aranci – 2026 Price list of ${isWedding ? 'wedding reception ' : ''}services`
+              : `La Terra degli Aranci – Tariffario 2026 dei servizi${isWedding ? ' del ricevimento di matrimonio' : ''}`}
           </Text>
         </View>
 
         <Text style={[styles.paragraph, { fontSize: 10 }]}>
           {isEn
-            ? "Summary of the official services available in addition to those already included in the agreement. Prices are official list prices, VAT excluded, and “from” indicates the starting price of each service. The signature of this Annex is for acknowledgement only and does not entail the booking of any service: the services chosen will be listed exclusively in the Service Confirmation Form (Art. 4-bis)."
-            : "Elenco riassuntivo dei servizi ufficiali disponibili in aggiunta a quanto già previsto dal contratto. I prezzi sono quelli del listino ufficiale, IVA esclusa, e “da” indica il prezzo di partenza di ciascun servizio. La sottoscrizione del presente Allegato avviene per sola presa visione e non comporta la prenotazione di alcun servizio: i servizi scelti saranno riportati esclusivamente nella Scheda di Conferma dei Servizi (Art. 4-bis)."}
+            ? "Summary of the official services available in addition to those already included in the agreement. All prices are official 2026 list prices, net of VAT, and “from” indicates the starting price of each service. Prices for supplementary services may be subject to external changes beyond our control (regulatory changes, market fluctuations, supplier price updates). The signature of this Annex is for acknowledgement only and does not entail the booking of any service: the services chosen will be listed exclusively in the Service Confirmation Form (Art. 4-bis)."
+            : "Elenco riassuntivo dei servizi ufficiali disponibili in aggiunta a quanto già previsto dal contratto. I prezzi si intendono al netto dell'IVA e “da” indica il prezzo di partenza di ciascun servizio. I prezzi dei servizi supplementari possono subire variazioni per cause esterne indipendenti dalla nostra volontà (variazioni normative, oscillazioni di mercato, aggiornamento tariffari dei fornitori). La sottoscrizione del presente Allegato avviene per sola presa visione e non comporta la prenotazione di alcun servizio: i servizi scelti saranno riportati esclusivamente nella Scheda di Conferma dei Servizi (Art. 4-bis)."}
         </Text>
 
         {TARIFFARIO_GROUPS.map((group) => (

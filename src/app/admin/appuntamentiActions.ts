@@ -7,8 +7,13 @@ import {
   updateAppointmentLocal,
   updateAppointmentStatusLocal,
   deleteAppointmentLocal,
+  getAppointmentLocal,
   type Appointment,
 } from "@/lib/localDb";
+import {
+  pushAppointmentToGCal,
+  deleteEntityFromGCal,
+} from "@/lib/calendarSyncEngine";
 
 /** Stati ammessi per un appuntamento. */
 const VALID_STATES: Appointment["stato"][] = [
@@ -83,6 +88,7 @@ export async function createAppointmentAction(
     }
 
     const appointment = createAppointmentLocal(data);
+    await pushAppointmentToGCal(appointment).catch(() => undefined);
 
     const intestatario = [appointment.nome, appointment.cognome].filter(Boolean).join(" ").trim();
     logBlackboxAction({
@@ -126,6 +132,13 @@ export async function updateAppointmentStatusAction(
     const updated = updateAppointmentStatusLocal(id, stato);
     if (!updated) return { success: false, error: "Appuntamento non trovato." };
 
+    const refreshed = getAppointmentLocal(id);
+    if (refreshed) {
+      await pushAppointmentToGCal(refreshed).catch(() => undefined);
+    } else if (stato === "annullato") {
+      await deleteEntityFromGCal("appointment", id).catch(() => undefined);
+    }
+
     logBlackboxAction({
       category: "LEAD_VISITA",
       actor: "Segreteria TDA",
@@ -158,6 +171,8 @@ export async function updateAppointmentAction(
 
     const updated = updateAppointmentLocal(id, input);
     if (!updated) return { success: false, error: "Appuntamento non trovato." };
+
+    await pushAppointmentToGCal(updated).catch(() => undefined);
 
     const intestatario = [updated.nome, updated.cognome].filter(Boolean).join(" ").trim();
     logBlackboxAction({
@@ -194,6 +209,8 @@ export async function deleteAppointmentAction(id: string): Promise<{ success: bo
 
     const deleted = deleteAppointmentLocal(id);
     if (!deleted) return { success: false, error: "Appuntamento non trovato." };
+
+    await deleteEntityFromGCal("appointment", id).catch(() => undefined);
 
     logBlackboxAction({
       category: "LEAD_VISITA",

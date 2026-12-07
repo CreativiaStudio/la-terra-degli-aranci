@@ -265,13 +265,15 @@ export default function ContractServicesAnnex({ lang = "it" }: { lang?: Lang }) 
         )}
       </div>
 
-      {/* Allegato A — Tariffario Ufficiale dei Servizi */}
+      {/* Allegato A — Tariffario Ufficiale 2026 dei Servizi */}
       <div style={annexHeaderStyle}>
         <h4 style={annexTitleStyle}>
-          📄 {isIt ? "Allegato A — Tariffario Ufficiale dei Servizi" : "Annex A — Official Services Price List"}
+          📄 {isIt ? "Allegato A — Tariffario Ufficiale 2026 dei Servizi" : "Annex A — Official 2026 Services Price List"}
         </h4>
         <p style={{ margin: "0.35rem 0 0", color: "#807261", fontSize: "0.8rem" }}>
-          {isIt ? "Preso in visione dal Cliente" : "Acknowledged for information by the Client"}
+          {isIt
+            ? "Tariffario Ufficiale 2026 (al netto dell'IVA, soggetto a variazioni esterne per i servizi supplementari) • Preso in visione dal Cliente"
+            : "Official 2026 Price List (net of VAT, supplementary services subject to external updates) • Acknowledged for information by the Client"}
         </p>
       </div>
 

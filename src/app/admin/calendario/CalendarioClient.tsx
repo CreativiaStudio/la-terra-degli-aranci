@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import type { CSSProperties } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -25,6 +25,7 @@ import {
   associateGCalAction,
   syncGCalLiveAction,
   disconnectGCalAction,
+  dismissGCalAnomalyAction,
 } from "./gcalActions";
 
 export interface RegisteredClientOption {
@@ -50,7 +51,21 @@ interface CalendarioClientProps {
     connected: boolean;
     email?: string;
     last_synced_at?: string;
+    selected_calendars?: Array<{ id: string; summary: string; role?: string; primary?: boolean }>;
+    webhook_channels?: Array<{ calendarId: string; expiration: number }>;
   };
+  gcalAnomalies?: Array<{
+    id: string;
+    entityType: string;
+    entityId: string;
+    gcalEventId: string;
+    calendarId: string;
+    summary: string;
+    eventDate?: string;
+    detectedAt: string;
+    reason: string;
+    dismissed?: boolean;
+  }>;
   initialBannerMessage?: string;
   registeredClients?: RegisteredClientOption[];
 }
@@ -98,7 +113,7 @@ interface CalendarEvent {
   hasIncompleteData?: boolean;
   /** Evento amici: slot occupato con preventivo-promemoria, senza contratto formale. */
   isAmici?: boolean;
-  location?: 'laterradegliaranci' | 'villa_pagodina' | 'sala_bianca' | 'sala_tufo';
+  location?: 'laterradegliaranci' | 'villa_pagodina' | 'sala_bianca' | 'sala_tufo' | 'giardino';
 }
 
 const COLOR_SIGNED_SEMI = "#15803d"; // verde — semi-esclusiva confermata
@@ -945,7 +960,8 @@ function buildEvents(
   // --- Eventi importati da Google Calendar (Ibridi TDA & Villa Pagodina) ---
   (gcalEvents || []).forEach((g) => {
     if (!g || !g.start) return;
-    const isVerbal = Boolean(g.is_verbal_confirmation);
+    const isAppointment = g.event_kind === "appuntamento";
+    const isVerbal = Boolean(g.is_verbal_confirmation) && !isAppointment;
     const loc = g.location || "laterradegliaranci";
     const data = String(g.start).slice(0, 10);
     const ora = g.start.includes("T") ? g.start.slice(11, 16) : "12:00";
@@ -957,14 +973,14 @@ function buildEvents(
       id: String(g.id),
       title: g.summary,
       clientName,
-      tipo: loc === "villa_pagodina" ? "villa_pagodina" : "privato",
-      status: isVerbal ? "opzione" : "confermato",
+      tipo: isAppointment ? "visita" : loc === "villa_pagodina" ? "villa_pagodina" : (g.tipo_evento || "privato"),
+      status: isAppointment ? "visita" : isVerbal ? "opzione" : "confermato",
       data,
       ora,
       turno,
       invitati: 0,
       importo: 0,
-      sala: loc,
+      sala: loc === "giardino" ? "giardino_agrumeto" : loc,
       note: g.description || `Sincronizzato da Google Calendar (${g.summary})`,
       isPending: isVerbal,
       isGCal: true,
@@ -1424,6 +1440,7 @@ export default function CalendarioClient({
   initialMonth,
   gcalEvents = [],
   gcalAuth,
+  gcalAnomalies = [],
   initialBannerMessage,
   registeredClients = [],
 }: CalendarioClientProps) {
@@ -1442,6 +1459,9 @@ export default function CalendarioClient({
   const [eventsList, setEventsList] = useState<CalendarEvent[]>(() =>
     buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents)
   );
+  useEffect(() => {
+    setEventsList(buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents));
+  }, [quotes, signedPdfs, pendingContracts, quickOptions, gcalEvents]);
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [editForm, setEditForm] = useState<CalendarEvent | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -1559,9 +1579,20 @@ export default function CalendarioClient({
     );
   }, [registeredClients, optClientSearch]);
 
-  // Google Calendar OAuth: stato sincronizzazione live
+  // Google Calendar OAuth: stato sincronizzazione live e anomalie
   const [isSyncingGCal, setIsSyncingGCal] = useState(false);
   const [syncMsg, setSyncMsg] = useState(initialBannerMessage || "");
+  const [dismissingAnomalyId, setDismissingAnomalyId] = useState<string | null>(null);
+
+  const handleDismissAnomaly = async (anomalyId: string) => {
+    setDismissingAnomalyId(anomalyId);
+    try {
+      await dismissGCalAnomalyAction(anomalyId);
+      router.refresh();
+    } finally {
+      setDismissingAnomalyId(null);
+    }
+  };
 
   const handleSyncLive = async () => {
     if (isSyncingGCal) return;
@@ -2261,26 +2292,49 @@ export default function CalendarioClient({
         ) : (
           <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.9rem", justifyContent: "space-between", minWidth: 0 }}>
             <div style={{ flex: "1 1 320px", minWidth: 0 }}>
-              <span
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.4rem",
-                  fontSize: "0.78rem",
-                  fontWeight: 800,
-                  color: "#166534",
-                  background: "#dcfce7",
-                  border: "1px solid #86efac",
-                  borderRadius: "999px",
-                  padding: "3px 10px",
-                }}
-              >
-                🟢 Google Calendar Connesso (segreteriatda@gmail.com)
-              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.4rem",
+                    fontSize: "0.78rem",
+                    fontWeight: 800,
+                    color: "#166534",
+                    background: "#dcfce7",
+                    border: "1px solid #86efac",
+                    borderRadius: "999px",
+                    padding: "3px 10px",
+                  }}
+                >
+                  🟢 Google Calendar Connesso ({gcalAuth.email || "segreteriatda@gmail.com"})
+                </span>
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.35rem",
+                    fontSize: "0.74rem",
+                    fontWeight: 700,
+                    color: "#1e40af",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    borderRadius: "999px",
+                    padding: "3px 10px",
+                  }}
+                >
+                  {gcalAuth.webhook_channels && gcalAuth.webhook_channels.length > 0
+                    ? "⚡ Bidirezionale · Push in tempo reale"
+                    : "🔄 Bidirezionale · Auto-sync"}
+                </span>
+              </div>
               <div style={{ marginTop: "0.45rem", fontSize: "0.84rem", color: "#514d48", fontWeight: 600 }}>
                 Ultimo sync: <strong>{formatSyncDate(gcalAuth.last_synced_at)}</strong>
-                {gcalAuth.email && gcalAuth.email !== "segreteriatda@gmail.com" && (
-                  <> · Account: <strong>{gcalAuth.email}</strong></>
+                {gcalAuth.selected_calendars && gcalAuth.selected_calendars.length > 0 && (
+                  <>
+                    {" · "}Calendari:{" "}
+                    <strong>{gcalAuth.selected_calendars.map((c) => c.summary).join(", ")}</strong>
+                  </>
                 )}
               </div>
             </div>
@@ -2352,6 +2406,65 @@ export default function CalendarioClient({
           🏷️ Gli <strong>Eventi Amici</strong> occupano lo slot con preventivo-promemoria: nessun contratto
           formale viene generato.
         </div>
+
+        {gcalAnomalies.length > 0 && (
+          <div
+            role="alert"
+            style={{
+              marginTop: "0.85rem",
+              padding: "0.75rem 0.95rem",
+              borderRadius: "12px",
+              background: "#fffbeb",
+              border: "1.5px solid #f59e0b",
+              color: "#78350f",
+              fontSize: "0.82rem",
+            }}
+          >
+            <div style={{ fontWeight: 800, marginBottom: "0.45rem" }}>
+              ⚠️ Eventi del gestionale non più presenti su Google Calendar ({gcalAnomalies.length}):
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+              {gcalAnomalies.map((anom) => (
+                <div
+                  key={anom.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.6rem",
+                    flexWrap: "wrap",
+                    background: "#ffffff",
+                    border: "1px solid #fde68a",
+                    borderRadius: "8px",
+                    padding: "0.45rem 0.7rem",
+                  }}
+                >
+                  <span>
+                    <strong>{anom.summary}</strong>
+                    {anom.eventDate ? ` · ${anom.eventDate}` : ""} (rimosso su Google Calendar)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={dismissingAnomalyId === anom.id}
+                    onClick={() => handleDismissAnomaly(anom.id)}
+                    style={{
+                      padding: "0.3rem 0.65rem",
+                      borderRadius: "7px",
+                      border: "1px solid #d97706",
+                      background: "#fef3c7",
+                      color: "#92400e",
+                      fontWeight: 700,
+                      fontSize: "0.75rem",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {dismissingAnomalyId === anom.id ? "Chiusura…" : "Ho verificato / Chiudi avviso"}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* WIDGET: VERIFICA RAPIDA DISPONIBILITÀ DATA PER GLI SPOSI */}

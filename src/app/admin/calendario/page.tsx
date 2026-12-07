@@ -5,9 +5,11 @@ import {
   getPendingContractsLocal,
   getQuickCalendarOptionsLocal,
   getStore,
-  getGoogleCalendarAuthLocal,
 } from "@/lib/localDb";
-import { getOrSeedGCalEvents } from "@/lib/calendarSyncEngine";
+import {
+  ensureGCalFreshSync,
+  getOrSeedGCalEvents,
+} from "@/lib/calendarSyncEngine";
 import CalendarioClient, { type RegisteredClientOption } from "./CalendarioClient";
 
 export const dynamic = "force-dynamic";
@@ -41,7 +43,13 @@ export default async function CalendarioPage({
   } else if (params?.gcal_error) {
     if (params.gcal_error === "missing_client_id" || params.gcal_error === "missing_credentials") {
       gcalBannerMessage =
-        "ℹ️ In attesa dell'abilitazione credenziali Google OAuth da parte di Roberto (GOOGLE_CLIENT_ID e SECRET per segreteriatda@gmail.com). Il sistema opera regolarmente con il motore di matching ibrido e gli eventi locali salvati.";
+        "ℹ️ Configurazione OAuth Google lato server non ancora completata: impostare GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET nelle variabili d'ambiente. Il sistema opera con gli eventi locali salvati.";
+    } else if (params.gcal_error === "invalid_oauth_state") {
+      gcalBannerMessage =
+        "⚠️ Sessione di autorizzazione Google scaduta o non valida. Riprova cliccando su Connetti Google Calendar.";
+    } else if (params.gcal_error === "missing_refresh_token") {
+      gcalBannerMessage =
+        "⚠️ Google non ha rilasciato il token permanente. Rimuovi l'accesso precedente su Google Account e riconnetti.";
     } else {
       gcalBannerMessage = `⚠️ Connessione Google Calendar non completata (${params.gcal_error}).`;
     }
@@ -53,14 +61,15 @@ export default async function CalendarioPage({
   const store = getStore();
   const signedContracts = (store.signed_contracts || []).filter(Boolean);
 
-  const [quotesRaw, signedPdfs, supabaseClients, openDayData] = await Promise.all([
+  const [quotesRaw, signedPdfs, supabaseClients, openDayData, freshGCal] = await Promise.all([
     getQuotesFast(),
     Promise.all([
       listPdfsInR2("contratti/wedding/"),
       listPdfsInR2("contratti/eventi/")
     ]).then(([w, e]) => [...(w || []), ...(e || [])]).catch(() => []),
     getClientsFast().catch(() => []),
-    getOpenDayAdminData().catch(() => ({ openDayClients: [] }))
+    getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
+    ensureGCalFreshSync(120_000).catch(() => null),
   ]);
 
   const quotes: any[] = Array.isArray(quotesRaw) ? [...quotesRaw] : [];
@@ -129,8 +138,25 @@ export default async function CalendarioPage({
     });
   });
 
-  const gcalEvents = getOrSeedGCalEvents();
-  const gcalAuth = getGoogleCalendarAuthLocal();
+  const gcalAuthRaw = freshGCal?.auth || { connected: false };
+  const gcalCloudState = freshGCal?.state;
+  const gcalEvents = gcalAuthRaw.connected
+    ? (gcalCloudState?.events || [])
+    : (gcalCloudState?.events && gcalCloudState.events.length > 0
+        ? gcalCloudState.events
+        : getOrSeedGCalEvents());
+  const gcalAnomalies = (gcalCloudState?.anomalies || []).filter((a) => !a.dismissed);
+
+  const gcalAuth = {
+    connected: Boolean(gcalAuthRaw.connected),
+    email: gcalAuthRaw.email,
+    last_synced_at: gcalAuthRaw.last_synced_at,
+    selected_calendars: gcalAuthRaw.selected_calendars,
+    webhook_channels: (gcalAuthRaw.webhook_channels || []).map((ch) => ({
+      calendarId: ch.calendarId,
+      expiration: ch.expiration,
+    })),
+  };
 
   const clientMap = new Map<string, RegisteredClientOption>();
 
@@ -151,8 +177,8 @@ export default async function CalendarioPage({
     }
   }
 
-  // 2. Local store.clients
-  for (const c of (store.clients as any[]) || []) {
+  // 2. Local store.clients + gcalCloudState.clients
+  for (const c of [...((store.clients as any[]) || []), ...((gcalCloudState?.clients as any[]) || [])]) {
     if (c && c.id) {
       const existing = clientMap.get(String(c.id));
       clientMap.set(String(c.id), {
@@ -243,6 +269,7 @@ export default async function CalendarioPage({
       initialMonth={initialMonth}
       gcalEvents={gcalEvents}
       gcalAuth={gcalAuth}
+      gcalAnomalies={gcalAnomalies}
       initialBannerMessage={gcalBannerMessage}
       registeredClients={registeredClients}
     />

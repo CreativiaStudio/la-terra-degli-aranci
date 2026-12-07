@@ -1,0 +1,346 @@
+import crypto from "crypto";
+import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
+import { BUCKET_NAME, executeR2Command } from "./r2";
+import {
+  getGoogleCalendarAuthLocal,
+  saveGoogleCalendarAuthLocal,
+  getGoogleCalendarEventsLocal,
+  saveGoogleCalendarEventsLocal,
+  getStore,
+  saveStore,
+  type GoogleCalendarAuth,
+  type GoogleCalendarEvent,
+} from "./localDb";
+
+const GCAL_AUTH_KEY = "gcal/auth.enc.json";
+const GCAL_STATE_KEY = "gcal/sync_state.enc.json";
+
+export interface GCalSyncLink {
+  entityType: "option" | "contract" | "appointment";
+  entityId: string;
+  calendarId: string;
+  gcalEventId: string;
+  lastHash: string;
+  lastSyncedAt: string;
+  lastGcalUpdated?: string;
+  summary?: string;
+  start?: string;
+}
+
+export interface GCalSyncAnomaly {
+  id: string;
+  entityType: "option" | "contract" | "appointment";
+  entityId: string;
+  gcalEventId: string;
+  calendarId: string;
+  summary: string;
+  eventDate?: string;
+  detectedAt: string;
+  reason: "deleted_on_gcal" | "sync_error";
+  dismissed?: boolean;
+}
+
+export interface GCalCloudSyncState {
+  version: 1;
+  updatedAt: string;
+  events: GoogleCalendarEvent[];
+  clients: any[];
+  syncLinks: Record<string, GCalSyncLink>;
+  anomalies: GCalSyncAnomaly[];
+}
+
+export interface EncryptedVaultEnvelope {
+  v: 1;
+  alg: "aes-256-gcm";
+  iv: string;
+  tag: string;
+  ct: string;
+}
+
+class AsyncMutex {
+  private queue: Promise<void> = Promise.resolve();
+
+  async runExclusive<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const waitPromise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const currentQueue = this.queue;
+    this.queue = currentQueue.then(() => waitPromise, () => waitPromise);
+    await currentQueue;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+}
+
+const authMutex = new AsyncMutex();
+const stateMutex = new AsyncMutex();
+
+function isLocalOnlyMode(): boolean {
+  return process.env.TDA_GCAL_LOCAL_ONLY === "1" || process.env.NODE_ENV === "test";
+}
+
+function deriveVaultKey(): Buffer {
+  const secret =
+    process.env.GOOGLE_TOKEN_ENCRYPTION_KEY ||
+    process.env.GOOGLE_CLIENT_SECRET ||
+    process.env.MAGIC_SECRET ||
+    "tda_local_dev_vault_key_2026";
+  return crypto.scryptSync(secret, "tda-gcal-vault-v1", 32);
+}
+
+/** Cifra un payload JSON con AES-256-GCM prima di salvarlo su storage cloud. */
+export function encryptVaultJson(payload: unknown): EncryptedVaultEnvelope {
+  const key = deriveVaultKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
+  const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    alg: "aes-256-gcm",
+    iv: iv.toString("base64"),
+    tag: tag.toString("base64"),
+    ct: ct.toString("base64"),
+  };
+}
+
+/** Decifra un payload AES-256-GCM verificando il tag di autenticazione. */
+export function decryptVaultJson<T = unknown>(envelope: unknown): T {
+  if (!envelope || typeof envelope !== "object") {
+    throw new Error("Envelope cifrato non valido.");
+  }
+  const env = envelope as Partial<EncryptedVaultEnvelope>;
+  if (env.v !== 1 || env.alg !== "aes-256-gcm" || !env.iv || !env.tag || !env.ct) {
+    throw new Error("Intestazione envelope AES-256-GCM non valida.");
+  }
+  const key = deriveVaultKey();
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    key,
+    Buffer.from(env.iv, "base64")
+  );
+  decipher.setAuthTag(Buffer.from(env.tag, "base64"));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(env.ct, "base64")),
+    decipher.final(),
+  ]);
+  return JSON.parse(decrypted.toString("utf8")) as T;
+}
+
+async function executeR2WithRetry<T = any>(command: any, retries: number = 3): Promise<T> {
+  let lastErr: any;
+  for (let i = 0; i < retries; i++) {
+    try {
+      return await executeR2Command<T>(command);
+    } catch (err: any) {
+      lastErr = err;
+      if (err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+        throw err;
+      }
+      if (i < retries - 1) {
+        await new Promise((r) => setTimeout(r, (i + 1) * 80));
+      }
+    }
+  }
+  throw lastErr;
+}
+
+async function readEncryptedFromR2<T>(key: string): Promise<T | null> {
+  try {
+    const res = await executeR2WithRetry<any>(
+      new GetObjectCommand({
+        Bucket: BUCKET_NAME,
+        Key: key,
+      })
+    );
+    const body = await res?.Body?.transformToString?.("utf-8");
+    if (!body) return null;
+    const envelope = JSON.parse(body);
+    return decryptVaultJson<T>(envelope);
+  } catch (err: any) {
+    if (err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+      return null;
+    }
+    console.warn(`[gcalCloudStore] Avviso lettura ${key}:`, err?.message || err);
+    return null;
+  }
+}
+
+async function writeEncryptedToR2(key: string, data: unknown): Promise<void> {
+  const envelope = encryptVaultJson(data);
+  await executeR2WithRetry(
+    new PutObjectCommand({
+      Bucket: BUCKET_NAME,
+      Key: key,
+      Body: JSON.stringify(envelope),
+      ContentType: "application/json",
+      CacheControl: "no-store",
+    })
+  );
+}
+
+function buildStateFromLocal(): GCalCloudSyncState {
+  const store = getStore();
+  return {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    events: Array.isArray(store.google_calendar_events) ? store.google_calendar_events : [],
+    clients: Array.isArray(store.clients) ? store.clients : [],
+    syncLinks:
+      store.google_calendar_sync_links && typeof store.google_calendar_sync_links === "object"
+        ? (store.google_calendar_sync_links as Record<string, GCalSyncLink>)
+        : {},
+    anomalies: Array.isArray(store.google_calendar_anomalies)
+      ? (store.google_calendar_anomalies as GCalSyncAnomaly[])
+      : [],
+  };
+}
+
+function mirrorStateToLocal(state: GCalCloudSyncState): void {
+  saveGoogleCalendarEventsLocal(state.events || []);
+  const store = getStore();
+  store.google_calendar_sync_links = state.syncLinks || {};
+  store.google_calendar_anomalies = state.anomalies || [];
+
+  // Fonde i clienti sincronizzati in cloud nello store locale senza duplicare per id.
+  if (Array.isArray(state.clients) && state.clients.length > 0) {
+    if (!Array.isArray(store.clients)) store.clients = [];
+    const byId = new Map<string, number>();
+    store.clients.forEach((c, idx) => {
+      if (c?.id) byId.set(String(c.id), idx);
+    });
+    for (const c of state.clients) {
+      if (!c?.id) continue;
+      const idx = byId.get(String(c.id));
+      if (idx === undefined) {
+        store.clients.push(c);
+        byId.set(String(c.id), store.clients.length - 1);
+      } else {
+        store.clients[idx] = { ...store.clients[idx], ...c };
+      }
+    }
+  }
+  saveStore(store);
+}
+
+/** Legge stato OAuth Google Calendar dal cloud cifrato con fallback locale. */
+export async function getGCalAuthCloud(): Promise<GoogleCalendarAuth> {
+  if (isLocalOnlyMode()) {
+    return getGoogleCalendarAuthLocal();
+  }
+  const cloudAuth = await readEncryptedFromR2<GoogleCalendarAuth>(GCAL_AUTH_KEY);
+  if (cloudAuth && typeof cloudAuth === "object") {
+    const normalized: GoogleCalendarAuth = {
+      ...cloudAuth,
+      connected: Boolean(cloudAuth.connected),
+    };
+    saveGoogleCalendarAuthLocal(normalized);
+    return normalized;
+  }
+  return getGoogleCalendarAuthLocal();
+}
+
+/** Salva stato e token OAuth Google Calendar in modo cifrato su R2 + cache locale. */
+export async function saveGCalAuthCloud(auth: GoogleCalendarAuth): Promise<void> {
+  await authMutex.runExclusive(async () => {
+    const normalized: GoogleCalendarAuth = {
+      ...auth,
+      connected: Boolean(auth.connected),
+    };
+    saveGoogleCalendarAuthLocal(normalized);
+    if (!isLocalOnlyMode()) {
+      await writeEncryptedToR2(GCAL_AUTH_KEY, normalized);
+    }
+  });
+}
+
+/** Disconnette e revoca in sicurezza le credenziali OAuth dal cloud e dalla cache locale. */
+export async function clearGCalAuthCloud(): Promise<void> {
+  await saveGCalAuthCloud({ connected: false });
+}
+
+async function readGCalSyncStateUnlocked(): Promise<GCalCloudSyncState> {
+  if (isLocalOnlyMode()) {
+    return buildStateFromLocal();
+  }
+  const cloudState = await readEncryptedFromR2<GCalCloudSyncState>(GCAL_STATE_KEY);
+  if (cloudState && typeof cloudState === "object") {
+    const normalized: GCalCloudSyncState = {
+      version: 1,
+      updatedAt: cloudState.updatedAt || new Date().toISOString(),
+      events: Array.isArray(cloudState.events) ? cloudState.events : [],
+      clients: Array.isArray(cloudState.clients) ? cloudState.clients : [],
+      syncLinks:
+        cloudState.syncLinks && typeof cloudState.syncLinks === "object"
+          ? cloudState.syncLinks
+          : {},
+      anomalies: Array.isArray(cloudState.anomalies) ? cloudState.anomalies : [],
+    };
+    saveGoogleCalendarEventsLocal(normalized.events);
+    return normalized;
+  }
+  return buildStateFromLocal();
+}
+
+async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<void> {
+  const normalized: GCalCloudSyncState = {
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    events: Array.isArray(state.events) ? state.events : [],
+    clients: Array.isArray(state.clients) ? state.clients : [],
+    syncLinks: state.syncLinks || {},
+    anomalies: Array.isArray(state.anomalies) ? state.anomalies : [],
+  };
+  mirrorStateToLocal(normalized);
+  if (!isLocalOnlyMode()) {
+    await writeEncryptedToR2(GCAL_STATE_KEY, normalized);
+  }
+}
+
+/** Legge stato di sincronizzazione Google Calendar (eventi, clienti, link, anomalie) da R2 cifrato. */
+export async function getGCalSyncStateCloud(): Promise<GCalCloudSyncState> {
+  return readGCalSyncStateUnlocked();
+}
+
+/** Persiste lo stato completo della sincronizzazione su R2 cifrato + cache locale. */
+export async function saveGCalSyncStateCloud(state: GCalCloudSyncState): Promise<void> {
+  await stateMutex.runExclusive(async () => {
+    await writeGCalSyncStateUnlocked(state);
+  });
+}
+
+/** Esegue una mutazione atomica protetta da mutex sullo stato cloud di sincronizzazione. */
+export async function mutateGCalSyncStateCloud<T>(
+  fn: (state: GCalCloudSyncState) => Promise<T> | T
+): Promise<T> {
+  return stateMutex.runExclusive(async () => {
+    const state = await readGCalSyncStateUnlocked();
+    const result = await fn(state);
+    await writeGCalSyncStateUnlocked(state);
+    return result;
+  });
+}
+
+/** Verifica leggera della raggiungibilità del bucket cloud R2 per i diagnostici admin. */
+export async function checkGCalCloudStorageHealth(): Promise<{ ok: boolean; error?: string }> {
+  if (isLocalOnlyMode()) {
+    return { ok: true };
+  }
+  try {
+    await executeR2WithRetry(
+      new GetObjectCommand({ Bucket: BUCKET_NAME, Key: GCAL_AUTH_KEY }),
+      2
+    );
+    return { ok: true };
+  } catch (err: any) {
+    if (err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
+      return { ok: true };
+    }
+    return { ok: false, error: err?.message || "Errore connessione R2" };
+  }
+}

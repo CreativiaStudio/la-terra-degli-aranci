@@ -257,8 +257,8 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // 12. Protezione /api/cron/keep-alive -> richiede CRON_SECRET se configurato o admin
-  if (pathname.startsWith('/api/cron/keep-alive')) {
+  // 12. Protezione /api/cron/* -> richiede CRON_SECRET se configurato o admin
+  if (pathname.startsWith('/api/cron/')) {
     const cronSecret = process.env.CRON_SECRET;
     if (cronSecret) {
       const authHeader = req.headers.get('authorization');
@@ -283,7 +283,7 @@ export const config = {
     '/preventivi/:path*',
     '/api/ai-concierge',
     '/api/auth/google',
-    '/api/cron/keep-alive',
+    '/api/cron/:path*',
     '/login',
   ],
 };

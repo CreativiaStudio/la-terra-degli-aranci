@@ -15,7 +15,8 @@ export const SANTO_STEFANO_CORP = {
   legalRep: "Ing. Roberto Sola",
   role: "Location, Villa Lease and Fixed Quotas",
   banca: "Intesa Sanpaolo - Filiale Napoli Vomero",
-  iban: "IT60X0306909606100000012345"
+  iban: "IT10 D030 3203 4100 1000 0000 169",
+  swift: "BACRIT21583"
 } as const;
 
 export const IOVINO_CORP = {
@@ -26,7 +27,8 @@ export const IOVINO_CORP = {
   legalRep: "Sig.ra Rosaria Iovino",
   role: "Catering, Somministrazione and Beverage",
   banca: "Banca Monte dei Paschi di Siena",
-  iban: "IT40Y0103003200000000678901"
+  iban: "IT35 A062 3003 5460 0006 3938 176",
+  swift: "CRPPIT2P590"
 } as const;
 
 export const COMPANY_INFO = {
@@ -65,7 +67,7 @@ export interface SimulationExtraItem {
 export interface WeddingSimulationInput {
   adultsCount: number;
   childrenCount: number;
-  menuType: 'base' | 'mandarancio' | 'arancio';
+  menuType: 'base' | 'mandarancio' | 'arancio' | 'essenza' | 'armonia' | 'incanto';
   isSaturday?: boolean;
   extras: SimulationExtraItem[];
 }
@@ -97,11 +99,12 @@ export function calculateWeddingSimulation(input: WeddingSimulationInput): Weddi
   const kids = Math.max(0, input.childrenCount || 0);
 
   let basePrice = adults >= 100 ? 130 : 140;
-  if (input.menuType === 'mandarancio') basePrice += 10;
-  if (input.menuType === 'arancio') basePrice += 20;
+  if (input.menuType === 'mandarancio' || input.menuType === 'armonia') basePrice += 10;
+  if (input.menuType === 'arancio' || input.menuType === 'incanto') basePrice += 20;
+  if (input.isSaturday) basePrice += 10;
 
   const adultsTotal = basePrice * adults;
-  const kidsTotal = kids * 50;
+  const kidsTotal = kids * 60;
   const receptionTotal = adultsTotal + kidsTotal;
 
   const receptionSplit = calculateServiceSplit(receptionTotal, "40_60");

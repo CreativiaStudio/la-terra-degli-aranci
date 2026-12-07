@@ -1,6 +1,7 @@
 import { getStore } from "@/lib/localDb";
 import { getQuotesFast, getClientsFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
+import { getGCalSyncStateCloud } from "@/lib/gcalCloudStore";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import ClientiClient, { type ClienteRow, type ClienteEventoRow } from "./ClientiClient";
@@ -76,11 +77,12 @@ function matchesSignedContract(record: any, quote: any): boolean {
 }
 
 export default async function ClientiPage() {
-  const [store, quotes, openDayData, supabaseClients] = await Promise.all([
+  const [store, quotes, openDayData, supabaseClients, gcalCloudState] = await Promise.all([
     Promise.resolve(getStore()),
     getQuotesFast(),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
-    getClientsFast().catch(() => [])
+    getClientsFast().catch(() => []),
+    getGCalSyncStateCloud().catch(() => null),
   ]);
   const today = new Date().toISOString().slice(0, 10);
 
@@ -108,8 +110,16 @@ export default async function ClientiPage() {
   for (const sc of supabaseClients || []) {
     if (sc && sc.id) clientMap.set(String(sc.id), sc);
   }
-  for (const c of store.clients || []) {
-    if (c && c.id && !clientMap.has(String(c.id))) clientMap.set(String(c.id), c);
+  for (const c of [...(store.clients || []), ...(gcalCloudState?.clients || [])]) {
+    if (!c || !c.id) continue;
+    const cid = String(c.id);
+    const existing = clientMap.get(cid);
+    if (!existing) {
+      clientMap.set(cid, c);
+    } else if (Array.isArray(c.tags) && c.tags.length > 0) {
+      const mergedTags = Array.from(new Set([...(Array.isArray(existing.tags) ? existing.tags : []), ...c.tags]));
+      clientMap.set(cid, { ...existing, ...c, tags: mergedTags });
+    }
   }
   for (const q of quotes) {
     const cid = String(q?.client_id || q?.clients?.id || "").trim();
@@ -143,9 +153,13 @@ export default async function ClientiPage() {
 
   /* Indicizza gli eventi Google Calendar già associati a un cliente del CRM. */
   const gcalEventsByClient = new Map<string, any[]>();
-  for (const g of store.google_calendar_events || []) {
+  const seenGcalKeys = new Set<string>();
+  for (const g of [...(gcalCloudState?.events || []), ...(store.google_calendar_events || [])]) {
     const cid = String(g?.client_id || "").trim();
     if (!cid) continue;
+    const dedupKey = `${cid}:${String(g?.gcal_id || g?.id || "")}`;
+    if (seenGcalKeys.has(dedupKey)) continue;
+    seenGcalKeys.add(dedupKey);
     const list = gcalEventsByClient.get(cid);
     if (list) list.push(g);
     else gcalEventsByClient.set(cid, [g]);
@@ -233,16 +247,17 @@ export default async function ClientiPage() {
 
       const summaryText = `${g?.summary || ""} ${g?.description || ""}`.toLowerCase();
       const isWedding = /\b(matrimonio|sposi|nozze)\b/.test(summaryText);
-      const isVerbal = Boolean(g?.is_verbal_confirmation);
+      const isAppointment = g?.event_kind === "appuntamento";
+      const isVerbal = Boolean(g?.is_verbal_confirmation) && !isAppointment;
       const pseudoQuote = {
         id: g?.id,
-        status: isVerbal ? "opzione" : "firmato",
+        status: isAppointment ? "bozza" : isVerbal ? "opzione" : "firmato",
         data_evento: data,
         tipo_evento: isWedding ? "wedding" : "eventi",
         titolo: g?.summary,
         note: g?.description,
       };
-      const stage = deriveEventStage(pseudoQuote, { today, isSigned: !isVerbal });
+      const stage = deriveEventStage(pseudoQuote, { today, isSigned: !isVerbal && !isAppointment });
       const location = String(g?.location || "");
       const formula =
         location === "sala_tufo"
@@ -251,11 +266,13 @@ export default async function ClientiPage() {
             ? "Sala Bianca"
             : location === "villa_pagodina"
               ? "Villa Pagodina"
-              : "Intera Location";
+              : location === "giardino"
+                ? "Evento in Giardino"
+                : "Intera Location";
 
       eventi.push({
         id: String(g?.id || g?.gcal_id || `gcal-${data}`),
-        titolo: deriveEventTitle(pseudoQuote),
+        titolo: isAppointment ? "Visita / Appuntamento" : deriveEventTitle(pseudoQuote),
         data,
         formula,
         stage: stage.stage,

@@ -8,6 +8,10 @@ import {
 } from "@/lib/localDb";
 import { checkSlotAvailability, normalizeEventDate } from "@/lib/slotAvailability";
 import { SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
+import {
+  pushQuickOptionToGCal,
+  deleteEntityFromGCal,
+} from "@/lib/calendarSyncEngine";
 
 /**
  * Fissa un'opzione veloce di 7 giorni dal calendario: solo contatto, data, turno e spazio,
@@ -66,10 +70,27 @@ export async function saveQuickCalendarOptionAction(input: {
       note: String(input.note || "").trim() || undefined,
     });
 
+    let gcalSynced = false;
+    try {
+      const gcalRes = await pushQuickOptionToGCal({
+        quoteId,
+        nome,
+        telefono,
+        email: email || undefined,
+        dataEvento,
+        turno,
+        formula,
+        note: String(input.note || "").trim() || undefined,
+      });
+      gcalSynced = Boolean(gcalRes.synced);
+    } catch {
+      // Sync outbound non bloccante
+    }
+
     revalidatePath("/admin/calendario");
 
     const option = getQuickCalendarOptionsLocal().find((o) => o.quoteId === quoteId) || null;
-    return { success: true as const, quoteId, option };
+    return { success: true as const, quoteId, option, gcalSynced };
   } catch (error) {
     console.error("Errore saveQuickCalendarOptionAction:", error);
     return {
@@ -82,6 +103,11 @@ export async function saveQuickCalendarOptionAction(input: {
 /** Rilascia (elimina) un'opzione rapida liberando lo slot in calendario. */
 export async function releaseQuickCalendarOptionAction(quoteId: string) {
   const deleted = deletePendingContractLocal(quoteId);
+  try {
+    await deleteEntityFromGCal("option", quoteId);
+  } catch {
+    // Non bloccante
+  }
   revalidatePath("/admin/calendario");
   revalidatePath("/admin/contratti");
   revalidatePath("/admin");

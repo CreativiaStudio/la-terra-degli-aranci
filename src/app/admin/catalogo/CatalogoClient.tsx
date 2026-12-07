@@ -51,7 +51,7 @@ export default function CatalogoClient() {
 
   // Carica dal localStorage o fallback ufficiale
   useEffect(() => {
-    const saved = localStorage.getItem("tda_services_catalog_v3") || localStorage.getItem("tda_services_catalog_v2");
+    const saved = localStorage.getItem("tda_services_catalog_v4");
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
@@ -68,25 +68,25 @@ export default function CatalogoClient() {
           setCatalog(merged);
         } else {
           setCatalog(SERVICES_CATALOG);
-          localStorage.setItem("tda_services_catalog_v3", JSON.stringify(SERVICES_CATALOG));
+          localStorage.setItem("tda_services_catalog_v4", JSON.stringify(SERVICES_CATALOG));
         }
       } catch (e) {
         console.error("Errore nel caricamento del catalogo salvato:", e);
       }
     } else {
-      localStorage.setItem("tda_services_catalog_v3", JSON.stringify(SERVICES_CATALOG));
+      localStorage.setItem("tda_services_catalog_v4", JSON.stringify(SERVICES_CATALOG));
     }
   }, []);
 
   const saveCatalogState = (newCatalog: ServiceCatalogItem[]) => {
     setCatalog(newCatalog);
-    localStorage.setItem("tda_services_catalog_v3", JSON.stringify(newCatalog));
+    localStorage.setItem("tda_services_catalog_v4", JSON.stringify(newCatalog));
   };
 
   const handleResetCatalog = async () => {
     if (confirm("Ripristinare l'intero listino ufficiale dai dati ufficiali Excel (129 servizi con codici, fasi e ripartizioni)?")) {
       setCatalog(SERVICES_CATALOG);
-      localStorage.setItem("tda_services_catalog_v3", JSON.stringify(SERVICES_CATALOG));
+      localStorage.setItem("tda_services_catalog_v4", JSON.stringify(SERVICES_CATALOG));
       try {
         await resetCatalogAction();
       } catch (e) {

@@ -163,7 +163,11 @@ export interface GoogleCalendarEvent {
   gcal_id?: string;
   summary: string;
   description?: string;
-  location?: 'villa_pagodina' | 'sala_bianca' | 'sala_tufo' | 'laterradegliaranci';
+  location?: 'villa_pagodina' | 'sala_bianca' | 'sala_tufo' | 'giardino' | 'laterradegliaranci';
+  calendar_id?: string;
+  calendar_name?: string;
+  event_kind?: 'evento' | 'opzione' | 'appuntamento' | 'amici';
+  tipo_evento?: 'wedding' | 'privato' | 'villa_pagodina';
   start: string;
   end: string;
   is_verbal_confirmation: boolean; // true se inizia con '?'
@@ -173,6 +177,10 @@ export interface GoogleCalendarEvent {
   client_email?: string;
   has_incomplete_data: boolean;
   imported_at: string;
+  updated_at?: string;
+  etag?: string;
+  tda_entity_type?: 'option' | 'contract' | 'appointment';
+  tda_entity_id?: string;
   /** true se l'evento è un "evento amici": slot occupato, senza contratto. */
   is_amici?: boolean;
 }
@@ -186,6 +194,19 @@ export interface GoogleCalendarAuth {
   expires_at?: number;
   last_synced_at?: string;
   calendar_id?: string;
+  selected_calendars?: Array<{
+    id: string;
+    summary: string;
+    role?: 'tda' | 'villa_pagodina' | 'other';
+    primary?: boolean;
+  }>;
+  webhook_channels?: Array<{
+    calendarId: string;
+    channelId: string;
+    resourceId: string;
+    expiration: number;
+  }>;
+  webhook_token?: string;
 }
 
 export interface LocalStore {
@@ -196,6 +217,7 @@ export interface LocalStore {
   quote_changes?: any[];
   project_builder_sessions?: any[];
   services_catalog?: ServiceCatalogItem[];
+  services_catalog_version?: string;
   ticket_orders?: any[];
   blog_posts?: any[];
   /**
@@ -220,6 +242,10 @@ export interface LocalStore {
   google_calendar_events?: GoogleCalendarEvent[];
   /** Credenziali e stato della connessione a Google Calendar. */
   google_calendar_auth?: GoogleCalendarAuth;
+  /** Collegamenti bidirezionali entità gestionale <-> eventi Google Calendar. */
+  google_calendar_sync_links?: Record<string, any>;
+  /** Anomalie rilevate in sincronizzazione (es. evento eliminato su Google Calendar). */
+  google_calendar_anomalies?: any[];
 }
 
 export function getStore(): LocalStore {
@@ -838,10 +864,28 @@ export function saveProjectBuilderSessionLocal(sessionData: any) {
   return entry;
 }
 
+const SERVICES_CATALOG_VERSION = '2026.1';
+
 export function getServicesCatalogLocal(): ServiceCatalogItem[] {
   const store = getStore();
   if (!store.services_catalog || !Array.isArray(store.services_catalog) || store.services_catalog.length === 0) {
     store.services_catalog = [...SERVICES_CATALOG];
+    store.services_catalog_version = SERVICES_CATALOG_VERSION;
+    saveStore(store);
+  } else if (store.services_catalog_version !== SERVICES_CATALOG_VERSION) {
+    const officialById = new Map(SERVICES_CATALOG.map((item) => [item.id, item]));
+    store.services_catalog = store.services_catalog.map((existing) => {
+      if (existing.updated_at) return existing;
+      const official = officialById.get(existing.id);
+      if (!official) return existing;
+      return {
+        ...official,
+        immagine: existing.immagine || official.immagine,
+        galleria: existing.galleria ?? official.galleria,
+        costo_fornitore: existing.costo_fornitore || official.costo_fornitore,
+      };
+    });
+    store.services_catalog_version = SERVICES_CATALOG_VERSION;
     saveStore(store);
   }
   return store.services_catalog;
@@ -877,6 +921,7 @@ export function updateServiceCatalogItemLocal(item: Partial<ServiceCatalogItem> 
 export function resetServicesCatalogLocal(): ServiceCatalogItem[] {
   const store = getStore();
   store.services_catalog = [...SERVICES_CATALOG];
+  store.services_catalog_version = SERVICES_CATALOG_VERSION;
   saveStore(store);
   return store.services_catalog;
 }

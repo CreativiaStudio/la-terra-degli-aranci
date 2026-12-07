@@ -9,6 +9,7 @@ import { saveContractToVault } from "@/lib/contractVault";
 import { isoToItalian } from "@/lib/dateInput";
 import { detectSemiFormula, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
 import { logActivity, logError } from "@/lib/blackbox";
+import { pushContractToGCal } from "@/lib/calendarSyncEngine";
 
 interface QuickContractInput {
   nome: string;
@@ -251,6 +252,27 @@ export async function createQuickContract(data: QuickContractInput) {
       tipoEvento: data.tipoEvento,
       generated_at: new Date().toISOString(),
     }, "quick_action");
+
+    // Sync outbound su Google Calendar (aggiorna eventuale opzione convertita o crea evento ?)
+    try {
+      await pushContractToGCal({
+        quoteId,
+        nome: data.nome,
+        cognome: data.cognome,
+        telefono: data.telefono,
+        email: data.email,
+        tipoEvento: data.tipoEvento,
+        dataEvento: normalizedDate,
+        turno: data.turno,
+        tipoEsclusiva: data.tipoEsclusiva,
+        spaziRiservati: data.spaziRiservati,
+        status: "pending",
+        opzioneDaConvertireId: data.opzioneDaConvertireId,
+        note: data.note,
+      });
+    } catch {
+      // Sync outbound non bloccante
+    }
 
     // Invariante 2: il numero preventivo è il prefisso dell'id.
     const preventivo = quote.id.slice(0, 8);

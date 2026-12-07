@@ -7,6 +7,7 @@ import { getServiceSupabase } from "@/lib/supabase";
 import { updateQuoteStatusLocalByPrefix, saveSignedContractLocal, freezeInstallmentsLocalByPrefix, getFinalContractByQuoteLocal, getAllQuotesLocal } from "@/lib/localDb";
 import { generateSignature } from "@/lib/crypto";
 import { logActivity, logError } from "@/lib/blackbox";
+import { pushContractToGCal } from "@/lib/calendarSyncEngine";
 import path from "path";
 import fs from "fs";
 
@@ -202,6 +203,23 @@ export async function POST(req: NextRequest) {
         console.warn("Supabase update error (congelamento rate):", dbErr);
       }
       freezeInstallmentsLocalByPrefix(body.preventivo, caparra, secondoAcconto);
+
+      const dataEventoPdf = body.datiCliente?.data_evento || matchingQuote?.data_evento;
+      if (dataEventoPdf) {
+        await pushContractToGCal({
+          quoteId: matchingQuote?.id || body.preventivo,
+          nome: body.datiCliente?.nome || matchingQuote?.clients?.nome || "Cliente",
+          cognome: body.datiCliente?.cognome || matchingQuote?.clients?.cognome || "",
+          telefono: body.datiCliente?.telefono || matchingQuote?.clients?.telefono,
+          email: body.datiCliente?.email || matchingQuote?.clients?.email,
+          tipoEvento: body.tipoContratto || matchingQuote?.tipo_evento || "wedding",
+          dataEvento: String(dataEventoPdf),
+          turno: body.datiCliente?.turno || matchingQuote?.turno || "pranzo",
+          tipoEsclusiva: body.datiCliente?.tipo_esclusiva || matchingQuote?.tipo_esclusiva || "esclusiva",
+          spaziRiservati: body.datiCliente?.spazi_riservati || matchingQuote?.spazi_riservati,
+          status: "in_attesa_controfirma",
+        }).catch(() => undefined);
+      }
     }
 
     logActivity({

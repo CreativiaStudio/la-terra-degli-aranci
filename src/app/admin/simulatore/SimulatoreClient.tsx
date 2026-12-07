@@ -18,7 +18,8 @@ import {
 export default function SimulatoreClient() {
   const [adults, setAdults] = useState<number>(110);
   const [children, setChildren] = useState<number>(10);
-  const [menuType, setMenuType] = useState<"base" | "mandarancio" | "arancio">("base");
+  const [menuType, setMenuType] = useState<"base" | "mandarancio" | "arancio" | "essenza" | "armonia" | "incanto">("base");
+  const [isSaturday, setIsSaturday] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedCategory, setSelectedCategory] = useState<string>("tutte");
   const [selectedServices, setSelectedServices] = useState<{ item: ServiceCatalogItem; qty: number }[]>([
@@ -89,9 +90,10 @@ export default function SimulatoreClient() {
       adultsCount: adults,
       childrenCount: children,
       menuType,
+      isSaturday,
       extras,
     };
-  }, [adults, children, menuType, selectedServices]);
+  }, [adults, children, menuType, isSaturday, selectedServices]);
 
   const simulation = useMemo(() => {
     return calculateWeddingSimulation(simulationInput);
@@ -182,7 +184,7 @@ export default function SimulatoreClient() {
               {/* Bambini */}
               <div>
                 <label style={{ display: "block", fontSize: "0.85rem", color: "#64748b", fontWeight: 600, marginBottom: "0.4rem" }}>
-                  Numero Bambini (€50/cad)
+                  Numero Bambini (€60/cad)
                 </label>
                 <input
                   type="number"
@@ -224,15 +226,25 @@ export default function SimulatoreClient() {
                     background: "#fff",
                   }}
                 >
-                  <option value="base">Menù Base Standard (Incluso)</option>
-                  <option value="mandarancio">Menù Mandarancio (+€10/pax)</option>
-                  <option value="arancio">Menù Arancio Luxury (+€20/pax)</option>
+                  <option value="base">Menù Essenza degli Aranci (Quota base)</option>
+                  <option value="mandarancio">Menù Armonia Mediterranea (+€10/pax)</option>
+                  <option value="arancio">Menù Incanto del Giardino (+€20/pax)</option>
                 </select>
                 <small style={{ color: "#64748b", display: "block", marginTop: "4px" }}>
                   Cucina interna Iovino Banqueting
                 </small>
               </div>
             </div>
+
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", marginTop: "1rem", fontSize: "0.88rem", fontWeight: 600, color: "#1e1b18", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={isSaturday}
+                onChange={(e) => setIsSaturday(e.target.checked)}
+                style={{ cursor: "pointer" }}
+              />
+              Ricevimento di sabato (+€10/adulto)
+            </label>
           </div>
 
           {/* Catalogo dei 129 Servizi Ufficiali */}

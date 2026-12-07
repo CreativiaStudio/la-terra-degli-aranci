@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { deletePendingContractLocal, getQuoteLocal, countersignContractLocal } from '@/lib/localDb';
 import { logActivity, logError } from '@/lib/blackbox';
+import { deleteEntityFromGCal, pushContractToGCal } from '@/lib/calendarSyncEngine';
 
 /**
  * Revoca un contratto in attesa di firma (libera la data opzionata).
@@ -18,6 +19,11 @@ export async function deletePendingContractAction(quoteId: string) {
     const preventivo = String(quoteId || '').slice(0, 8);
 
     const success = deletePendingContractLocal(quoteId);
+
+    if (success) {
+      await deleteEntityFromGCal('contract', quote?.id || quoteId).catch(() => undefined);
+      await deleteEntityFromGCal('option', quote?.id || quoteId).catch(() => undefined);
+    }
 
     // Prova eliminazione/aggiornamento su Supabase se configurato
     try {
@@ -95,6 +101,27 @@ export async function countersignContractAction(quoteId: string, updatedData?: R
     }
 
     if (success) {
+      const fullQuote = getQuoteLocal(quoteId) || quote;
+      const clientObj = fullQuote?.clients || {};
+      const finalNome = updatedData?.nome || clientObj?.nome || 'Cliente';
+      const finalCognome = updatedData?.cognome || clientObj?.cognome || '';
+      const finalDataEvento = fullQuote?.data_evento;
+      if (finalDataEvento) {
+        await pushContractToGCal({
+          quoteId: fullQuote?.id || quoteId,
+          nome: finalNome,
+          cognome: finalCognome,
+          telefono: updatedData?.telefono || clientObj?.telefono,
+          email: updatedData?.email || clientObj?.email,
+          tipoEvento: fullQuote?.tipo_evento || 'wedding',
+          dataEvento: String(finalDataEvento),
+          turno: fullQuote?.turno || 'pranzo',
+          tipoEsclusiva: fullQuote?.tipo_esclusiva || 'esclusiva',
+          spaziRiservati: fullQuote?.spazi_riservati,
+          status: 'firmato',
+        }).catch(() => undefined);
+      }
+
       logActivity({
         category: 'CONTRATTI',
         actor: 'Direzione Roberto Sola',
