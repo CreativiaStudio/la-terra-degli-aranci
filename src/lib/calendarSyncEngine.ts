@@ -23,6 +23,7 @@ import {
 import { logActivity, logError } from "./blackbox";
 import {
   DEFAULT_UNKNOWN_CLIENT_NAME,
+  extractNameFromEmail,
   isUnknownOrDirtyClientName,
   normalizePhoneKey,
   parseSmartGCalEvent,
@@ -558,8 +559,33 @@ export function reconcileInboundGCalItems(params: {
 
   for (const c of [...(params.localClients || []), ...(params.currentState.clients || [])]) {
     if (!c || !c.id || seenClientIds.has(String(c.id))) continue;
+    const emailLower = String(c.email || "").trim().toLowerCase();
+    // Non re-inietta mai vecchi lead sintetici di test Open Day da cache /tmp o state legacy
+    if (
+      emailLower.endsWith("@tda.it") ||
+      emailLower === "matteo.esposito.test@gmail.com" ||
+      /^test\s*&/i.test(String(c.nome || ""))
+    ) {
+      continue;
+    }
+    // Se un vecchio record importato da GCal ha nome sporco (es. "a La Terra degli Aranci."),
+    // lo bonifica subito dall'email o lo azzera a quality 0 così gli eventi reali lo aggiornano col nome pulito.
+    const fullExisting = [c.nome, c.cognome].filter(Boolean).join(" ").trim();
+    let cloned = { ...c, tags: Array.isArray(c.tags) ? [...c.tags] : [] };
+    if (!cloned.crm_verified && isUnknownOrDirtyClientName(fullExisting)) {
+      const fromMail = extractNameFromEmail(cloned.email);
+      if (fromMail) {
+        cloned.nome = fromMail.nome;
+        cloned.cognome = fromMail.cognome;
+        cloned.name_quality = fromMail.quality;
+      } else {
+        cloned.nome = DEFAULT_UNKNOWN_CLIENT_NAME;
+        cloned.cognome = "";
+        cloned.name_quality = 0;
+        cloned.needs_review = true;
+      }
+    }
     seenClientIds.add(String(c.id));
-    const cloned = { ...c, tags: Array.isArray(c.tags) ? [...c.tags] : [] };
     clientPool.push(cloned);
     indexClient(cloned);
   }

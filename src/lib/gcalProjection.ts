@@ -3,6 +3,7 @@ import type { Appointment, GoogleCalendarEvent } from "./localDb";
 import { normalizePhoneNumber } from "./calendarSyncEngine";
 import {
   DEFAULT_UNKNOWN_CLIENT_NAME,
+  extractNameFromEmail,
   formatClientCode,
   formatEventCode,
   isUnknownOrDirtyClientName,
@@ -388,47 +389,110 @@ export async function getGCalClientsMap(): Promise<{
   const byId = new Map<string, any>();
   const eventsByClient = new Map<string, GoogleCalendarEvent[]>();
 
-  for (const c of gcalState?.clients || []) {
-    if (!c?.id) continue;
-    const full = [c.nome, c.cognome].filter(Boolean).join(" ").trim();
-    if (isUnknownOrDirtyClientName(full) && !c.needs_review) {
-      // Sanitizza al volo eventuali residui legacy prima di esporli al CRM
-      const sp = splitCleanClientName(full);
-      byId.set(String(c.id), {
-        ...c,
-        nome: isUnknownOrDirtyClientName(sp.nome) ? DEFAULT_UNKNOWN_CLIENT_NAME : sp.nome,
-        cognome: isUnknownOrDirtyClientName(sp.nome) ? "" : sp.cognome,
-      });
-    } else {
-      byId.set(String(c.id), c);
-    }
-  }
-
+  // 1. Indicizza prima tutti gli eventi reali per client_id (escludendo note interne dello staff)
   for (const ev of gcalState?.events || []) {
     if (!ev || ev.event_kind === "interno") continue;
     const cid = String(ev.client_id || `gcal-client-anon-${ev.gcal_id || ev.id}`);
-    if (!byId.has(cid)) {
-      const resolved = resolveCleanNameForEvent(ev);
-      byId.set(cid, {
-        id: cid,
-        codice_cliente: formatClientCode(cid),
-        nome: resolved.nome,
-        cognome: resolved.cognome,
-        partner: resolved.partnerNome,
-        email: ev.client_email || "",
-        telefono: ev.client_telefono || "",
-        provenienza: `Google Calendar (${ev.calendar_name || "Segreteria"})`,
-        tags: [
-          "Google Calendar",
-          ev.location === "villa_pagodina" ? "Villa Pagodina" : "TDA",
-          ev.event_kind === "appuntamento" ? "Visita" : resolved.isWedding ? "Sposi" : "Privato",
-        ],
-        created_at: ev.imported_at || new Date().toISOString(),
-      });
-    }
     const list = eventsByClient.get(cid);
     if (list) list.push(ev);
     else eventsByClient.set(cid, [ev]);
+  }
+
+  // Helper per bonificare un eventuale record legacy sporco usando i suoi eventi reali + email
+  const resolveBestCleanClientFromEvents = (c: any, linkedEvs: GoogleCalendarEvent[]) => {
+    let bestNome = "";
+    let bestCognome = "";
+    let bestPartner: string | undefined;
+    let bestQuality = 0;
+
+    for (const ev of linkedEvs) {
+      const smart = parseSmartGCalEvent({
+        summary: ev.summary || "",
+        description: ev.description || "",
+        start: ev.start,
+        end: ev.end,
+        location: ev.location,
+        email: ev.client_email || c?.email,
+        calendarName: ev.calendar_name,
+        calendarRole:
+          ev.location === "villa_pagodina" || /pagodina/i.test(ev.calendar_name || "")
+            ? "villa_pagodina"
+            : "tda",
+      });
+      if (!smart.is_anonymous_fallback && smart.name_quality > bestQuality) {
+        bestNome = smart.client_nome;
+        bestCognome = smart.client_cognome;
+        bestPartner = smart.client_partner;
+        bestQuality = smart.name_quality;
+      }
+    }
+
+    if (bestQuality === 0 && c?.email) {
+      const fromMail = extractNameFromEmail(c.email);
+      if (fromMail) {
+        bestNome = fromMail.nome;
+        bestCognome = fromMail.cognome;
+        bestQuality = fromMail.quality;
+      }
+    }
+
+    return {
+      nome: bestNome || DEFAULT_UNKNOWN_CLIENT_NAME,
+      cognome: bestNome ? bestCognome : "",
+      partner: bestPartner || c?.partner || c?.sposera_nome,
+    };
+  };
+
+  // 2. Carica i clienti reali bonificando al volo eventuali vecchi nomi sporchi (mai declassare a "Cliente da definire" se il nome esiste!)
+  for (const c of gcalState?.clients || []) {
+    if (!c?.id) continue;
+    const cid = String(c.id);
+    const emailLower = String(c.email || "").trim().toLowerCase();
+    // Esclude eventuali residui sintetici di test Open Day
+    if (
+      emailLower.endsWith("@tda.it") ||
+      emailLower === "matteo.esposito.test@gmail.com" ||
+      /^test\s*&/i.test(String(c.nome || ""))
+    ) {
+      continue;
+    }
+
+    const full = [c.nome, c.cognome].filter(Boolean).join(" ").trim();
+    const linkedEvs = eventsByClient.get(cid) || [];
+    if (isUnknownOrDirtyClientName(full)) {
+      const recovered = resolveBestCleanClientFromEvents(c, linkedEvs);
+      byId.set(cid, {
+        ...c,
+        nome: recovered.nome,
+        cognome: recovered.cognome,
+        ...(recovered.partner ? { partner: recovered.partner, sposera_nome: recovered.partner } : {}),
+      });
+    } else {
+      byId.set(cid, c);
+    }
+  }
+
+  // 3. Garantisce che ogni evento reale abbia una scheda cliente pulita associata
+  for (const [cid, list] of eventsByClient.entries()) {
+    if (byId.has(cid) || list.length === 0) continue;
+    const ev = list[0];
+    const recovered = resolveBestCleanClientFromEvents({ email: ev.client_email }, list);
+    byId.set(cid, {
+      id: cid,
+      codice_cliente: formatClientCode(cid),
+      nome: recovered.nome,
+      cognome: recovered.cognome,
+      partner: recovered.partner,
+      email: ev.client_email || "",
+      telefono: ev.client_telefono || "",
+      provenienza: `Google Calendar (${ev.calendar_name || "Segreteria"})`,
+      tags: [
+        "Google Calendar",
+        ev.location === "villa_pagodina" ? "Villa Pagodina" : "TDA",
+        ev.event_kind === "appuntamento" ? "Visita" : ev.tipo_evento === "wedding" ? "Sposi" : "Privato",
+      ],
+      created_at: ev.imported_at || new Date().toISOString(),
+    });
   }
 
   return { clients: Array.from(byId.values()), eventsByClient };

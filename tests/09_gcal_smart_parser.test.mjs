@@ -104,6 +104,39 @@ test("1. Pulizia nomi, estrazione sottotipi, telefoni internazionali e codici un
     assert.equal(formatEventCode("gcal-appt-abc12345xyz"), "APP-ABC12345");
     assert.equal(formatClientCode("2b8b39e3-3a4b-4562-850a-507ee89c2647"), "CLI-2B8B39E3");
   });
+  await t.test("Estrazione intelligente da email SOLO ad alta certezza (rifiuta generiche e nickname ambigui)", () => {
+    const { extractNameFromEmail, parseSmartGCalEvent } = loadModule("src/lib/gcalSmartParser.ts");
+
+    assert.equal(extractNameFromEmail("erika.rampini@yahoo.it")?.displayName, "Erika Rampini");
+    assert.equal(extractNameFromEmail("paolabiancospino96@gmail.com")?.displayName, "Paola Biancospino");
+    assert.equal(extractNameFromEmail("iovanegelsomina@gmail.com")?.displayName, "Gelsomina Iovane");
+    assert.equal(extractNameFromEmail("silviagrieco02@gmail.com")?.displayName, "Silvia Grieco");
+    assert.equal(extractNameFromEmail("alice.bellinilucini@aciblueteam.it")?.displayName, "Alice Bellinilucini");
+    assert.equal(extractNameFromEmail("c.rastelli@medical-net.it")?.displayName, "C. Rastelli");
+
+    // Rifiuta email generiche o nickname non riconducibili con certezza a nome/cognome
+    assert.equal(extractNameFromEmail("info@azienda.it"), null);
+    assert.equal(extractNameFromEmail("segreteria@location.it"), null);
+    assert.equal(extractNameFromEmail("lazlo0708@gmail.com"), null);
+    assert.equal(extractNameFromEmail("kmemccabe@gmail.com"), null);
+
+    // Integrazione su evento senza nome nel titolo ma con email riconoscibile
+    const evSilvia = parseSmartGCalEvent({
+      summary: "Ricevimento prenotato 3318765054 silviagrieco02@gmail.com 40.27",
+      start: "2027-06-25T10:00:00",
+    });
+    assert.equal(evSilvia.client_display_name, "Silvia Grieco");
+    assert.equal(evSilvia.name_source, "email");
+    assert.equal(evSilvia.is_anonymous_fallback, false);
+
+    // Integrazione su evento con nickname email non sicuro -> resta "Cliente da definire"
+    const evLazlo = parseSmartGCalEvent({
+      summary: "App matr lazlo0708@gmail.com",
+      start: "2026-10-03T12:00:00",
+    });
+    assert.equal(evLazlo.client_display_name, "Cliente da definire");
+    assert.equal(evLazlo.name_source, "fallback");
+  });
 });
 
 test("2. Riconciliazione relazionale 1-a-N Cliente <-> Eventi (ID indipendenti + Passaggio 2 + Zero note interne)", () => {

@@ -48,8 +48,10 @@ export interface SmartGCalParseResult {
   client_nome: string;
   client_cognome: string;
   client_partner?: string;
-  /** 0 = anonimo/fallback, 50 = singola parola, 80 = nome+cognome, 90 = coppia, 100 = form booking strutturato. */
+  /** 0 = anonimo/fallback, 32-45 = estratto con certezza da email, 50 = singola parola titolo, 80 = nome+cognome, 90 = coppia, 100 = form booking strutturato. */
   name_quality: number;
+  /** Fonte da cui è stato estratto il nome pulito per massima trasparenza. */
+  name_source: "booking_form" | "title" | "email" | "fallback" | "internal";
   is_anonymous_fallback: boolean;
   client_telefono?: string;
   all_phones: string[];
@@ -732,6 +734,261 @@ function cleanFreeformSummaryToName(summaryAfterPhones: string): string {
   return s;
 }
 
+const GENERIC_EMAIL_LOCAL_PARTS = new Set([
+  "info",
+  "admin",
+  "segreteria",
+  "prenotazioni",
+  "ufficio",
+  "amministrazione",
+  "contatti",
+  "contact",
+  "support",
+  "staff",
+  "hello",
+  "ciao",
+  "noreply",
+  "no-reply",
+  "booking",
+  "eventi",
+  "events",
+  "marketing",
+  "commerciale",
+  "vendite",
+  "direzione",
+  "pec",
+  "studio",
+  "team",
+  "wedding",
+  "matrimonio",
+  "mail",
+  "email",
+  "postmaster",
+]);
+
+/** Nomi propri italiani e internazionali comuni per riconoscere email attaccate tipo `silviagrieco02@` o `iovanegelsomina@`. */
+const COMMON_GIVEN_NAMES = [
+  "mariacristina",
+  "mariaantonietta",
+  "mariagrazia",
+  "annachiara",
+  "annamaria",
+  "annapaola",
+  "gianmarco",
+  "gianluca",
+  "pierluigi",
+  "giampiero",
+  "francesca",
+  "alessandra",
+  "alessandro",
+  "gelsomina",
+  "valentina",
+  "raffaele",
+  "raffaella",
+  "stefania",
+  "federica",
+  "federico",
+  "eleonora",
+  "giuliana",
+  "giovanna",
+  "giovanni",
+  "salvatore",
+  "pasquale",
+  "domenico",
+  "emanuela",
+  "emanuele",
+  "cristina",
+  "patrizia",
+  "veronica",
+  "beatrice",
+  "lucrezia",
+  "mathilde",
+  "marianna",
+  "giuseppe",
+  "vincenzo",
+  "roberto",
+  "roberta",
+  "claudia",
+  "claudio",
+  "daniela",
+  "daniele",
+  "antonia",
+  "antonio",
+  "martina",
+  "martino",
+  "martina",
+  "alberto",
+  "adriano",
+  "carmine",
+  "riccardo",
+  "filippo",
+  "michela",
+  "michele",
+  "gaetano",
+  "andrea",
+  "alessia",
+  "alessio",
+  "silvia",
+  "silvio",
+  "chiara",
+  "serena",
+  "simona",
+  "simone",
+  "matteo",
+  "davide",
+  "giulia",
+  "giulio",
+  "marina",
+  "marino",
+  "lorena",
+  "monica",
+  "sabrina",
+  "vanessa",
+  "viviana",
+  "assunta",
+  "aurelio",
+  "rebecca",
+  "stefano",
+  "biagio",
+  "fausto",
+  "paola",
+  "paolo",
+  "laura",
+  "elena",
+  "elisa",
+  "alice",
+  "erika",
+  "erica",
+  "giada",
+  "marco",
+  "mario",
+  "luigi",
+  "bruno",
+  "luca",
+  "sara",
+  "anna",
+  "rita",
+  "rosa",
+  "rosa",
+  "luca",
+  "enzo",
+  "ciro",
+  "olga",
+  "zaira",
+  "naike",
+  "denise",
+  "alysha",
+  "gisela",
+  "hiten",
+  "weronika",
+].sort((a, b) => b.length - a.length);
+
+/**
+ * Estrae nome e cognome da un indirizzo email SOLO quando è riconoscibile con alta certezza:
+ * 1. Formato esplicito separato (`erika.rampini@`, `alice.bellinilucini@`, `vio.sansone@`) -> quality 45
+ * 2. Iniziale + cognome (`c.rastelli@`, `b.coco@`) -> quality 40
+ * 3. Nome proprio riconoscibile + cognome uniti (`silviagrieco02@`, `iovanegelsomina@`, `paolabiancospino96@`) -> quality 38
+ * Rifiuta email generiche (`info@`, `admin@`) e nickname ambigui (`lazlo0708@`, `kmemccabe@`) restituendo `null`.
+ */
+export function extractNameFromEmail(email?: string | null): {
+  nome: string;
+  cognome: string;
+  displayName: string;
+  quality: number;
+} | null {
+  const raw = String(email || "").trim().toLowerCase();
+  if (!raw || !raw.includes("@")) return null;
+  const [localRaw] = raw.split("@");
+  if (!localRaw) return null;
+  if (GENERIC_EMAIL_LOCAL_PARTS.has(localRaw)) return null;
+
+  // Caso 1 & 2: parti separate da punto, underscore o trattino (es. erika.rampini, c.rastelli, chiara-danna)
+  if (/[._-]/.test(localRaw)) {
+    const parts = localRaw
+      .split(/[._-]+/)
+      .map((p) => p.replace(/\d+/g, "").trim())
+      .filter(Boolean);
+
+    if (parts.length >= 2) {
+      const first = parts[0];
+      const rest = parts.slice(1).filter((p) => /^[a-z]{2,}$/i.test(p));
+      if (rest.length >= 1) {
+        // Caso 2: iniziale + cognome (es. c.rastelli -> C. Rastelli, b.coco -> B. Coco)
+        if (/^[a-z]$/i.test(first) && rest[0].length >= 4 && !GENERIC_EMAIL_LOCAL_PARTS.has(rest[0])) {
+          const initial = `${first.toUpperCase()}.`;
+          const surname = rest.map((r) => smartTitleCase(r)).join(" ");
+          return {
+            nome: initial,
+            cognome: surname,
+            displayName: `${initial} ${surname}`,
+            quality: 40,
+          };
+        }
+        // Caso 1: nome + cognome chiari (es. erika.rampini, alice.bellinilucini, vio.sansone)
+        if (
+          /^[a-z]{3,}$/i.test(first) &&
+          rest[0].length >= 3 &&
+          !GENERIC_EMAIL_LOCAL_PARTS.has(first) &&
+          !GENERIC_EMAIL_LOCAL_PARTS.has(rest[0]) &&
+          !/^(?:avv|dott|ing|arch|prof|sig|dr)$/i.test(first)
+        ) {
+          const nome = smartTitleCase(first);
+          const cognome = rest.map((r) => smartTitleCase(r)).join(" ");
+          return {
+            nome,
+            cognome,
+            displayName: `${nome} ${cognome}`,
+            quality: 45,
+          };
+        }
+        // Gestisce prefisso professionale tipo avv.andreacesareo@...
+        if (/^(?:avv|dott|ing|arch|prof|sig|dr)$/i.test(first) && rest.length >= 1) {
+          const inner = extractNameFromEmail(`${rest.join("")}@example.com`);
+          if (inner) return inner;
+        }
+      }
+    }
+  }
+
+  // Caso 3: nome proprio noto + cognome uniti senza separatore (es. silviagrieco02 -> Silvia Grieco, iovanegelsomina -> Gelsomina Iovane)
+  const alphaOnly = localRaw.replace(/[^a-z]/g, "");
+  if (alphaOnly.length >= 8 && alphaOnly.length <= 28) {
+    for (const given of COMMON_GIVEN_NAMES) {
+      if (given.length < 4) continue;
+      // Nome all'inizio + cognome (>= 4 lettere)
+      if (alphaOnly.startsWith(given)) {
+        const tail = alphaOnly.slice(given.length);
+        if (tail.length >= 4 && /[aeiouy]/.test(tail)) {
+          const nome = smartTitleCase(given);
+          const cognome = smartTitleCase(tail);
+          return {
+            nome,
+            cognome,
+            displayName: `${nome} ${cognome}`,
+            quality: 38,
+          };
+        }
+      }
+      // Cognome (>= 4 lettere) + Nome alla fine (es. iovanegelsomina -> Gelsomina Iovane)
+      if (alphaOnly.endsWith(given)) {
+        const head = alphaOnly.slice(0, alphaOnly.length - given.length);
+        if (head.length >= 4 && /[aeiouy]/.test(head)) {
+          const nome = smartTitleCase(given);
+          const cognome = smartTitleCase(head);
+          return {
+            nome,
+            cognome,
+            displayName: `${nome} ${cognome}`,
+            quality: 38,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 /** Parsing intelligente completo di un evento Google Calendar. */
 export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseResult {
   const summary = String(input.summary || "").replace(/\s+/g, " ").trim();
@@ -898,20 +1155,25 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     else turnoHint = Number(m[1]) >= 16 ? "cena" : "pranzo";
   }
 
-  // 8. Estrazione nome cliente pulito + punteggio qualità
+  // 8. Estrazione nome cliente pulito + punteggio qualità (Cascata: Form Booking -> Titolo GCal -> Email sicura -> Fallback)
   let rawClientName = "";
   let nameQuality = 0;
+  let nameSource: SmartGCalParseResult["name_source"] = "fallback";
+  let emailFallbackSplit: { nome: string; cognome: string; displayName: string; quality: number } | null = null;
 
   if (isInternal) {
     rawClientName = "";
     nameQuality = 0;
+    nameSource = "internal";
   } else if (bookingInfo.name) {
     rawClientName = bookingInfo.name;
     nameQuality = 100;
+    nameSource = "booking_form";
   } else {
     const cleaned = cleanFreeformSummaryToName(phonesInSummary.strippedText);
-    if (cleaned) {
+    if (cleaned && !isUnknownOrDirtyClientName(cleaned)) {
       rawClientName = cleaned;
+      nameSource = "title";
       if (/\s+(?:&|e)\s+/i.test(cleaned)) {
         nameQuality = 90;
       } else {
@@ -919,6 +1181,18 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
         const isSingleCompoundSurname =
           toks.length === 2 && COMPOUND_SURNAME_PREFIXES.has(toks[0].toLowerCase());
         nameQuality = toks.length >= 2 && !isSingleCompoundSurname ? 80 : 50;
+      }
+    } else {
+      // Se il titolo non ha un nome pulito, tenta l'estrazione ad alta certezza dalle email trovate
+      for (const em of allEmails) {
+        const fromMail = extractNameFromEmail(em);
+        if (fromMail) {
+          emailFallbackSplit = fromMail;
+          rawClientName = fromMail.displayName;
+          nameQuality = fromMail.quality;
+          nameSource = "email";
+          break;
+        }
       }
     }
   }
@@ -932,7 +1206,14 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
           cognome: "",
           displayName: DEFAULT_UNKNOWN_CLIENT_NAME,
         }
-      : splitCleanClientName(rawClientName);
+      : emailFallbackSplit
+        ? {
+            nome: emailFallbackSplit.nome,
+            cognome: emailFallbackSplit.cognome,
+            partner: undefined,
+            displayName: emailFallbackSplit.displayName,
+          }
+        : splitCleanClientName(rawClientName);
 
   return {
     event_kind: eventKind,
@@ -948,6 +1229,7 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     client_cognome: split.cognome,
     client_partner: split.partner,
     name_quality: isAnonymousFallback ? 0 : nameQuality,
+    name_source: isAnonymousFallback ? "fallback" : nameSource,
     is_anonymous_fallback: isAnonymousFallback,
     client_telefono: primaryPhone,
     all_phones: allPhones,
