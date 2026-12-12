@@ -35,12 +35,21 @@ export default async function PreventivoPublicPage({
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
       .from("quotes")
-      .select(`*, clients (*)`)
+      .select("*")
       .eq("id", id)
-      .single();
+      .maybeSingle();
 
     if (!error && data) {
-      quote = data;
+      let clientRow: any = null;
+      if (data.client_id) {
+        const { data: cData } = await supabase
+          .from("clients")
+          .select("*")
+          .eq("id", data.client_id)
+          .maybeSingle();
+        clientRow = cData || null;
+      }
+      quote = { ...data, clients: clientRow };
     }
   } catch {
     console.warn("Supabase fetch failed, reading local DB fallback...");

@@ -27,10 +27,21 @@ async function loadQuote(quoteId: string): Promise<any | null> {
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
       .from('quotes')
-      .select('*, clients(*)')
+      .select('*')
       .eq('id', quoteId)
-      .single();
-    if (!error && data) return data;
+      .maybeSingle();
+    if (!error && data) {
+      let clientRow: any = null;
+      if (data.client_id) {
+        const { data: cData } = await supabase
+          .from('clients')
+          .select('*')
+          .eq('id', data.client_id)
+          .maybeSingle();
+        clientRow = cData || null;
+      }
+      return { ...data, clients: clientRow };
+    }
   } catch (e) {
     console.warn("Supabase non raggiungibile, uso fallback locale:", e);
   }
