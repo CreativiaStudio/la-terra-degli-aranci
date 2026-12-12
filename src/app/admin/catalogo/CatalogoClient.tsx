@@ -62,16 +62,26 @@ export default function CatalogoClient() {
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].code) {
-          // Merge per garantire fase_evento e costo_fornitore anche da vecchi snapshot
+          // Merge per garantire fase_evento, costo_fornitore e auto-heal di vecchie URL foto rimosse da WordPress
+          let healed = false;
           const merged = parsed.map((item: ServiceCatalogItem) => {
             const official = SERVICES_CATALOG.find((o) => o.id === item.id || o.code === item.code);
+            let immagine = item.immagine;
+            if (typeof immagine === "string" && /\/2024\/0[67]\/(?:giardino-promesse|sala-tufo)\.jpg/i.test(immagine)) {
+              immagine = official?.immagine || "/media/project-builder/sala_tufo_hero.jpg";
+              healed = true;
+            }
             return {
               ...item,
+              immagine,
               fase_evento: item.fase_evento || official?.fase_evento || "generale",
               costo_fornitore: typeof item.costo_fornitore === "number" ? item.costo_fornitore : (official?.costo_fornitore || 0)
             };
           });
           setCatalog(merged);
+          if (healed) {
+            localStorage.setItem("tda_services_catalog_v4", JSON.stringify(merged));
+          }
         } else {
           setCatalog(SERVICES_CATALOG);
           localStorage.setItem("tda_services_catalog_v4", JSON.stringify(SERVICES_CATALOG));
