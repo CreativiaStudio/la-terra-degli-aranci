@@ -186,7 +186,7 @@ export default function ContrattiClientList({ eventiContracts, weddingContracts 
         </a>
         {item.eventPageUrl && (
           <a href={item.eventPageUrl} target="_blank" rel="noopener noreferrer" style={actionButton}>
-            🔎 Scheda Regia Evento
+            🔎 Dettaglio Evento
           </a>
         )}
         {item.isOrphan && (

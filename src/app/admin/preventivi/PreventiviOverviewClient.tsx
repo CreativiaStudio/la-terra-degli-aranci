@@ -543,7 +543,7 @@ export default function PreventiviOverviewClient({
                                 }}
                               >
                                 <span>🔎</span>
-                                <span>Scheda Regia Evento 360°</span>
+                                <span>Dettaglio Evento</span>
                               </Link>
 
                               {/* Divider */}

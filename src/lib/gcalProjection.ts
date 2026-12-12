@@ -53,7 +53,21 @@ function inferTurnoFromStart(raw?: string): "pranzo" | "cena" {
 function resolveCleanNameForEvent(
   ev: GoogleCalendarEvent,
   linkedClient?: any
-): { nome: string; cognome: string; partnerNome?: string; displayName: string; sottoTipo: string; isWedding: boolean; contractCode?: string; ospiti?: number } {
+): {
+  nome: string;
+  cognome: string;
+  partnerNome?: string;
+  displayName: string;
+  sottoTipo: string;
+  isWedding: boolean;
+  contractCode?: string;
+  ospiti?: number;
+  dataEventoPresunta?: string;
+  modalitaAppuntamento?: string;
+  accontoNota?: string;
+  ritoNota?: string;
+  notePulite?: string;
+} {
   const smart = parseSmartGCalEvent({
     summary: ev.summary || "",
     description: ev.description || "",
@@ -104,6 +118,11 @@ function resolveCleanNameForEvent(
     isWedding: ev.tipo_evento === "wedding" || smart.tipo_evento === "wedding",
     contractCode: ev.contract_code || smart.contract_code,
     ospiti: ev.ospiti_previsti || smart.ospiti_previsti,
+    dataEventoPresunta: ev.data_evento_presunta || smart.data_evento_presunta,
+    modalitaAppuntamento: ev.modalita_appuntamento || smart.modalita_appuntamento,
+    accontoNota: ev.acconto_nota || smart.acconto_nota,
+    ritoNota: ev.rito_nota || smart.rito_nota,
+    notePulite: ev.note_pulite || smart.note_pulite,
   };
 }
 
@@ -212,8 +231,8 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
     const isWedding = resolved.isWedding;
 
     const noteParts = [
+      resolved.notePulite || "",
       `[Google Calendar · ${ev.calendar_name || "Segreteria"}] ${ev.summary}`,
-      ev.description ? ev.description.trim() : "",
     ].filter(Boolean);
 
     projected.push({
@@ -229,9 +248,10 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
       dataOra: ev.start,
       dataAppuntamento,
       orarioAppuntamento,
+      dataEventoPresunta: resolved.dataEventoPresunta,
       ospitiPrevisti: resolved.ospiti,
       interesse: mapLocationToInteresse(ev.location),
-      canale: "telefono",
+      canale: resolved.modalitaAppuntamento === "Video Call" || resolved.modalitaAppuntamento === "Call" ? "sito_web" : "telefono",
       stato: isPast ? "effettuato" : "confermato",
       note: noteParts.join("\n"),
       created_at: ev.imported_at || new Date().toISOString(),
@@ -285,8 +305,18 @@ export function projectGCalEventToQuote(ev: GoogleCalendarEvent, linkedClient?: 
     is_gcal_projected: true,
     titolo: `${resolved.sottoTipo} · ${resolved.displayName}`,
     gcal_raw_summary: ev.summary,
-    note: ev.description || "",
-    note_visita_segreteria: `[Google Calendar · ${ev.calendar_name || "Segreteria"}] ${ev.summary}${ev.description ? ` — ${ev.description}` : ""}`,
+    acconto_nota: resolved.accontoNota,
+    rito_nota: resolved.ritoNota,
+    modalita_appuntamento: resolved.modalitaAppuntamento,
+    data_evento_presunta: resolved.dataEventoPresunta,
+    note_pulite: resolved.notePulite,
+    note: resolved.notePulite || "",
+    note_visita_segreteria: [
+      resolved.notePulite || "",
+      `Calendario ${ev.calendar_name || "Segreteria"} · Voce originale: ${ev.summary}`,
+    ]
+      .filter(Boolean)
+      .join("\n"),
     items: [],
     created_at: ev.imported_at || new Date().toISOString(),
     updated_at: ev.updated_at || ev.imported_at,

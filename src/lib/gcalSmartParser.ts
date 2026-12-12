@@ -60,6 +60,19 @@ export interface SmartGCalParseResult {
   contract_code?: string;
   ospiti_previsti?: number;
   turno_hint?: "pranzo" | "cena" | "intera_giornata";
+  /** Data o periodo desiderato per l'evento (es. "23 aprile 2027", "Maggio 2028"). */
+  data_evento_presunta?: string;
+  /** Modalità appuntamento ("In presenza" | "Video Call" | "Call"). */
+  modalita_appuntamento?: "In presenza" | "Video Call" | "Call";
+  /** Segnalazione acconto presente tra parentesi nel titolo (es. "acc Rob", "acc Anto", "ACC SSN"). */
+  acconto_nota?: string;
+  /** Indicazione rito (es. "Rito in villa", "Unione civile · Rito in villa", "Solo ricevimento (no rito)"). */
+  rito_nota?: string;
+  /** Note relazionali/operative pulite (senza tag HTML), es. "Aurora festeggiata · accompagnati dalla wedding". */
+  note_pulite?: string;
+  /** Flag CRM extra (es. già cliente o Open Day). */
+  is_returning_client?: boolean;
+  is_open_day_lead?: boolean;
 }
 
 const INTERNAL_EMAIL_DOMAINS = ["calendar.google.com", "laterradegliaranci.it"];
@@ -405,17 +418,47 @@ function isInternalStaffMemo(cleanSummary: string, descText: string): boolean {
   return false;
 }
 
-/** Estrae nome cliente strutturato da Google Appointment Schedule (`Prenotato da` / parentesi finale). */
+/** Estrae dati strutturati da Google Appointment Schedule (`Prenotato da`, `Tipologia`, `Data/periodo`, `Presenza o Call`). */
 function extractFromBookingSchedule(
   summary: string,
   descText: string
-): { name?: string; eventTypeHint?: string } {
+): {
+  name?: string;
+  eventTypeHint?: string;
+  dataEventoPresunta?: string;
+  modalita?: "In presenza" | "Video Call" | "Call";
+} {
   let name: string | undefined;
   let eventTypeHint: string | undefined;
+  let dataEventoPresunta: string | undefined;
+  let modalita: "In presenza" | "Video Call" | "Call" | undefined;
 
   const typeMatch = /Tipologia di evento\s*[:\-]?\s*([^\n]+)/i.exec(descText);
   if (typeMatch) {
-    eventTypeHint = typeMatch[1].trim().slice(0, 80);
+    eventTypeHint = typeMatch[1]
+      .replace(/Data(?:\s+ricevimento|\/periodo).*$/i, "")
+      .trim()
+      .slice(0, 80);
+  }
+
+  const dateMatch =
+    /(?:Data\/periodo dell['’]?evento|Data ricevimento)\s*[:\-]?\s*([^\n]+)/i.exec(descText);
+  if (dateMatch) {
+    const cleaned = dateMatch[1]
+      .replace(/Specificare modalit.*$/i, "")
+      .replace(/Presenza o Call.*$/i, "")
+      .trim()
+      .slice(0, 60);
+    if (cleaned) dataEventoPresunta = cleaned;
+  }
+
+  const modMatch =
+    /(?:infrasettimanali\.|Presenza o Call)\s*[:\-]?\s*([^\n]+)/i.exec(descText);
+  if (modMatch) {
+    const rawMod = modMatch[1].replace(/Un nostro responsabile.*$/i, "").trim().toLowerCase();
+    if (/video\s*call|meet|zoom/.test(rawMod)) modalita = "Video Call";
+    else if (/\bcall\b|telefon/.test(rawMod)) modalita = "Call";
+    else if (/presenza|villa|sede/.test(rawMod)) modalita = "In presenza";
   }
 
   // Pattern 1: "Prenotato da <Nome Cognome> <email> <tel>"
@@ -459,7 +502,7 @@ function extractFromBookingSchedule(
     }
   }
 
-  return { name, eventTypeHint };
+  return { name, eventTypeHint, dataEventoPresunta, modalita };
 }
 
 const IT_MONTHS_PATTERN =
@@ -1093,7 +1136,7 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     sottoTipo = "Cresima";
   } else if (/\b(?:laurea|lauerea)\b/i.test(typeHaystack)) {
     sottoTipo = "Laurea";
-  } else if (/\b(?:18\s*(?:esimo|esi|°|º|mo|anni)|18mo|18°|18\s+compl)\b/i.test(typeHaystack)) {
+  } else if (/\b(?:diciottesimo|18\s*(?:esimo|esi|°|º|mo|anni)|18mo|18°|18\s+compl)\b/i.test(typeHaystack)) {
     sottoTipo = "18 Anni";
   } else if (
     /\b(?:compleanno|complenno|compl\.?|comp\.?(?=\s+di|\s+\d)|(?:1|7|30|40|50|60|70|80)\s*(?:mo|°|º|esimo|anni))\b/i.test(
@@ -1154,6 +1197,73 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     if (!m) turnoHint = "intera_giornata";
     else turnoHint = Number(m[1]) >= 16 ? "cena" : "pranzo";
   }
+
+  // 7b. Estrazione campi operativi extra dalle nomenclature della segreteria (acconto, rito, data presunta, modalità, note)
+  let accontoNota: string | undefined;
+  const accMatch = /\(?\bacc\.?\s*(rob(?:erto)?|anto(?:nio)?|ssn|r)\b\)?/i.exec(summary);
+  if (accMatch) {
+    const who = accMatch[1].toLowerCase();
+    if (who === "ssn") accontoNota = "Acconto versato (Santo Stefano S.r.l.)";
+    else if (who.startsWith("anto")) accontoNota = "Acconto versato (Antonio)";
+    else accontoNota = "Acconto versato (Roberto)";
+  }
+
+  let ritoNota: string | undefined;
+  const hasUnioneCivile = /\bunione\s+civile\b/i.test(haystack);
+  const hasRitoVilla = /\brito\s+in\s+villa\b/i.test(haystack) && !/\bno\s+rito\b/i.test(haystack);
+  const hasNoRito = /\bno\s+rito\b/i.test(haystack);
+  const chiesaMatch = /\bchiesa\s+([a-zà-ÿ'\s]{3,25})/i.exec(summary);
+  if (hasUnioneCivile && hasRitoVilla) ritoNota = "Unione civile · Rito in villa";
+  else if (hasUnioneCivile) ritoNota = "Unione civile";
+  else if (hasRitoVilla) ritoNota = "Rito in villa";
+  else if (hasNoRito) ritoNota = "Solo ricevimento (no rito in villa)";
+  else if (chiesaMatch) ritoNota = `Rito religioso (Chiesa ${smartTitleCase(chiesaMatch[1].trim())})`;
+
+  let modalitaAppuntamento = bookingInfo.modalita;
+  if (!modalitaAppuntamento && eventKind === "appuntamento") {
+    if (/\bvideo\s*call|videocall\b/i.test(summary)) modalitaAppuntamento = "Video Call";
+    else if (/\bcall\b/i.test(summary)) modalitaAppuntamento = "Call";
+    else if (/\bvisita|sopralluogo\b/i.test(summary)) modalitaAppuntamento = "In presenza";
+  }
+
+  let dataEventoPresunta = bookingInfo.dataEventoPresunta;
+  if (!dataEventoPresunta && (eventKind === "appuntamento" || isOptionDeadline)) {
+    const numericDateInTitle = /\b(\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)\b/.exec(summary);
+    const monthDateRe = new RegExp(
+      `\\b((?:\\d{1,2}\\s+)?${IT_MONTHS_PATTERN}(?:\\s+(?:202[5-9]|2[5-9]))?)\\b`,
+      "i"
+    );
+    const monthInTitle = monthDateRe.exec(summary);
+    const yearOnlyInTitle = /\b(202[6-9])\b/.exec(summary);
+    dataEventoPresunta = numericDateInTitle?.[1] || monthInTitle?.[1] || yearOnlyInTitle?.[1] || undefined;
+  }
+
+  const isReturningClient = /\bgi[àa]\s+nostr[ao]\s+cliente\b/i.test(haystack);
+  const isOpenDayLead = /\bopen\s*day\b/i.test(haystack);
+
+  // Raccoglie note relazionali pulite dalle parentesi non-booking (es. "Aurora festeggiata", "accompagnati dalla wedding", "zia Lella")
+  const notePieces: string[] = [];
+  if (!isBookingWidgetApp) {
+    for (const m of summary.matchAll(/\(([^()]+)\)/g)) {
+      const val = m[1].trim();
+      if (!val) continue;
+      if (/^acc\.?\s*(?:rob|anto|ssn|r)/i.test(val)) continue;
+      if (/^(?:sala\s+(?:tufo|bianca)|villa\s+pagodina|st\s+sera|sb\s+sera|serali|\d+\s*pax|\+?\d[\d\s-]{6,})$/i.test(val)) {
+        continue;
+      }
+      notePieces.push(val);
+    }
+  }
+  if (accontoNota) notePieces.push(accontoNota);
+  if (ritoNota) notePieces.push(ritoNota);
+  if (modalitaAppuntamento) notePieces.push(`Modalità: ${modalitaAppuntamento}`);
+  if (dataEventoPresunta && eventKind === "appuntamento") {
+    notePieces.push(`Data/periodo evento: ${dataEventoPresunta}`);
+  }
+  if (!isBookingWidgetApp && descText && descText.length > 0) {
+    notePieces.push(descText);
+  }
+  const notePulite = notePieces.length > 0 ? Array.from(new Set(notePieces)).join(" · ") : undefined;
 
   // 8. Estrazione nome cliente pulito + punteggio qualità (Cascata: Form Booking -> Titolo GCal -> Email sicura -> Fallback)
   let rawClientName = "";
@@ -1238,5 +1348,12 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     contract_code: contractCode,
     ospiti_previsti: ospitiPrevisti,
     turno_hint: turnoHint,
+    data_evento_presunta: dataEventoPresunta,
+    modalita_appuntamento: modalitaAppuntamento,
+    acconto_nota: accontoNota,
+    rito_nota: ritoNota,
+    note_pulite: notePulite,
+    is_returning_client: isReturningClient,
+    is_open_day_lead: isOpenDayLead,
   };
 }

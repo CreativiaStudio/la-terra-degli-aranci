@@ -362,7 +362,7 @@ export default function EventRegiaClient({
           <div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
               <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.75rem", color: "#e58c2c", fontWeight: 800 }}>
-                Scheda Regia 360° • {formatEventCode(String(quote.id ?? ""), (quote as any).contract_code)}
+                Dettaglio Evento • {formatEventCode(String(quote.id ?? ""), (quote as any).contract_code)}
               </span>
               {(quote.client_id || client.id) && (
                 <Link
@@ -1079,21 +1079,30 @@ function PanoramicaTab({ quote, client, changes, payments }: { quote: Quote; cli
         <InfoRow label="Partner / Sposa" value={[client.sposera_nome, client.sposera_cognome].filter(Boolean).join(" ") || "—"} />
       </Panel>
 
-      <Panel title="Spazi Villa Riservati" icon="🏛️">
-        {spazi.length > 0 ? (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
-            {spazi.map((s: string) => (
-              <span key={s} style={{ background: "#f6f2ec", border: "1px solid #e6ded1", borderRadius: "999px", padding: "0.35rem 0.8rem", fontSize: "0.85rem", fontWeight: 600 }}>
-                🌿 {s}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <p style={{ color: "#9a948c", margin: 0 }}>Nessuno spazio specifico riservato (formula esclusiva o da definire).</p>
-        )}
+      <Panel title="Spazi & Dettagli Evento" icon="🏛️">
+        <InfoRow
+          label="Tipologia evento"
+          value={String((quote as any).sotto_tipo_evento || (quote.tipo_evento === "wedding" ? "Matrimonio" : "Evento Privato"))}
+        />
+        {(quote as any).rito_nota && <InfoRow label="Cerimonia / Rito" value={String((quote as any).rito_nota)} />}
+        {(quote as any).acconto_nota && <InfoRow label="Acconto segnalato" value={String((quote as any).acconto_nota)} />}
+        {(quote as any).calendar_name && <InfoRow label="Agenda origine" value={`Google Calendar (${String((quote as any).calendar_name)})`} />}
+        <div style={{ marginTop: "0.75rem" }}>
+          {spazi.length > 0 ? (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+              {spazi.map((s: string) => (
+                <span key={s} style={{ background: "#f6f2ec", border: "1px solid #e6ded1", borderRadius: "999px", padding: "0.35rem 0.8rem", fontSize: "0.85rem", fontWeight: 600 }}>
+                  🌿 {s}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p style={{ color: "#9a948c", margin: 0 }}>Nessuno spazio specifico riservato (formula esclusiva o da definire).</p>
+          )}
+        </div>
         {noteVisita && (
           <div style={{ marginTop: "1rem" }}>
-            <span style={{ fontSize: "0.78rem", textTransform: "uppercase", letterSpacing: "1px", color: "#9a948c", fontWeight: 800 }}>Note visita tablet segreteria</span>
+            <span style={{ fontSize: "0.78rem", textTransform: "uppercase", letterSpacing: "1px", color: "#9a948c", fontWeight: 800 }}>Note segreteria & calendario</span>
             <p style={{ margin: "0.3rem 0 0", whiteSpace: "pre-wrap", color: "#514d48", fontSize: "0.9rem" }}>{noteVisita}</p>
           </div>
         )}

@@ -163,7 +163,7 @@ export function formatServiceTicketMessage(ticket: ServiceTicket, appUrl: string
     lines.push('', '📝 *Note degli sposi:*', noteSposi);
   }
 
-  lines.push('', '🔗 *Scheda Regia:*', link);
+  lines.push('', '🔗 *Dettaglio Evento:*', link);
 
   return lines.join('\n');
 }

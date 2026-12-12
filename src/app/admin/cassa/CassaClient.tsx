@@ -1365,7 +1365,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         whiteSpace: "nowrap",
                       }}
                     >
-                      Scheda Regia 360° ➔
+                      Dettaglio Evento ➔
                     </a>
                   </div>
                 </div>

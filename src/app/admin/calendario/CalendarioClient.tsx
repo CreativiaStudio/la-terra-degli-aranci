@@ -3642,7 +3642,7 @@ export default function CalendarioClient({
                             textDecoration: "none",
                           }}
                         >
-                          💍 Scheda Evento ({formatEventCode(selectedEvent.quoteId, selectedEvent.contractCode)})
+                          💍 Dettaglio Evento ({formatEventCode(selectedEvent.quoteId, selectedEvent.contractCode)})
                         </Link>
                       )}
                     </div>
@@ -3946,7 +3946,7 @@ export default function CalendarioClient({
                       href={`/admin/eventi/${encodeURIComponent(selectedEvent.quoteId || selectedEvent.id.replace(/^(pending|quick)-/, ""))}`}
                       style={{ padding: "0.7rem 1rem", background: "#1e1b18", color: "#f6c177", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", textDecoration: "none" }}
                     >
-                      📋 Regia 360°
+                      📋 Dettaglio Evento
                     </Link>
                   )}
                   {!cancelConfirmOpen && selectedEvent.tipo !== "visita" && (

@@ -3,7 +3,7 @@ import { getStore } from "@/lib/localDb";
 import { getQuotesFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
-import { getGCalClientsMap, getMergedRealQuotes } from "@/lib/gcalProjection";
+import { getGCalClientsMap, getMergedRealAppointments, getMergedRealQuotes } from "@/lib/gcalProjection";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
@@ -13,6 +13,7 @@ import type {
   ClienteEsperienzaRow,
   ClienteMetrics,
   ClienteRicevimentoRow,
+  ClienteTimelineItem,
 } from "./ClienteDettaglioClient";
 
 export const dynamic = "force-dynamic";
@@ -85,11 +86,12 @@ export default async function ClienteDettaglioPage({
   const { id } = await params;
   const store = getStore();
 
-  // Unione dati: store locale + fallback Supabase + Open Day Cloud R2 + clienti/eventi reali Google Calendar.
-  const [quotesFromFast, openDayData, gcalClientsData] = await Promise.all([
+  // Unione dati: store locale + fallback Supabase + Open Day Cloud R2 + clienti/eventi/appuntamenti reali Google Calendar.
+  const [quotesFromFast, openDayData, gcalClientsData, allAppointments] = await Promise.all([
     getQuotesFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
     getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
+    getMergedRealAppointments(store.appointments || []).catch(() => store.appointments || []),
   ]);
   const quoteMap = new Map<string, any>();
   for (const q of store.quotes || []) {
@@ -321,14 +323,87 @@ export default async function ClienteDettaglioPage({
 
   const ltvEsperienze = esperienze.reduce((sum, e) => sum + e.totale_speso, 0);
 
-  // 5. Cliente dal = primo tra data evento, registrazione e prima esperienza.
+  // 4b. Storia completa del cliente (visite/appuntamenti -> opzioni -> eventi confermati -> esperienze)
+  const linkedAppointments = (allAppointments || []).filter((a: any) => {
+    if (!a) return false;
+    if (a.client_id && String(a.client_id) === clientId) return true;
+    const aPhone = digitsOnly(a.telefono);
+    const aEmail = String(a.email || "").trim().toLowerCase();
+    if (email && aEmail && aEmail === email) return true;
+    if (phone && aPhone && (aPhone === phone || aPhone.endsWith(phone) || phone.endsWith(aPhone))) return true;
+    return false;
+  });
+
+  const timeline: ClienteTimelineItem[] = [];
+  for (const a of linkedAppointments) {
+    const d = onlyDate(a.dataAppuntamento || a.dataOra);
+    const sub = String(a.sotto_tipo_evento || (a.tipo === "wedding" ? "Matrimonio" : "Evento")).trim();
+    const isDef = /definizione|conferma|contratto/i.test(String(a.note || ""));
+    const isAssaggio = /assaggi/i.test(String(a.note || ""));
+    const faseLabel = isDef
+      ? "Definizione / Conferma"
+      : isAssaggio
+        ? "Prova Menu / Assaggio"
+        : d && d < today
+          ? "Appuntamento effettuato"
+          : "Appuntamento in programma";
+    const details = [
+      a.orarioAppuntamento ? `Ore ${a.orarioAppuntamento}` : "",
+      a.dataEventoPresunta ? `Data evento desiderata: ${a.dataEventoPresunta}` : "",
+      a.ospitiPrevisti ? `${a.ospitiPrevisti} ospiti` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    timeline.push({
+      id: String(a.id),
+      kind: isDef ? "definizione" : "appuntamento",
+      data: d,
+      ora: a.orarioAppuntamento || undefined,
+      titolo: `${faseLabel} · ${sub}`,
+      dettaglio: details || String(a.note || "").split("\n")[0] || "Visita / contatto in agenda",
+      badgeColor: isDef ? "#7c3aed" : "#2563eb",
+      badgeLabel: isDef ? "Definizione" : "Appuntamento",
+    });
+  }
+  for (const r of ricevimenti) {
+    timeline.push({
+      id: r.id,
+      kind: r.isSigned ? "evento" : "opzione",
+      data: r.data || "",
+      titolo: `${r.titolo} (${r.codiceTda})`,
+      dettaglio: [r.formula, r.turno === "cena" ? "Cena" : r.turno === "pranzo" ? "Pranzo" : "", r.stageLabel]
+        .filter(Boolean)
+        .join(" · "),
+      badgeColor: r.badgeColor,
+      badgeLabel: r.stageLabel,
+      href: `/admin/eventi/${r.id}`,
+    });
+  }
+  for (const e of esperienze) {
+    timeline.push({
+      id: e.id,
+      kind: "esperienza",
+      data: e.data,
+      titolo: e.titolo,
+      dettaglio: [e.coperti ? `${e.coperti} coperti` : "", e.note || ""].filter(Boolean).join(" · "),
+      badgeColor: "#0284c7",
+      badgeLabel: "Evento Location",
+    });
+  }
+  timeline.sort((a, b) => String(a.data || "9999").localeCompare(String(b.data || "9999")));
+
+  // 5. Cliente dal = primo tra data evento, appuntamento, registrazione e prima esperienza.
+  const firstApptDate = [...linkedAppointments]
+    .map((a: any) => onlyDate(a.dataAppuntamento || a.dataOra))
+    .filter(Boolean)
+    .sort()[0];
   const createdFromClient = onlyDate(client.created_at);
   const firstExperience = [...esperienze]
     .map((e) => e.data)
     .filter(Boolean)
     .sort()[0];
   const clienteDal =
-    [earliestEvent, createdFromClient, firstExperience].filter(Boolean).sort()[0] || "";
+    [earliestEvent, firstApptDate, createdFromClient, firstExperience].filter(Boolean).sort()[0] || "";
 
   // 6. Badge fidelizzazione (coerenti con la rubrica Club TDA).
   const eventiCount = ricevimenti.length;
@@ -400,6 +475,7 @@ export default async function ClienteDettaglioPage({
       cliente={cliente}
       ricevimenti={ricevimenti}
       esperienze={esperienze}
+      timeline={timeline}
       metrics={metrics}
       today={today}
     />

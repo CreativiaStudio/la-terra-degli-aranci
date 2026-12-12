@@ -190,6 +190,13 @@ export interface GoogleCalendarEvent {
   /** Numero progressivo contratto reale TDA se presente nel titolo (es. "26.27"). */
   contract_code?: string;
   ospiti_previsti?: number;
+  data_evento_presunta?: string;
+  modalita_appuntamento?: string;
+  acconto_nota?: string;
+  rito_nota?: string;
+  note_pulite?: string;
+  is_returning_client?: boolean;
+  is_open_day_lead?: boolean;
   name_quality?: number;
   has_incomplete_data: boolean;
   imported_at: string;

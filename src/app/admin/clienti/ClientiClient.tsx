@@ -339,7 +339,7 @@ function EventiCell({ eventi }: { eventi: ClienteEventoRow[] }) {
                       {ev.stageLabel}
                     </span>
                     <span style={{ fontSize: "0.7rem", fontWeight: 700, color: "#c2410c" }}>
-                      Scheda regia →
+                      {ev.isAppointment ? "Vedi agenda →" : "Dettaglio Evento →"}
                     </span>
                   </div>
                 </a>

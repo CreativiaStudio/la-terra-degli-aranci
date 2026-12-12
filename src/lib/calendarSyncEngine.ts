@@ -252,6 +252,13 @@ export function parseGCalEvent(input: ParsedGCalEventInput): GoogleCalendarEvent
     all_emails: smart.all_emails,
     contract_code: smart.contract_code,
     ospiti_previsti: smart.ospiti_previsti,
+    data_evento_presunta: smart.data_evento_presunta,
+    modalita_appuntamento: smart.modalita_appuntamento,
+    acconto_nota: smart.acconto_nota,
+    rito_nota: smart.rito_nota,
+    note_pulite: smart.note_pulite,
+    is_returning_client: smart.is_returning_client,
+    is_open_day_lead: smart.is_open_day_lead,
     name_quality: smart.name_quality,
     // Prima dell'associazione/riconciliazione a una scheda cliente CRM, i dati anagrafici restano da completare
     has_incomplete_data: true,
@@ -445,6 +452,8 @@ function updateClientTagsForEvent(existingTags: unknown, parsed: GoogleCalendarE
   const tags = new Set<string>(Array.isArray(existingTags) ? existingTags.map(String) : []);
   tags.add("Import GCal");
   if (parsed.location) tags.add(parsed.location);
+  if (parsed.is_returning_client) tags.add("VIP Club TDA");
+  if (parsed.is_open_day_lead) tags.add("Open Day");
 
   if (parsed.event_kind === "amici") {
     tags.add("Amici");
@@ -994,7 +1003,8 @@ export async function syncGoogleCalendarLive(options?: {
   }
 
   const now = new Date();
-  const timeMin = addDaysIso(now, -90);
+  // Finestra 12 mesi indietro + 3 anni avanti per preservare la storia completa (es. visita estiva -> contratto invernale -> evento)
+  const timeMin = addDaysIso(now, -365);
   const timeMax = addDaysIso(now, 365 * 3);
 
   const allItems: GoogleCalendarApiEvent[] = [];

@@ -249,7 +249,7 @@ export default function EventiClient({ events }: EventiClientProps) {
             💍 Tutti gli Eventi
           </h1>
           <p style={{ margin: "0.3rem 0 0", color: "#6a6764" }}>
-            Apri la Scheda Regia 360° per gestire contratti, servizi, cassa e ospiti.
+            Apri il Dettaglio Evento per gestire contratti, servizi, cassa e ospiti.
           </p>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
@@ -578,7 +578,7 @@ function EventoCard({ e }: { e: EventoRow }) {
             whiteSpace: "nowrap",
           }}
         >
-          Scheda Regia 360° ➔
+          Dettaglio Evento ➔
         </Link>
       </div>
     </div>

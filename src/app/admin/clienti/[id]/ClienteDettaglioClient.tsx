@@ -101,10 +101,23 @@ export interface ClienteMetrics {
   clienteDal: string;
 }
 
+export interface ClienteTimelineItem {
+  id: string;
+  kind: "appuntamento" | "definizione" | "opzione" | "evento" | "esperienza";
+  data: string;
+  ora?: string;
+  titolo: string;
+  dettaglio: string;
+  badgeColor: string;
+  badgeLabel: string;
+  href?: string;
+}
+
 interface ClienteDettaglioProps {
   cliente: ClienteDetail;
   ricevimenti: ClienteRicevimentoRow[];
   esperienze: ClienteEsperienzaRow[];
+  timeline?: ClienteTimelineItem[];
   metrics: ClienteMetrics;
   today: string;
 }
@@ -406,7 +419,7 @@ function RicevimentoRow({ r, compact = false }: { r: ClienteRicevimentoRow; comp
             marginRight: "0.35rem",
           }}
         >
-          🔎 Scheda Regia 360°
+          🔎 Dettaglio Evento
         </a>
         {!r.isSigned && (
           <a
@@ -617,7 +630,7 @@ function RicevimentoCard({ r }: { r: ClienteRicevimentoRow }) {
             textDecoration: "none",
           }}
         >
-          🔎 Scheda Regia 360°
+          🔎 Dettaglio Evento
         </a>
         {!r.isSigned && (
           <a
@@ -650,6 +663,7 @@ export default function ClienteDettaglioClient({
   cliente,
   ricevimenti,
   esperienze,
+  timeline = [],
   metrics,
 }: ClienteDettaglioProps) {
   const router = useRouter();
@@ -1101,8 +1115,81 @@ export default function ClienteDettaglioClient({
         })}
       </div>
 
-      {/* A) Ricevimenti Privati */}
+      {/* A) Ricevimenti Privati + Storia completa del Cliente */}
       {tab === "ricevimenti" && (
+        <div style={{ display: "grid", gap: "1.1rem" }}>
+        {timeline.length > 0 && (
+          <div className="premium-card" style={{ padding: "1.2rem" }}>
+            <h2 style={{ margin: "0 0 0.9rem 0", color: "#514d48", fontFamily: "serif", fontSize: "1.35rem" }}>
+              🧭 Storia del Cliente ({timeline.length} {timeline.length === 1 ? "tappa" : "tappe"})
+              <span style={{ fontSize: "0.82rem", color: "#a8a29e", fontFamily: "inherit", fontWeight: 400, marginLeft: "0.6rem" }}>
+                Percorso cronologico completo: visite, opzioni, definizioni ed eventi
+              </span>
+            </h2>
+            <div style={{ display: "grid", gap: "0.55rem" }}>
+              {timeline.map((step) => (
+                <div
+                  key={`${step.kind}-${step.id}`}
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "0.6rem",
+                    padding: "0.65rem 0.85rem",
+                    borderRadius: 10,
+                    background: "#faf8f5",
+                    border: `1px solid ${BORDER}`,
+                    borderLeft: `4px solid ${step.badgeColor}`,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                      <span
+                        style={{
+                          fontSize: "0.7rem",
+                          fontWeight: 800,
+                          padding: "0.14rem 0.5rem",
+                          borderRadius: 999,
+                          background: step.badgeColor,
+                          color: "#fff",
+                        }}
+                      >
+                        {step.badgeLabel}
+                      </span>
+                      <span style={{ fontSize: "0.82rem", fontWeight: 800, color: ANTHRACITE }}>
+                        {step.data ? formatDate(step.data) : "Data da definire"}
+                        {step.ora ? ` · ${step.ora}` : ""}
+                      </span>
+                      <span style={{ fontSize: "0.88rem", fontWeight: 700, color: "#2c2a27" }}>{step.titolo}</span>
+                    </div>
+                    {step.dettaglio && (
+                      <div style={{ fontSize: "0.78rem", color: "#6a6764", marginTop: "0.2rem" }}>{step.dettaglio}</div>
+                    )}
+                  </div>
+                  {step.href && (
+                    <a
+                      href={step.href}
+                      style={{
+                        padding: "0.35rem 0.7rem",
+                        borderRadius: 8,
+                        background: ANTHRACITE,
+                        color: GOLD,
+                        fontSize: "0.75rem",
+                        fontWeight: 700,
+                        textDecoration: "none",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      🔎 Dettaglio Evento
+                    </a>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="premium-card" style={{ padding: "1.2rem", overflowX: "auto" }}>
           <h2 style={{ margin: "0 0 1rem 0", color: "#514d48", fontFamily: "serif", fontSize: "1.4rem" }}>
             💍 Ricevimenti Privati
@@ -1211,6 +1298,7 @@ export default function ClienteDettaglioClient({
               </tbody>
             </table>
           )}
+        </div>
         </div>
       )}
 
