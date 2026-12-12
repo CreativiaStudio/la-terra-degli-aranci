@@ -1,6 +1,14 @@
 import { getGCalSyncStateCloud, type GCalCloudSyncState } from "./gcalCloudStore";
 import type { Appointment, GoogleCalendarEvent } from "./localDb";
 import { normalizePhoneNumber } from "./calendarSyncEngine";
+import {
+  DEFAULT_UNKNOWN_CLIENT_NAME,
+  formatClientCode,
+  formatEventCode,
+  isUnknownOrDirtyClientName,
+  parseSmartGCalEvent,
+  splitCleanClientName,
+} from "./gcalSmartParser";
 
 /** Cache in memoria breve (30s) per evitare decifrazioni R2 ripetute durante la navigazione. */
 let cachedGCalState: { data: GCalCloudSyncState; fetchedAt: number } | null = null;
@@ -41,21 +49,61 @@ function inferTurnoFromStart(raw?: string): "pranzo" | "cena" {
   return hour >= 16 ? "cena" : "pranzo";
 }
 
-function splitNameParts(fullName?: string): { nome: string; cognome: string; partnerNome?: string } {
-  const clean = String(fullName || "").trim();
-  if (!clean) return { nome: "Cliente Google Calendar", cognome: "" };
+function resolveCleanNameForEvent(
+  ev: GoogleCalendarEvent,
+  linkedClient?: any
+): { nome: string; cognome: string; partnerNome?: string; displayName: string; sottoTipo: string; isWedding: boolean; contractCode?: string; ospiti?: number } {
+  const smart = parseSmartGCalEvent({
+    summary: ev.summary || "",
+    description: ev.description || "",
+    start: ev.start,
+    end: ev.end,
+    location: ev.location,
+    email: ev.client_email,
+    calendarName: ev.calendar_name,
+    calendarRole: ev.location === "villa_pagodina" || /pagodina/i.test(ev.calendar_name || "") ? "villa_pagodina" : "tda",
+  });
 
-  // Coppie tipo "Mario & Elena" o "Mario e Elena"
-  if (/\s+(?:&|e)\s+/i.test(clean)) {
-    const parts = clean.split(/\s+(?:&|e)\s+/i).map((p) => p.trim()).filter(Boolean);
-    if (parts.length >= 2) {
-      return { nome: parts[0], cognome: "", partnerNome: parts.slice(1).join(" & ") };
-    }
+  const linkedFull = linkedClient
+    ? [linkedClient.nome, linkedClient.cognome].filter(Boolean).join(" ").trim()
+    : "";
+  const linkedPartner = String(
+    linkedClient?.partner || linkedClient?.sposera_nome || linkedClient?.partnerNome || ""
+  ).trim();
+
+  let chosenName = "";
+  let chosenCognome = "";
+  let chosenPartner: string | undefined;
+  let displayName = DEFAULT_UNKNOWN_CLIENT_NAME;
+
+  if (linkedFull && !isUnknownOrDirtyClientName(linkedFull)) {
+    chosenName = String(linkedClient.nome || "").trim();
+    chosenCognome = String(linkedClient.cognome || "").trim();
+    chosenPartner = linkedPartner || undefined;
+    displayName = chosenPartner ? `${linkedFull} & ${chosenPartner}` : linkedFull;
+  } else if (ev.client_nome && !isUnknownOrDirtyClientName(ev.client_nome)) {
+    const sp = splitCleanClientName(ev.client_nome);
+    chosenName = sp.nome;
+    chosenCognome = ev.client_cognome || sp.cognome;
+    chosenPartner = ev.client_partner || sp.partner;
+    displayName = sp.displayName;
+  } else {
+    chosenName = smart.client_nome || DEFAULT_UNKNOWN_CLIENT_NAME;
+    chosenCognome = smart.client_cognome || "";
+    chosenPartner = smart.client_partner;
+    displayName = smart.client_display_name || DEFAULT_UNKNOWN_CLIENT_NAME;
   }
 
-  const idx = clean.indexOf(" ");
-  if (idx === -1) return { nome: clean, cognome: "" };
-  return { nome: clean.slice(0, idx), cognome: clean.slice(idx + 1).trim() };
+  return {
+    nome: chosenName || DEFAULT_UNKNOWN_CLIENT_NAME,
+    cognome: chosenCognome,
+    partnerNome: chosenPartner,
+    displayName,
+    sottoTipo: ev.sotto_tipo_evento || smart.sotto_tipo_evento,
+    isWedding: ev.tipo_evento === "wedding" || smart.tipo_evento === "wedding",
+    contractCode: ev.contract_code || smart.contract_code,
+    ospiti: ev.ospiti_previsti || smart.ospiti_previsti,
+  };
 }
 
 function mapLocationToInteresse(loc?: GoogleCalendarEvent["location"]): Appointment["interesse"] {
@@ -144,23 +192,23 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
     }
 
     const linkedClient = ev.client_id ? gcalClientsById.get(String(ev.client_id)) : null;
-    const rawName =
-      ev.client_nome ||
-      [linkedClient?.nome, linkedClient?.cognome].filter(Boolean).join(" ").trim() ||
-      ev.summary.replace(/^\?\s*/, "").trim();
-    const { nome, cognome, partnerNome } = splitNameParts(rawName);
+    const resolved = resolveCleanNameForEvent(ev, linkedClient);
+    const { nome, cognome, partnerNome } = resolved;
     const telefono = ev.client_telefono || linkedClient?.telefono || "";
     const email = ev.client_email || linkedClient?.email || undefined;
 
     const normPhone = normalizePhoneNumber(telefono);
     if (normPhone && existingKeys.has(`${dataAppuntamento}:${normPhone}`)) continue;
-    if (existingKeys.has(`${dataAppuntamento}:${nome.toLowerCase()}`)) continue;
+    if (
+      nome !== DEFAULT_UNKNOWN_CLIENT_NAME &&
+      existingKeys.has(`${dataAppuntamento}:${nome.toLowerCase()}`)
+    ) {
+      continue;
+    }
 
     const orarioAppuntamento = isoTimePart(ev.start);
     const isPast = dataAppuntamento < todayIso;
-    const isWedding =
-      ev.tipo_evento === "wedding" ||
-      /\b(matrimonio|sposi|nozze|wedding)\b/i.test(`${ev.summary} ${ev.description || ""}`);
+    const isWedding = resolved.isWedding;
 
     const noteParts = [
       `[Google Calendar · ${ev.calendar_name || "Segreteria"}] ${ev.summary}`,
@@ -169,7 +217,9 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
 
     projected.push({
       id: `gcal-appt-${ev.gcal_id || ev.id}`,
+      client_id: ev.client_id ? String(ev.client_id) : undefined,
       tipo: isWedding ? "wedding" : "privato",
+      sotto_tipo_evento: resolved.sottoTipo,
       nome,
       cognome: cognome || undefined,
       partnerNome: partnerNome || undefined,
@@ -178,6 +228,7 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
       dataOra: ev.start,
       dataAppuntamento,
       orarioAppuntamento,
+      ospitiPrevisti: resolved.ospiti,
       interesse: mapLocationToInteresse(ev.location),
       canale: "telefono",
       stato: isPast ? "effettuato" : "confermato",
@@ -200,28 +251,28 @@ export function projectGCalEventToQuote(ev: GoogleCalendarEvent, linkedClient?: 
   const dataEvento = isoDatePart(ev.start);
   const turno = inferTurnoFromStart(ev.start);
   const spaceInfo = mapLocationToSpazi(ev.location);
-  const rawName =
-    ev.client_nome ||
-    [linkedClient?.nome, linkedClient?.cognome].filter(Boolean).join(" ").trim() ||
-    ev.summary.replace(/^\?\s*/, "").trim();
-  const { nome, cognome, partnerNome } = splitNameParts(rawName);
-  const clientId = String(ev.client_id || `gcal-client-${ev.gcal_id || ev.id}`);
-  const isWedding =
-    ev.tipo_evento === "wedding" ||
-    /\b(matrimonio|sposi|nozze|wedding)\b/i.test(`${ev.summary} ${ev.description || ""}`);
+  const resolved = resolveCleanNameForEvent(ev, linkedClient);
+  const { nome, cognome, partnerNome } = resolved;
+  const eventId = `gcal-ev-${ev.gcal_id || ev.id}`;
+  const clientId = String(ev.client_id || `gcal-client-anon-${ev.gcal_id || ev.id}`);
+  const isWedding = resolved.isWedding;
   const isOpzione = ev.event_kind === "opzione" || Boolean(ev.is_verbal_confirmation);
   const isAmici = ev.event_kind === "amici" || Boolean(ev.is_amici);
 
   return {
-    id: `gcal-ev-${ev.gcal_id || ev.id}`,
+    id: eventId,
+    codice_evento: formatEventCode(eventId, resolved.contractCode),
+    contract_code: resolved.contractCode,
     client_id: clientId,
+    codice_cliente: formatClientCode(clientId),
     tipo_evento: isWedding ? "wedding" : "eventi",
+    sotto_tipo_evento: resolved.sottoTipo,
     data_evento: dataEvento,
     turno,
     tipo_esclusiva: spaceInfo.tipo_esclusiva,
     formula_opzione: spaceInfo.formula_opzione,
     spazi_riservati: spaceInfo.spazi_riservati,
-    numero_ospiti: 0,
+    numero_ospiti: resolved.ospiti || 0,
     prezzo: 0,
     totale_calcolato: 0,
     status: isOpzione ? "opzione" : "firmato",
@@ -229,8 +280,10 @@ export function projectGCalEventToQuote(ev: GoogleCalendarEvent, linkedClient?: 
     gcal_id: ev.gcal_id || ev.id,
     calendar_name: ev.calendar_name || "Segreteria",
     is_amici: isAmici,
+    is_option_deadline: Boolean(ev.is_option_deadline),
     is_gcal_projected: true,
-    titolo: ev.summary,
+    titolo: `${resolved.sottoTipo} · ${resolved.displayName}`,
+    gcal_raw_summary: ev.summary,
     note: ev.description || "",
     note_visita_segreteria: `[Google Calendar · ${ev.calendar_name || "Segreteria"}] ${ev.summary}${ev.description ? ` — ${ev.description}` : ""}`,
     items: [],
@@ -238,6 +291,7 @@ export function projectGCalEventToQuote(ev: GoogleCalendarEvent, linkedClient?: 
     updated_at: ev.updated_at || ev.imported_at,
     clients: {
       id: clientId,
+      codice_cliente: formatClientCode(clientId),
       nome,
       cognome,
       sposera_nome: partnerNome || undefined,
@@ -278,7 +332,7 @@ export async function getMergedRealQuotes(existingQuotes: any[]): Promise<any[]>
 
   const projected: any[] = [];
   for (const ev of gcalEvents) {
-    if (!ev || ev.event_kind === "appuntamento") continue;
+    if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") continue;
     const dataEvento = isoDatePart(ev.start);
     if (!dataEvento) continue;
     if (ev.gcal_id && existingGcalIds.has(String(ev.gcal_id))) continue;
@@ -336,27 +390,38 @@ export async function getGCalClientsMap(): Promise<{
 
   for (const c of gcalState?.clients || []) {
     if (!c?.id) continue;
-    byId.set(String(c.id), c);
+    const full = [c.nome, c.cognome].filter(Boolean).join(" ").trim();
+    if (isUnknownOrDirtyClientName(full) && !c.needs_review) {
+      // Sanitizza al volo eventuali residui legacy prima di esporli al CRM
+      const sp = splitCleanClientName(full);
+      byId.set(String(c.id), {
+        ...c,
+        nome: isUnknownOrDirtyClientName(sp.nome) ? DEFAULT_UNKNOWN_CLIENT_NAME : sp.nome,
+        cognome: isUnknownOrDirtyClientName(sp.nome) ? "" : sp.cognome,
+      });
+    } else {
+      byId.set(String(c.id), c);
+    }
   }
 
   for (const ev of gcalState?.events || []) {
-    if (!ev) continue;
-    const cid = String(ev.client_id || `gcal-client-${ev.gcal_id || ev.id}`);
+    if (!ev || ev.event_kind === "interno") continue;
+    const cid = String(ev.client_id || `gcal-client-anon-${ev.gcal_id || ev.id}`);
     if (!byId.has(cid)) {
-      const rawName = ev.client_nome || ev.summary.replace(/^\?\s*/, "").trim();
-      const { nome, cognome, partnerNome } = splitNameParts(rawName);
+      const resolved = resolveCleanNameForEvent(ev);
       byId.set(cid, {
         id: cid,
-        nome,
-        cognome,
-        partner: partnerNome,
+        codice_cliente: formatClientCode(cid),
+        nome: resolved.nome,
+        cognome: resolved.cognome,
+        partner: resolved.partnerNome,
         email: ev.client_email || "",
         telefono: ev.client_telefono || "",
         provenienza: `Google Calendar (${ev.calendar_name || "Segreteria"})`,
         tags: [
           "Google Calendar",
           ev.location === "villa_pagodina" ? "Villa Pagodina" : "TDA",
-          ev.event_kind === "appuntamento" ? "Visita" : ev.tipo_evento === "wedding" ? "Sposi" : "Privato",
+          ev.event_kind === "appuntamento" ? "Visita" : resolved.isWedding ? "Sposi" : "Privato",
         ],
         created_at: ev.imported_at || new Date().toISOString(),
       });

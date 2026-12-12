@@ -1,6 +1,7 @@
 import { listPdfsInR2 } from "@/lib/r2";
 import { getPendingContractsLocal, getStore } from "@/lib/localDb";
 import { getQuotesFast } from "@/lib/dataHelper";
+import { formatEventCode } from "@/lib/gcalSmartParser";
 import { isContractVaultEmpty, syncSignedContractsToVault } from "@/lib/contractVault";
 import { isoToItalian } from "@/lib/dateInput";
 import QuickContractPanel from "./QuickContractPanel";
@@ -211,7 +212,7 @@ export default async function ContrattiDashboard() {
     items.push({
       id: String(q.id),
       quoteId: String(q.id),
-      codice: `TDA-${String(q.id).slice(0, 8).toUpperCase()}`,
+      codice: formatEventCode(String(q.id), (q as any).contract_code),
       tipoEvento: q.tipo_evento === "wedding" ? "wedding" : "eventi",
       nomeSposi,
       dataEvento,
@@ -252,7 +253,7 @@ export default async function ContrattiDashboard() {
     items.push({
       id: key,
       quoteId: String(sc.quote_id || sc.preventivo || sc.quoteId),
-      codice: `TDA-${key.slice(0, 8).toUpperCase()}`,
+      codice: formatEventCode(key),
       tipoEvento: sc.tipoContratto === "wedding" ? "wedding" : "eventi",
       nomeSposi,
       dataEvento,

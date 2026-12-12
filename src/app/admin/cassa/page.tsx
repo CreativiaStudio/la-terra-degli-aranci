@@ -2,6 +2,7 @@ import { getQuotesFast } from "@/lib/dataHelper";
 import { getAllPaymentsLocal, getStore } from "@/lib/localDb";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getMergedRealQuotes } from "@/lib/gcalProjection";
+import { formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger, splitGross } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import CassaClient, {
@@ -209,7 +210,7 @@ export default async function CassaPage({
 
     eventi.push({
       id: String(q.id || ""),
-      codice: `TDA-${String(q.id || "").slice(0, 8).toUpperCase()}`,
+      codice: formatEventCode(String(q.id || ""), (q as any).contract_code),
       sposi,
       telefono: String(q.clients?.telefono || q.clients?.cellulare || q.telefono || ""), 
       tipo_evento: q.tipo_evento || "eventi",

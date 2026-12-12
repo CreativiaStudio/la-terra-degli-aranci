@@ -13,7 +13,10 @@ export type EventoTipo = "wedding" | "privato";
 export interface EventoRow {
   id: string;
   codice: string;
+  clientId?: string;
+  codiceCliente?: string;
   tipo: EventoTipo;
+  sottoTipo?: string;
   nome: string;
   cognome: string;
   partnerNome: string;
@@ -48,7 +51,7 @@ type TipoFilter = "tutti" | EventoTipo;
 /* ------------------------------------------------------------------ */
 
 const DATE_PRESETS: Array<{ key: string; label: string; from: string; to: string }> = [
-  { key: "luglio", label: "Luglio 2027 (Simulazione)", from: "2027-07-01", to: "2027-07-31" },
+  { key: "luglio", label: "Luglio 2027", from: "2027-07-01", to: "2027-07-31" },
   { key: "estate", label: "Estate 2027", from: "2027-06-21", to: "2027-09-22" },
   { key: "anno", label: "Tutto il 2027", from: "2027-01-01", to: "2027-12-31" },
   { key: "reset", label: "Azzera date", from: "", to: "" },
@@ -100,6 +103,8 @@ function buildHaystack(e: EventoRow): string {
       e.email,
       e.codice,
       e.codice.replace("TDA-", ""),
+      e.codiceCliente || "",
+      e.sottoTipo || "",
       e.note,
       e.spazi,
     ].join(" | ")
@@ -248,8 +253,8 @@ export default function EventiClient({ events }: EventiClientProps) {
           </p>
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
-          <Link href="/admin/calendario?month=2027-07" style={{ ...headerBtn, background: "#1e1b18", color: "#f5efe6", border: "1px solid #1e1b18" }}>
-            📅 Vista Calendario (Luglio 2027)
+          <Link href="/admin/calendario" style={{ ...headerBtn, background: "#1e1b18", color: "#f5efe6", border: "1px solid #1e1b18" }}>
+            📅 Vista Calendario
           </Link>
           <Link href="/admin/cassa" style={headerBtn}>
             💶 Flusso di Cassa
@@ -438,9 +443,30 @@ function EventoCard({ e }: { e: EventoRow }) {
               whiteSpace: "nowrap",
             }}
           >
-            {isWedding ? "💍 Wedding" : "🎉 Evento Privato"}
+            {isWedding ? `💍 ${e.sottoTipo || "Matrimonio"}` : `🎉 ${e.sottoTipo || "Evento Privato"}`}
           </span>
-          <span style={{ fontSize: "0.78rem", color: "#9a948c", fontWeight: 700 }}>{e.codice}</span>
+          <span style={{ fontSize: "0.78rem", color: "#9a948c", fontWeight: 700 }} title="Codice univoco Evento">
+            {e.codice}
+          </span>
+          {e.clientId && (
+            <Link
+              href={`/admin/clienti/${e.clientId}`}
+              title="Apri scheda anagrafica Cliente CRM collegata a questo evento"
+              style={{
+                fontSize: "0.72rem",
+                fontWeight: 700,
+                color: "#7c3f08",
+                background: "#fff7ed",
+                border: "1px solid #fed7aa",
+                padding: "0.14rem 0.5rem",
+                borderRadius: "999px",
+                textDecoration: "none",
+                whiteSpace: "nowrap",
+              }}
+            >
+              👤 {e.codiceCliente || "Cliente CRM"}
+            </Link>
+          )}
         </div>
         <div style={{ fontWeight: 800, fontSize: "1.05rem" }}>{fullName}</div>
         {partner && (

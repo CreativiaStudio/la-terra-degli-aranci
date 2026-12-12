@@ -2,6 +2,7 @@ import { getQuotesFast } from "@/lib/dataHelper";
 import { getStore, getAllPaymentsLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getMergedRealQuotes } from "@/lib/gcalProjection";
+import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger, type Payment, type Quote } from "@/lib/eventLedger";
 import { deriveEventStage, getTurnoTime } from "@/lib/eventStage";
 import EventiClient, { type EventoRow } from "./EventiClient";
@@ -18,6 +19,8 @@ interface EventQuote extends Quote {
   note_visita_segreteria?: string | null;
   formula_opzione?: string | null;
   tipo_esclusiva?: string | null;
+  sotto_tipo_evento?: string | null;
+  contract_code?: string | null;
   clients?: Record<string, unknown> | null;
 }
 
@@ -128,11 +131,15 @@ export default async function EventiPage() {
         : [];
 
       const prezzoTotale = Number(q.totale_calcolato ?? q.prezzo ?? q.totale ?? 0);
+      const clientId = String(q.client_id || clientRaw.id || "").trim();
 
       return {
         id: String(q.id),
-        codice: `TDA-${String(q.id).slice(0, 8).toUpperCase()}`,
+        codice: formatEventCode(String(q.id), q.contract_code),
+        clientId,
+        codiceCliente: clientId ? formatClientCode(clientId) : "",
         tipo: q.tipo_evento === "wedding" ? "wedding" : "privato",
+        sottoTipo: String(q.sotto_tipo_evento || (q.tipo_evento === "wedding" ? "Matrimonio" : "Evento Privato")),
         nome: String(clientRaw.nome ?? ""),
         cognome: String(clientRaw.cognome ?? ""),
         partnerNome: String(clientRaw.sposera_nome ?? clientRaw.partnerNome ?? ""),

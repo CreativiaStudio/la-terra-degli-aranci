@@ -3,6 +3,7 @@ import { getQuotesFast, getClientsFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getGCalClientsMap } from "@/lib/gcalProjection";
+import { DEFAULT_UNKNOWN_CLIENT_NAME, formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import ClientiClient, { type ClienteRow, type ClienteEventoRow } from "./ClientiClient";
@@ -31,6 +32,9 @@ function formulaLabel(quote: any): string {
  * Il wedding è esplicito; per gli altri tipi analizziamo note/items/testo libero.
  */
 function deriveEventTitle(quote: any): string {
+  if (quote?.sotto_tipo_evento && String(quote.sotto_tipo_evento).trim()) {
+    return String(quote.sotto_tipo_evento).trim();
+  }
   if (quote?.tipo_evento === "wedding") return "Matrimonio";
 
   const itemsText = Array.isArray(quote?.items)
@@ -200,7 +204,7 @@ export default async function ClientiPage() {
     const rawCheck = `${client?.nome || ""} ${client?.cognome || ""} ${client?.email || ""} ${client?.telefono || ""}`;
     if (isSecurityTestPayload(rawCheck)) continue;
     const cQuotes = quotesByClient.get(cid) || [];
-    const nome = String(client?.nome || "").trim() || "Cliente";
+    const nome = String(client?.nome || "").trim() || DEFAULT_UNKNOWN_CLIENT_NAME;
     const cognome = String(client?.cognome || "").trim();
     const partner = String(
       client?.sposera_nome ||
@@ -242,6 +246,7 @@ export default async function ClientiPage() {
       const stage = deriveEventStage(q, { today, isSigned });
       eventi.push({
         id: String(q.id || ""),
+        codice: formatEventCode(String(q.id || ""), q.contract_code),
         titolo: deriveEventTitle(q),
         data: data || null,
         formula: formulaLabel(q),
@@ -254,6 +259,7 @@ export default async function ClientiPage() {
     /* Eventi importati da Google Calendar: completano lo storico del cliente
        e le date filtrabili per mese anche quando non esiste una quote collegata. */
     for (const g of gcalEventsByClient.get(cid) || []) {
+      if (!g || g.event_kind === "interno") continue;
       const data = onlyDate(g?.start);
       if (!data) continue;
       if (data < today) hasPast = true;
@@ -264,11 +270,15 @@ export default async function ClientiPage() {
       if (isWedding) hasWedding = true;
       else if (!isAppointment) hasPrivato = true;
       const isVerbal = Boolean(g?.is_verbal_confirmation) && !isAppointment;
+      const eventId = isAppointment
+        ? `gcal-appt-${g?.gcal_id || g?.id}`
+        : `gcal-ev-${g?.gcal_id || g?.id}`;
       const pseudoQuote = {
-        id: isAppointment ? `gcal-appt-${g?.gcal_id || g?.id}` : `gcal-ev-${g?.gcal_id || g?.id}`,
+        id: eventId,
         status: isAppointment ? "bozza" : isVerbal ? "opzione" : "firmato",
         data_evento: data,
         tipo_evento: isWedding ? "wedding" : "eventi",
+        sotto_tipo_evento: g?.sotto_tipo_evento,
         titolo: g?.summary,
         note: g?.description,
       };
@@ -285,16 +295,23 @@ export default async function ClientiPage() {
                 ? "Evento in Giardino"
                 : "Intera Location";
 
+      const cleanSub = String(g?.sotto_tipo_evento || "").trim();
+      const titolo = isAppointment
+        ? cleanSub && cleanSub !== "Visita / Appuntamento"
+          ? `Appuntamento (${cleanSub})`
+          : "Visita / Appuntamento"
+        : deriveEventTitle(pseudoQuote);
+
       eventi.push({
-        id: isAppointment
-          ? String(g?.id || g?.gcal_id || `gcal-${data}`)
-          : `gcal-ev-${g?.gcal_id || g?.id}`,
-        titolo: isAppointment ? "Visita / Appuntamento" : deriveEventTitle(pseudoQuote),
+        id: eventId,
+        codice: formatEventCode(eventId, g?.contract_code),
+        isAppointment,
+        titolo,
         data,
         formula,
-        stage: stage.stage,
-        stageLabel: stage.label,
-        badgeColor: stage.badgeColor,
+        stage: isAppointment ? (data < today ? "svolto" : "visita") : stage.stage,
+        stageLabel: isAppointment ? (data < today ? "Visita effettuata" : "Appuntamento") : stage.label,
+        badgeColor: isAppointment ? "#2563eb" : stage.badgeColor,
       });
     }
 
@@ -345,6 +362,7 @@ export default async function ClientiPage() {
 
     rows.push({
       id: cid,
+      codiceCliente: formatClientCode(cid),
       nome,
       cognome,
       partner: partner || undefined,

@@ -21,6 +21,13 @@ import {
   type GCalSyncLink,
 } from "./gcalCloudStore";
 import { logActivity, logError } from "./blackbox";
+import {
+  DEFAULT_UNKNOWN_CLIENT_NAME,
+  isUnknownOrDirtyClientName,
+  normalizePhoneKey,
+  parseSmartGCalEvent,
+  splitCleanClientName,
+} from "./gcalSmartParser";
 
 export type LocationKey = "tutte" | "laterradegliaranci" | "villa_pagodina" | "sala_bianca" | "sala_tufo";
 export type CalendarRole = "tda" | "villa_pagodina" | "other";
@@ -172,19 +179,12 @@ const SEED_GCAL_EVENTS: GoogleCalendarEvent[] = [
 ];
 
 /**
- * Normalizza un numero di telefono per il confronto (Dual-Key Matching):
+ * Normalizza un numero di telefono (italiano o internazionale) per il confronto (Dual-Key Matching):
  * - rimuove tutti i caratteri non numerici;
- * - se inizia con '0039' rimuove il prefisso;
- * - se inizia con '39' ed è >= 11 cifre (cellulari o fissi italiani), rimuove il '39'.
+ * - rimuove `0039`, `00` internazionale e `39` se >= 11 cifre.
  */
 export function normalizePhoneNumber(raw?: string): string {
-  let digits = String(raw || "").replace(/\D/g, "");
-  if (digits.startsWith("0039")) {
-    digits = digits.slice(4);
-  } else if (digits.length >= 11 && digits.startsWith("39")) {
-    digits = digits.slice(2);
-  }
-  return digits;
+  return normalizePhoneKey(raw);
 }
 
 function hashPayload(input: {
@@ -201,103 +201,25 @@ function hashPayload(input: {
 }
 
 /**
- * Normalizza e classifica un evento da Google Calendar secondo la nomenclatura concordata:
- * - `?` / `opzione verbale` / `Scadenza opzione` -> opzione non ancora formalizzata
- * - `Appuntamento` / `Visita` / `Sopralluogo` / `Call` -> visita/call in sede (non blocca slot ricevimento)
- * - `VP` / `Pagodina` / calendario Villa Pagodina -> Villa Pagodina
- * - `Sala Tufo` / `Sala Bianca` / `Evento in giardino` -> singolo spazio
- * - `AMICO` / `AMICI` -> evento amici (slot occupato, no contratto)
- * - Telefono (mobile/fisso) + email (testo o attendees) -> estrazione automatica CRM
+ * Normalizza e classifica un evento da Google Calendar con il motore intelligente `gcalSmartParser`:
+ * - Distingue appuntamenti/visite/definizioni, opzioni `?`/scadenze, eventi/matrimoni confermati, amici e note interne
+ * - Estrae nome pulito cliente/coppia (mai date/causali/telefoni nel nome) con fallback `"Cliente da definire"`
+ * - Estrae telefoni (italiani + internazionali + multipli), email, sottotipo evento e codice contratto
  */
 export function parseGCalEvent(input: ParsedGCalEventInput): GoogleCalendarEvent {
   const summary = (input.summary || "").trim();
   const desc = (input.description || "").trim();
-  const rawLoc = `${input.location || ""} ${input.calendarName || ""} ${summary} ${desc}`.toLowerCase();
-
-  // 1. Riconoscimento opzione verbale o scadenza opzione
-  const isVerbal =
-    summary.startsWith("?") ||
-    rawLoc.includes("opzione verbale") ||
-    /\bscadenza\s+opzione\b/i.test(rawLoc);
-
-  // Pulizia titolo rimuovendo eventuale '?' iniziale
-  const cleanSummary = summary.replace(/^\?\s*/, "").trim();
-
-  // 2. Riconoscimento "evento amici"
-  const isAmici = /\bAMIC[OI]\b/i.test(`${summary} ${desc}`);
-
-  // 3. Riconoscimento visita/appuntamento (solo sul titolo pulito, per non confondere note tipo "In attesa di visita")
-  const isAppuntamento =
-    !isVerbal &&
-    !isAmici &&
-    /\b(appuntamento|visita|sopralluogo|call)\b/i.test(cleanSummary);
-
-  const eventKind: GoogleCalendarEvent["event_kind"] = isAmici
-    ? "amici"
-    : isVerbal
-      ? "opzione"
-      : isAppuntamento
-        ? "appuntamento"
-        : "evento";
-
-  // 4. Riconoscimento Location
-  let location: GoogleCalendarEvent["location"] = "laterradegliaranci";
-  if (
-    input.calendarRole === "villa_pagodina" ||
-    rawLoc.includes("villa pagodina") ||
-    rawLoc.includes("pagodina") ||
-    summary.toUpperCase().startsWith("VP")
-  ) {
-    location = "villa_pagodina";
-  } else if (rawLoc.includes("sala tufo") || rawLoc.includes("tufo")) {
-    location = "sala_tufo";
-  } else if (rawLoc.includes("sala bianca") || rawLoc.includes("bianca")) {
-    location = "sala_bianca";
-  } else if (
-    (rawLoc.includes("evento in giardino") || rawLoc.includes("giardino degli agrumi")) &&
-    !/\b(matrimonio|nozze|wedding)\b/i.test(rawLoc)
-  ) {
-    location = "giardino";
-  }
-
-  // 5. Estrazione Telefono (cellulare 3xx... o fisso 0xx...)
-  const haystack = `${summary} ${desc}`;
-  const mobileMatch = haystack.match(/(\+?39\s*)?3\d{2}[\s.-]?\d{3}[\s.-]?\d{3,4}/);
-  const landlineMatch = mobileMatch ? null : haystack.match(/(\+?39\s*)?0\d{1,3}[\s.-]?\d{5,8}/);
-  const clientTelefono = (mobileMatch?.[0] || landlineMatch?.[0] || "").trim() || undefined;
-
-  // 6. Estrazione Email (esplicita, nel testo, oppure da attendees escludendo la segreteria)
-  const emailMatch = haystack.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-  const attendeeEmail = (input.attendees || []).find(
-    (a) =>
-      a?.email &&
-      !/calendar\.google\.com$/i.test(a.email) &&
-      a.email.trim().toLowerCase() !== "segreteriatda@gmail.com"
-  )?.email;
-  const clientEmail =
-    (input.email || "").trim() ||
-    (emailMatch ? emailMatch[0].trim() : undefined) ||
-    (attendeeEmail ? attendeeEmail.trim() : undefined);
-
-  // 7. Estrazione Tipo Evento
-  const tipoEvento: GoogleCalendarEvent["tipo_evento"] =
-    location === "villa_pagodina"
-      ? "villa_pagodina"
-      : /\b(matrimonio|nozze|wedding|sposi)\b/i.test(`${summary} ${desc}`)
-        ? "wedding"
-        : "privato";
-
-  // 8. Estrazione Nome Approssimativo
-  const clientNome = cleanSummary
-    .replace(/^VP\s*[-:]?\s*/i, "")
-    .replace(
-      /^(?:scadenza\s+opzione|opzione|appuntamento|visita|sopralluogo|evento\s+in\s+giardino|matrimonio|nozze|comunione|battesimo|festa(?:\s+18\s+anni)?|compleanno|anniversario|evento|cena|pranzo)\s+(?:di\s+|dei\s+|del\s+|per\s+|con\s+)?/i,
-      ""
-    )
-    .replace(/\s*\(.*?\)/g, "")
-    .replace(/\s*[-:]\s*(?:\+?39\s*)?\d+.*$/, "")
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "")
-    .trim();
+  const smart = parseSmartGCalEvent({
+    summary,
+    description: desc,
+    start: input.start,
+    end: input.end,
+    location: input.location,
+    email: input.email,
+    calendarName: input.calendarName,
+    calendarRole: input.calendarRole,
+    attendees: input.attendees,
+  });
 
   const priv = input.extendedProperties?.private;
   const tdaEntityType =
@@ -310,24 +232,34 @@ export function parseGCalEvent(input: ParsedGCalEventInput): GoogleCalendarEvent
     gcal_id: input.gcal_id,
     summary,
     description: desc,
-    location,
+    location: smart.location,
     calendar_id: input.calendarId,
     calendar_name: input.calendarName,
-    event_kind: eventKind,
-    tipo_evento: tipoEvento,
+    event_kind: smart.event_kind,
+    tipo_evento: smart.tipo_evento,
+    sotto_tipo_evento: smart.sotto_tipo_evento,
     start: input.start,
     end: input.end || input.start,
-    is_verbal_confirmation: isVerbal,
-    client_nome: clientNome || undefined,
-    client_telefono: clientTelefono,
-    client_email: clientEmail,
+    is_verbal_confirmation: smart.is_verbal_confirmation,
+    is_option_deadline: smart.is_option_deadline,
+    client_nome: smart.client_display_name || undefined,
+    client_cognome: smart.client_cognome || undefined,
+    client_partner: smart.client_partner || undefined,
+    client_telefono: smart.client_telefono,
+    all_phones: smart.all_phones,
+    client_email: smart.client_email,
+    all_emails: smart.all_emails,
+    contract_code: smart.contract_code,
+    ospiti_previsti: smart.ospiti_previsti,
+    name_quality: smart.name_quality,
+    // Prima dell'associazione/riconciliazione a una scheda cliente CRM, i dati anagrafici restano da completare
     has_incomplete_data: true,
     imported_at: new Date().toISOString(),
     updated_at: input.updated,
     etag: input.etag,
     tda_entity_type: tdaEntityType,
     tda_entity_id: priv?.tdaEntityId,
-    is_amici: isAmici,
+    is_amici: smart.is_amici,
   };
 }
 
@@ -550,10 +482,86 @@ export function reconcileInboundGCalItems(params: {
 
   const clientPool: any[] = [];
   const seenClientIds = new Set<string>();
+  const clientById = new Map<string, any>();
+  const clientByPhone = new Map<string, any>();
+  const clientByEmail = new Map<string, any>();
+  const clientByFullName = new Map<string, any>();
+
+  const buildFullNameMatchKey = (nome?: string, cognome?: string, partner?: string): string => {
+    const full = [nome, cognome].filter(Boolean).join(" ").trim();
+    if (!full || isUnknownOrDirtyClientName(full)) return "";
+    if (partner) return ""; // Le coppie si matchano per telefono/email o match esatto completo
+    const tokens = full
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z\s']/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+    if (tokens.length < 2) return "";
+    // Evita di fondere cognomi composti di 2 parole tipo "Di Palo" o "De Rosa" senza nome di battesimo
+    const compoundPrefixes = new Set(["di", "de", "del", "della", "delle", "da", "la", "lo", "san"]);
+    if (tokens.length === 2 && compoundPrefixes.has(tokens[0])) return "";
+    return [...tokens].sort().join("|");
+  };
+
+  const getClientEffectiveNameQuality = (c: any): number => {
+    const full = [c?.nome, c?.cognome].filter(Boolean).join(" ").trim();
+    if (!full || isUnknownOrDirtyClientName(full)) return 0;
+    if (typeof c?.name_quality === "number") return c.name_quality;
+    if (c?.partner || c?.sposera_nome) return 90;
+    const toks = full.split(/\s+/).filter(Boolean);
+    return toks.length >= 2 ? 80 : 50;
+  };
+
+  const formatClientFullDisplay = (c: any): string => {
+    const base = [c?.nome, c?.cognome].filter(Boolean).join(" ").trim();
+    const partner = String(c?.partner || c?.sposera_nome || "").trim();
+    if (base && partner) return `${base} & ${partner}`;
+    return base || DEFAULT_UNKNOWN_CLIENT_NAME;
+  };
+
+  const indexClient = (c: any) => {
+    if (!c?.id) return;
+    clientById.set(String(c.id), c);
+    const phones = new Set<string>();
+    const pMain = normalizePhoneNumber(c.telefono);
+    if (pMain) phones.add(pMain);
+    if (Array.isArray(c.telefoni_secondari)) {
+      for (const p of c.telefoni_secondari) {
+        const pn = normalizePhoneNumber(p);
+        if (pn) phones.add(pn);
+      }
+    }
+    for (const p of phones) {
+      if (!clientByPhone.has(p)) clientByPhone.set(p, c);
+    }
+
+    const emails = new Set<string>();
+    const eMain = String(c.email || "").trim().toLowerCase();
+    if (eMain) emails.add(eMain);
+    if (Array.isArray(c.email_secondarie)) {
+      for (const e of c.email_secondarie) {
+        const en = String(e || "").trim().toLowerCase();
+        if (en) emails.add(en);
+      }
+    }
+    for (const e of emails) {
+      if (!clientByEmail.has(e)) clientByEmail.set(e, c);
+    }
+
+    const fnKey = buildFullNameMatchKey(c.nome, c.cognome, c.partner || c.sposera_nome);
+    if (fnKey && !clientByFullName.has(fnKey)) {
+      clientByFullName.set(fnKey, c);
+    }
+  };
+
   for (const c of [...(params.localClients || []), ...(params.currentState.clients || [])]) {
     if (!c || !c.id || seenClientIds.has(String(c.id))) continue;
     seenClientIds.add(String(c.id));
-    clientPool.push({ ...c, tags: Array.isArray(c.tags) ? [...c.tags] : [] });
+    const cloned = { ...c, tags: Array.isArray(c.tags) ? [...c.tags] : [] };
+    clientPool.push(cloned);
+    indexClient(cloned);
   }
 
   const previousClientByGcalId = new Map<string, string>();
@@ -643,61 +651,162 @@ export function reconcileInboundGCalItems(params: {
       extendedProperties: item.extendedProperties,
     });
 
-    const eventPhone = normalizePhoneNumber(parsed.client_telefono);
-    const eventEmail = String(parsed.client_email || "").trim().toLowerCase();
+    // Promemoria operativi interni dello staff (BNI, No simona, dentista, ecc.):
+    // conservati sull'agenda senza creare clienti CRM fittizi.
+    if (parsed.event_kind === "interno") {
+      parsed.client_id = undefined;
+      parsed.client_nome = undefined;
+      parsed.has_incomplete_data = false;
+      nativeEvents.push(parsed);
+      continue;
+    }
 
+    const eventPhones = Array.from(
+      new Set(
+        [normalizePhoneNumber(parsed.client_telefono), ...(parsed.all_phones || []).map((p) => normalizePhoneNumber(p))].filter(
+          Boolean
+        )
+      )
+    );
+    const eventEmails = Array.from(
+      new Set(
+        [
+          String(parsed.client_email || "").trim().toLowerCase(),
+          ...(parsed.all_emails || []).map((e) => String(e || "").trim().toLowerCase()),
+        ].filter(Boolean)
+      )
+    );
+
+    const splitParsed = splitCleanClientName(parsed.client_nome);
+    const parsedQuality = Number(parsed.name_quality || 0);
+    const parsedFullNameKey =
+      parsedQuality >= 80
+        ? buildFullNameMatchKey(splitParsed.nome, splitParsed.cognome, splitParsed.partner)
+        : "";
+
+    // Matching relazionale 1-a-N Cliente <-> Eventi (priorità: Telefono -> Email -> Link precedente pulito -> Nome+Cognome univoco)
     let client: any | undefined;
-    if (parsed.gcal_id) {
-      const prevClientId = previousClientByGcalId.get(parsed.gcal_id);
-      if (prevClientId) {
-        client = clientPool.find((c) => String(c.id) === prevClientId);
+    for (const p of eventPhones) {
+      if (clientByPhone.has(p)) {
+        client = clientByPhone.get(p);
+        break;
       }
     }
-    if (!client && eventPhone) {
-      client = clientPool.find((c) => normalizePhoneNumber(c.telefono) === eventPhone);
+    if (!client) {
+      for (const e of eventEmails) {
+        if (clientByEmail.has(e)) {
+          client = clientByEmail.get(e);
+          break;
+        }
+      }
     }
-    if (!client && eventEmail) {
-      client = clientPool.find(
-        (c) => String(c.email || "").trim().toLowerCase() === eventEmail
-      );
+    if (!client && parsed.gcal_id) {
+      const prevClientId = previousClientByGcalId.get(parsed.gcal_id);
+      if (prevClientId) {
+        const prevCandidate = clientById.get(prevClientId);
+        if (prevCandidate && !isUnknownOrDirtyClientName(`${prevCandidate.nome || ""} ${prevCandidate.cognome || ""}`)) {
+          client = prevCandidate;
+        }
+      }
+    }
+    if (!client && parsedFullNameKey) {
+      const nameCandidate = clientByFullName.get(parsedFullNameKey);
+      if (nameCandidate) {
+        const candPhone = normalizePhoneNumber(nameCandidate.telefono);
+        // Non fonde due omonimi se hanno numeri di telefono esplicitamente diversi
+        const phoneConflict = Boolean(candPhone && eventPhones.length > 0 && !eventPhones.includes(candPhone));
+        if (!phoneConflict) {
+          client = nameCandidate;
+        }
+      }
     }
 
     if (!client) {
-      const nomeCompleto = String(parsed.client_nome || "").trim();
-      const nomeParts = nomeCompleto.split(/\s+/).filter(Boolean);
+      const isAnonIsolated = parsedQuality === 0 && eventPhones.length === 0 && eventEmails.length === 0;
       client = {
-        id: crypto.randomUUID(),
-        nome: nomeParts[0] || "Cliente",
-        cognome: nomeParts.slice(1).join(" "),
+        id: isAnonIsolated
+          ? `gcal-client-anon-${parsed.gcal_id || crypto.randomUUID().slice(0, 8)}`
+          : crypto.randomUUID(),
+        nome: splitParsed.nome || DEFAULT_UNKNOWN_CLIENT_NAME,
+        cognome: splitParsed.cognome || "",
+        ...(splitParsed.partner ? { partner: splitParsed.partner, sposera_nome: splitParsed.partner } : {}),
         email: String(parsed.client_email || "").trim(),
         telefono: String(parsed.client_telefono || "").trim(),
+        ...(eventPhones.length > 1 ? { telefoni_secondari: eventPhones.slice(1) } : {}),
+        ...(eventEmails.length > 1 ? { email_secondarie: eventEmails.slice(1) } : {}),
+        name_quality: parsedQuality,
+        ...(parsedQuality === 0 ? { needs_review: true } : {}),
+        provenienza: `Google Calendar (${parsed.calendar_name || "Segreteria"})`,
         lead_source: `gcal_${parsed.location || "laterradegliaranci"}`,
         note: `Importato da Google Calendar (${parsed.summary}).`,
         tags: updateClientTagsForEvent([], parsed),
         created_at: nowIso,
       };
       clientPool.push(client);
+      indexClient(client);
     } else {
+      // Arricchimento contatti senza sovrascrivere i primari già esistenti
       if (!client.email && parsed.client_email) client.email = parsed.client_email;
       if (!client.telefono && parsed.client_telefono) client.telefono = parsed.client_telefono;
+
+      const existingSecondaryPhones = new Set<string>(
+        Array.isArray(client.telefoni_secondari) ? client.telefoni_secondari : []
+      );
+      const mainClientPhone = normalizePhoneNumber(client.telefono);
+      for (const p of eventPhones) {
+        if (p && p !== mainClientPhone) existingSecondaryPhones.add(p);
+      }
+      if (existingSecondaryPhones.size > 0) {
+        client.telefoni_secondari = Array.from(existingSecondaryPhones);
+      }
+
+      const existingSecondaryEmails = new Set<string>(
+        Array.isArray(client.email_secondarie) ? client.email_secondarie : []
+      );
+      const mainClientEmail = String(client.email || "").trim().toLowerCase();
+      for (const e of eventEmails) {
+        if (e && e !== mainClientEmail) existingSecondaryEmails.add(e);
+      }
+      if (existingSecondaryEmails.size > 0) {
+        client.email_secondarie = Array.from(existingSecondaryEmails);
+      }
+
+      // Upgrade qualità anagrafica: un nome più pulito/completo (es. form booking o nome+cognome)
+      // migliora sempre un nome provvisorio o "Cliente da definire", mai il contrario.
+      const currentQuality = getClientEffectiveNameQuality(client);
+      if (!client.crm_verified && parsedQuality > currentQuality) {
+        client.nome = splitParsed.nome;
+        client.cognome = splitParsed.cognome;
+        if (splitParsed.partner) {
+          client.partner = splitParsed.partner;
+          client.sposera_nome = splitParsed.partner;
+        }
+        client.name_quality = parsedQuality;
+        if (parsedQuality > 0) delete client.needs_review;
+      }
+
       client.tags = updateClientTagsForEvent(client.tags, parsed);
+      indexClient(client);
     }
 
-    const hasContact = Boolean(
-      String(client.email || parsed.client_email || "").trim() ||
-        String(client.telefono || parsed.client_telefono || "").trim()
-    );
-
     parsed.client_id = client.id;
-    parsed.client_nome =
-      `${String(client.nome || "").trim()} ${String(client.cognome || "").trim()}`.trim() ||
-      parsed.client_nome;
-    parsed.client_email = String(client.email || parsed.client_email || "").trim() || undefined;
-    parsed.client_telefono =
-      String(client.telefono || parsed.client_telefono || "").trim() || undefined;
-    parsed.has_incomplete_data = !hasContact;
-
     nativeEvents.push(parsed);
+  }
+
+  // Passaggio 2: riallinea ogni evento con l'anagrafica finale del proprio client_id
+  // (così anche un primo appuntamento senza nome eredita il nome pulito da un evento successivo con stesso telefono/email).
+  for (const ev of nativeEvents) {
+    if (!ev.client_id || ev.event_kind === "interno") continue;
+    const resolvedClient = clientById.get(String(ev.client_id));
+    if (!resolvedClient) continue;
+    const displayName = formatClientFullDisplay(resolvedClient);
+    ev.client_nome = displayName;
+    ev.client_cognome = String(resolvedClient.cognome || "").trim() || undefined;
+    ev.client_partner = String(resolvedClient.partner || resolvedClient.sposera_nome || "").trim() || undefined;
+    ev.client_email = String(resolvedClient.email || ev.client_email || "").trim() || undefined;
+    ev.client_telefono = String(resolvedClient.telefono || ev.client_telefono || "").trim() || undefined;
+    const hasContact = Boolean(ev.client_email || ev.client_telefono);
+    ev.has_incomplete_data = isUnknownOrDirtyClientName(displayName) || !hasContact;
   }
 
   // Rileva entità del gestionale spinte in precedenza su GCal e ora assenti sul calendario Google

@@ -17,6 +17,7 @@ import {
 import { it } from "date-fns/locale";
 import type { PendingContractLocal, QuickCalendarOptionLocal, GoogleCalendarEvent } from "@/lib/localDb";
 import { normalizeTipoEsclusiva, isTufoSide, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
+import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import {
   saveQuickCalendarOptionAction,
   releaseQuickCalendarOptionAction,
@@ -113,7 +114,13 @@ interface CalendarEvent {
   // Google Calendar Integration
   isGCal?: boolean;
   isVerbalOption?: boolean;
+  isOptionDeadline?: boolean;
+  isInternalMemo?: boolean;
   hasIncompleteData?: boolean;
+  clientId?: string;
+  sottoTipo?: string;
+  contractCode?: string;
+  gcalRawSummary?: string;
   /** Evento amici: slot occupato con preventivo-promemoria, senza contratto formale. */
   isAmici?: boolean;
   location?: 'laterradegliaranci' | 'villa_pagodina' | 'sala_bianca' | 'sala_tufo' | 'giardino';
@@ -976,8 +983,10 @@ function buildEvents(
   // --- Eventi importati da Google Calendar (Ibridi TDA & Villa Pagodina) ---
   (gcalEvents || []).forEach((g) => {
     if (!g || !g.start) return;
+    const isInternal = g.event_kind === "interno";
     const isAppointment = g.event_kind === "appuntamento";
-    const isVerbal = Boolean(g.is_verbal_confirmation) && !isAppointment;
+    const isOptionDeadline = Boolean(g.is_option_deadline);
+    const isVerbal = Boolean(g.is_verbal_confirmation) && !isAppointment && !isInternal;
     const loc = g.location || "laterradegliaranci";
     const data = String(g.start).slice(0, 10);
     const hasTime = g.start.includes("T");
@@ -989,28 +998,43 @@ function buildEvents(
       : !isNaN(hourNum) && hourNum >= 17
         ? "cena"
         : "pranzo";
-    const clientName = g.client_nome || g.summary;
-    const isFullVillaGCal = !isAppointment && loc === "laterradegliaranci" && (isWedding || !hasTime);
+    const cleanName = isInternal ? g.summary : (g.client_nome || "Cliente da definire");
+    const subLabel = g.sotto_tipo_evento || (isWedding ? "Matrimonio" : "Evento");
+    const displayTitle = isInternal
+      ? g.summary
+      : isOptionDeadline
+        ? `Scad. Opzione · ${cleanName}`
+        : isAppointment
+          ? `Visita · ${cleanName}`
+          : `${subLabel} · ${cleanName}`;
+    const isFullVillaGCal =
+      !isAppointment && !isInternal && !isOptionDeadline && loc === "laterradegliaranci" && (isWedding || !hasTime);
 
     events.push({
       id: String(g.id),
-      quoteId: `gcal-ev-${g.gcal_id || g.id}`,
-      title: g.summary,
-      clientName,
-      tipo: isAppointment ? "visita" : loc === "villa_pagodina" ? "villa_pagodina" : (isWedding ? "wedding" : "privato"),
-      status: isAppointment ? "visita" : isVerbal ? "opzione" : "firmato",
+      quoteId: !isAppointment && !isInternal ? `gcal-ev-${g.gcal_id || g.id}` : undefined,
+      clientId: g.client_id ? String(g.client_id) : undefined,
+      sottoTipo: subLabel,
+      contractCode: g.contract_code,
+      gcalRawSummary: g.summary,
+      title: displayTitle,
+      clientName: cleanName,
+      tipo: isAppointment || isInternal ? "visita" : loc === "villa_pagodina" ? "villa_pagodina" : (isWedding ? "wedding" : "privato"),
+      status: isAppointment || isInternal ? "visita" : isVerbal ? "opzione" : "firmato",
       data,
       ora,
       turno,
-      invitati: 0,
+      invitati: Number(g.ospiti_previsti || 0),
       importo: 0,
       sala: loc === "giardino" ? "evento_in_giardino" : isFullVillaGCal ? "esclusiva_villa" : loc,
       note: g.description || `Sincronizzato da Google Calendar (${g.summary})`,
-      isSigned: !isAppointment && !isVerbal,
+      isSigned: !isAppointment && !isInternal && !isVerbal,
       isPending: isVerbal,
       tipoEsclusiva: isFullVillaGCal ? "esclusiva" : "semi_esclusiva",
       isGCal: true,
       isVerbalOption: isVerbal,
+      isOptionDeadline,
+      isInternalMemo: isInternal,
       hasIncompleteData: Boolean(g.has_incomplete_data),
       isAmici: Boolean(g.is_amici),
       location: loc,
@@ -1032,7 +1056,7 @@ function buildEvents(
  * Una VISITA, un evento di Villa Pagodina o un Evento in giardino non bloccano in esclusiva la villa.
  */
 function isExclusiveEvent(evt: CalendarEvent): boolean {
-  if (evt.tipo === "visita" || evt.status === "visita" || evt.status === "bozza_visita") return false;
+  if (evt.tipo === "visita" || evt.status === "visita" || evt.status === "bozza_visita" || evt.isInternalMemo || evt.isOptionDeadline) return false;
   if (evt.location === "villa_pagodina" || evt.sala === "villa_pagodina") return false;
   if (evt.location === "giardino" || evt.sala === "evento_in_giardino" || evt.formulaOpzione === "evento_in_giardino") return false;
   if (!evt.isSigned && !evt.isPending && evt.status !== "firmato" && evt.status !== "opzione" && evt.status !== "confermato") return false;
@@ -1050,6 +1074,7 @@ function isGardenOnlyEvent(evt: CalendarEvent): boolean {
 
 /** Verifica se l'evento riserva il macro-spazio richiesto (Bianca/Giardini o Tufo/Parco). */
 function eventCoversMacro(evt: CalendarEvent, macro: MacroSpace): boolean {
+  if (evt.isInternalMemo || evt.isOptionDeadline) return false;
   if (evt.location === "villa_pagodina" || evt.sala === "villa_pagodina") return false;
   if (isGardenOnlyEvent(evt)) return false;
   const spazi = (evt.spaziRiservati || []).map((s) => String(s));
@@ -3565,13 +3590,61 @@ export default function CalendarioClient({
                 </div>
 
                 <div style={{ fontSize: "0.88rem", color: "#2c2a27", lineHeight: 1.5, marginBottom: "0.8rem" }}>
-                  <div><strong>Contatto / Titolo:</strong> {selectedEvent.clientName}</div>
+                  <div><strong>Cliente:</strong> {selectedEvent.clientName}</div>
+                  {selectedEvent.sottoTipo && (
+                    <div><strong>Tipologia:</strong> {selectedEvent.sottoTipo}</div>
+                  )}
                   {selectedEvent.telefono && (
                     <div><strong>Telefono:</strong> <a href={`tel:${selectedEvent.telefono}`} style={{ color: "#ea580c" }}>{selectedEvent.telefono}</a></div>
+                  )}
+                  {selectedEvent.email && (
+                    <div><strong>Email:</strong> <a href={`mailto:${selectedEvent.email}`} style={{ color: "#2563eb" }}>{selectedEvent.email}</a></div>
+                  )}
+                  {selectedEvent.gcalRawSummary && (
+                    <div style={{ marginTop: "4px", fontSize: "0.78rem", color: "#78716c" }}>
+                      <strong>Titolo originale GCal:</strong> {selectedEvent.gcalRawSummary}
+                    </div>
                   )}
                   {selectedEvent.note && (
                     <div style={{ marginTop: "4px", fontStyle: "italic", color: "#57534e" }}>
                       &ldquo;{selectedEvent.note}&rdquo;
+                    </div>
+                  )}
+                  {(selectedEvent.clientId || selectedEvent.quoteId) && !selectedEvent.isInternalMemo && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.65rem" }}>
+                      {selectedEvent.clientId && (
+                        <Link
+                          href={`/admin/clienti/${selectedEvent.clientId}`}
+                          style={{
+                            padding: "0.42rem 0.78rem",
+                            borderRadius: "8px",
+                            background: "#fff",
+                            border: "1px solid #fed7aa",
+                            color: "#9a3412",
+                            fontSize: "0.78rem",
+                            fontWeight: 700,
+                            textDecoration: "none",
+                          }}
+                        >
+                          👤 Scheda Cliente ({formatClientCode(selectedEvent.clientId)})
+                        </Link>
+                      )}
+                      {selectedEvent.quoteId && (
+                        <Link
+                          href={`/admin/eventi/${selectedEvent.quoteId}`}
+                          style={{
+                            padding: "0.42rem 0.78rem",
+                            borderRadius: "8px",
+                            background: "#1e1b18",
+                            color: "#f6c177",
+                            fontSize: "0.78rem",
+                            fontWeight: 700,
+                            textDecoration: "none",
+                          }}
+                        >
+                          💍 Scheda Evento ({formatEventCode(selectedEvent.quoteId, selectedEvent.contractCode)})
+                        </Link>
+                      )}
                     </div>
                   )}
                 </div>

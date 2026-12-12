@@ -4,6 +4,7 @@ import { getQuotesFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getGCalClientsMap, getMergedRealQuotes } from "@/lib/gcalProjection";
+import { formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import ClienteDettaglioClient from "./ClienteDettaglioClient";
@@ -269,12 +270,12 @@ export default async function ClienteDettaglioPage({
     ricevimenti.push({
       id: String(q.id || ""),
       tipoEvento: q.tipo_evento === "wedding" ? "wedding" : "eventi",
-      titolo: q.tipo_evento === "wedding" ? "Matrimonio" : "Ricevimento Privato",
+      titolo: String(q.sotto_tipo_evento || (q.tipo_evento === "wedding" ? "Matrimonio" : "Ricevimento Privato")),
       data: data || null,
       turno: q.turno === "cena" ? "cena" : q.turno === "pranzo" ? "pranzo" : "",
       formula: formulaLabel(q),
       spazi: Array.isArray(q.spazi_riservati) ? q.spazi_riservati.map((s: unknown) => String(s)) : [],
-      codiceTda: String(q.id || "").slice(0, 8).toUpperCase(),
+      codiceTda: formatEventCode(String(q.id || ""), q.contract_code),
       stage: stage.stage,
       stageLabel: stage.label,
         badgeColor: stage.badgeColor,

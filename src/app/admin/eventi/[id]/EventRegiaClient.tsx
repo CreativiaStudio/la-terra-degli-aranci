@@ -4,6 +4,7 @@ import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatEuro } from "@/lib/contractPayments";
+import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import { splitGross, euroToCents } from "@/lib/eventLedger";
 import type {
   Payment,
@@ -359,11 +360,36 @@ export default function EventRegiaClient({
       >
         <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", justifyContent: "space-between", alignItems: "flex-start" }}>
           <div>
-            <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.75rem", color: "#e58c2c", fontWeight: 800 }}>
-              Scheda Regia 360° • TDA-{String(quote.id ?? "").slice(0, 8).toUpperCase()}
-            </span>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+              <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.75rem", color: "#e58c2c", fontWeight: 800 }}>
+                Scheda Regia 360° • {formatEventCode(String(quote.id ?? ""), (quote as any).contract_code)}
+              </span>
+              {(quote.client_id || client.id) && (
+                <Link
+                  href={`/admin/clienti/${quote.client_id || client.id}`}
+                  style={{
+                    fontSize: "0.74rem",
+                    fontWeight: 700,
+                    color: "#7c3f08",
+                    background: "#fff7ed",
+                    border: "1px solid #fed7aa",
+                    padding: "0.18rem 0.55rem",
+                    borderRadius: "999px",
+                    textDecoration: "none",
+                  }}
+                  title="Apri la scheda anagrafica CRM del cliente collegato a questo evento"
+                >
+                  👤 Scheda Cliente ({formatClientCode(String(quote.client_id || client.id))})
+                </Link>
+              )}
+            </div>
             <h1 style={{ margin: "0.3rem 0 0.4rem", fontFamily: "serif", fontSize: "2rem", color: "#1e1b18" }}>
               {client.nome ?? "Cliente"} {client.cognome ?? ""}
+              {(client as any).sposera_nome || (client as any).partner ? (
+                <span style={{ color: "#c2410c", fontSize: "1.4rem" }}>
+                  {" "}&amp; {(client as any).sposera_nome || (client as any).partner}
+                </span>
+              ) : null}
             </h1>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center", color: "#6a6764", fontSize: "0.95rem" }}>
               <span>📅 {formatDate((quote as any).data_evento)}</span>

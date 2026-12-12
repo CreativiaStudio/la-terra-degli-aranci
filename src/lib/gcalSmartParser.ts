@@ -1,0 +1,960 @@
+/**
+ * Motore intelligente di parsing e normalizzazione Google Calendar (TDA + Villa Pagodina).
+ *
+ * Estrae in modo deterministico da titoli/descrizioni scritti liberamente dalla segreteria:
+ * - Classificazione precisa (`appuntamento` | `opzione` | `evento` | `amici` | `interno`)
+ * - Tipologia e sottotipo evento (`Matrimonio`, `Battesimo`, `Comunione`, `18 Anni`, `Laurea`, ecc.)
+ * - Location/spazio (`laterradegliaranci`, `villa_pagodina`, `sala_bianca`, `sala_tufo`, `giardino`)
+ * - Telefoni (italiani e internazionali, anche multipli o incollati al testo) ed email
+ * - Nome pulito del cliente / coppia (zero date, orari, sale, causali o telefoni nel nome)
+ * - Fallback pulito `"Cliente da definire"` quando il nome manca completamente
+ * - Codici leggibili univoci e distinti per Cliente (`CLI-...`) ed Evento (`TDA-...` / `EV-...`)
+ */
+
+export const DEFAULT_UNKNOWN_CLIENT_NAME = "Cliente da definire";
+
+export type SmartEventKind = "evento" | "opzione" | "appuntamento" | "amici" | "interno";
+export type SmartLocation =
+  | "laterradegliaranci"
+  | "villa_pagodina"
+  | "sala_bianca"
+  | "sala_tufo"
+  | "giardino";
+export type SmartTipoEvento = "wedding" | "privato" | "villa_pagodina";
+
+export interface SmartGCalParseInput {
+  summary: string;
+  description?: string;
+  start?: string;
+  end?: string;
+  location?: string;
+  email?: string;
+  calendarName?: string;
+  calendarRole?: "tda" | "villa_pagodina" | "other";
+  attendees?: Array<{ email?: string; displayName?: string }>;
+}
+
+export interface SmartGCalParseResult {
+  event_kind: SmartEventKind;
+  tipo_evento: SmartTipoEvento;
+  sotto_tipo_evento: string;
+  location: SmartLocation;
+  is_verbal_confirmation: boolean;
+  is_option_deadline: boolean;
+  is_amici: boolean;
+  is_internal_memo: boolean;
+  /** Nome pulito completo per display (es. "Lorena", "Elisa Buffone", "Ilenya Amato & Marco Lombardi"). */
+  client_display_name: string;
+  client_nome: string;
+  client_cognome: string;
+  client_partner?: string;
+  /** 0 = anonimo/fallback, 50 = singola parola, 80 = nome+cognome, 90 = coppia, 100 = form booking strutturato. */
+  name_quality: number;
+  is_anonymous_fallback: boolean;
+  client_telefono?: string;
+  all_phones: string[];
+  client_email?: string;
+  all_emails: string[];
+  contract_code?: string;
+  ospiti_previsti?: number;
+  turno_hint?: "pranzo" | "cena" | "intera_giornata";
+}
+
+const INTERNAL_EMAIL_DOMAINS = ["calendar.google.com", "laterradegliaranci.it"];
+const INTERNAL_EMAILS = new Set(["segreteriatda@gmail.com"]);
+
+/** Normalizza un numero di telefono (italiano o internazionale) in chiave di confronto. */
+export function normalizePhoneKey(raw?: string): string {
+  let digits = String(raw || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0039")) {
+    digits = digits.slice(4);
+  } else if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  } else if (digits.length >= 11 && digits.startsWith("39")) {
+    digits = digits.slice(2);
+  }
+  return digits.length >= 8 ? digits : "";
+}
+
+/** Formatta un codice evento leggibile e sempre univoco (mai 'TDA-GCAL-EV-'). */
+export function formatEventCode(id?: string | null, contractCode?: string | null): string {
+  const cc = String(contractCode || "").trim();
+  if (cc && /^\d{1,3}\.\d{2}$/.test(cc)) {
+    return `TDA-${cc}`;
+  }
+  const raw = String(id || "").trim();
+  if (!raw) return "EV-00000000";
+  const isGcalAppt = /^gcal-appt-/i.test(raw);
+  const isGcalEv = /^gcal(?:-ev)?-/i.test(raw);
+  const stripped = raw
+    .replace(/^(?:gcal-ev-|gcal-appt-|gcal-|quote-|quick-)/i, "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(0, 8)
+    .toUpperCase();
+  const suffix = stripped || raw.replace(/[^a-zA-Z0-9]/g, "").slice(-8).toUpperCase() || "00000000";
+  if (isGcalAppt) return `APP-${suffix}`;
+  if (isGcalEv) return `EV-${suffix}`;
+  return `TDA-${suffix}`;
+}
+
+/** Formatta un codice cliente leggibile e sempre univoco (`CLI-...`). */
+export function formatClientCode(clientId?: string | null): string {
+  const raw = String(clientId || "").trim();
+  if (!raw) return "CLI-00000000";
+  const stripped = raw
+    .replace(/^(?:gcal-client-anon-|gcal-client-|client-od-|client-|cli-)/i, "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .slice(0, 8)
+    .toUpperCase();
+  return `CLI-${stripped || "00000000"}`;
+}
+
+/** Decodifica le entità HTML comuni e rimuove i tag HTML delle descrizioni Google Appointment Schedule. */
+function decodeHtmlToText(raw?: string): string {
+  return String(raw || "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|li|tr)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#39;|&apos;|&#x27;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/[ \t]+/g, " ")
+    .trim();
+}
+
+/** Verifica se un nome è assente, generico o frutto di un vecchio parsing sporco. */
+export function isUnknownOrDirtyClientName(name?: string | null): boolean {
+  const s = String(name || "").trim().toLowerCase();
+  if (!s) return true;
+  if (
+    s === "cliente" ||
+    s === "cliente da definire" ||
+    s === "cliente google calendar" ||
+    s === "a la terra degli aranci." ||
+    s === "a la terra degli aranci" ||
+    s === "definizione ricevimento matrimonio" ||
+    s === "meeting" ||
+    s === "app matr"
+  ) {
+    return true;
+  }
+  if (/^(?:app\.?|scadenza|ricevimento|icevimento|x\s+|sala\s+(?:bianca|tufo)|\?)/i.test(s)) {
+    return true;
+  }
+  if (/\d{6,}/.test(s)) return true;
+  if (/\b\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?\b/.test(s)) return true;
+  return false;
+}
+
+const COMPOUND_SURNAME_PREFIXES = new Set([
+  "di",
+  "de",
+  "del",
+  "della",
+  "delle",
+  "dello",
+  "degli",
+  "dei",
+  "da",
+  "la",
+  "lo",
+  "li",
+  "le",
+  "san",
+  "santa",
+  "van",
+  "von",
+  "ter",
+]);
+
+function smartTitleCaseToken(token: string, isFirst: boolean): string {
+  const clean = token.trim();
+  if (!clean) return "";
+  if (clean === "&") return "&";
+  if (clean.toLowerCase() === "e" && !isFirst) return "e";
+  // Conserva sigle brevi aziendali (es. Srl, Srls, Sas, CFA)
+  if (/^(?:srl|srls|sas|spa|snc)$/i.test(clean)) return clean.toLowerCase();
+  if (/^(?:cfa|tim|acem|atis)$/i.test(clean)) return clean.toUpperCase();
+  // Gestisce apostrofi italiani (D'Anna, Dell'Aversana, D'Alterio, D'Iorio)
+  if (clean.includes("'")) {
+    return clean
+      .split("'")
+      .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase() : ""))
+      .join("'");
+  }
+  // Gestisce cognomi composti con trattino (Salerno-Sicoli)
+  if (clean.includes("-")) {
+    return clean
+      .split("-")
+      .map((part) => (part ? part.charAt(0).toUpperCase() + part.slice(1).toLowerCase() : ""))
+      .join("-");
+  }
+  const lower = clean.toLowerCase();
+  if (!isFirst && (lower === "ter" || lower === "van" || lower === "von")) {
+    return lower;
+  }
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function smartTitleCase(text: string): string {
+  const tokens = text
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return tokens.map((tok, i) => smartTitleCaseToken(tok, i === 0)).join(" ");
+}
+
+/** Divide un nome pulito in { nome, cognome, partner } preservando cognomi composti italiani (Di Palo, De Rosa, ecc.). */
+export function splitCleanClientName(fullName?: string | null): {
+  nome: string;
+  cognome: string;
+  partner?: string;
+  displayName: string;
+} {
+  const clean = String(fullName || "").replace(/\s+/g, " ").trim();
+  if (!clean || clean.toLowerCase() === DEFAULT_UNKNOWN_CLIENT_NAME.toLowerCase()) {
+    return {
+      nome: DEFAULT_UNKNOWN_CLIENT_NAME,
+      cognome: "",
+      displayName: DEFAULT_UNKNOWN_CLIENT_NAME,
+    };
+  }
+
+  // Coppie tipo "Ilenya Amato e Marco Lombardi", "Marco & Giulia", "Coppola & Romano"
+  if (/\s+(?:&|e)\s+/i.test(clean)) {
+    const parts = clean
+      .split(/\s+(?:&|e)\s+/i)
+      .map((p) => smartTitleCase(p))
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      const firstPart = parts[0];
+      const secondPart = parts.slice(1).join(" & ");
+      const firstTokens = firstPart.split(/\s+/).filter(Boolean);
+      const isCompoundOnly =
+        firstTokens.length === 2 && COMPOUND_SURNAME_PREFIXES.has(firstTokens[0].toLowerCase());
+      const nome = isCompoundOnly || firstTokens.length === 1 ? firstPart : firstTokens[0];
+      const cognome = isCompoundOnly || firstTokens.length === 1 ? "" : firstTokens.slice(1).join(" ");
+      return {
+        nome,
+        cognome,
+        partner: secondPart,
+        displayName: `${firstPart} & ${secondPart}`,
+      };
+    }
+  }
+
+  const titled = smartTitleCase(clean);
+  const tokens = titled.split(/\s+/).filter(Boolean);
+  if (tokens.length === 1) {
+    return { nome: tokens[0], cognome: "", displayName: tokens[0] };
+  }
+  // Se è un cognome composto a 2 parole (es. "Di Palo", "De Luca", "Del Sorbo", "La Marca")
+  if (tokens.length === 2 && COMPOUND_SURNAME_PREFIXES.has(tokens[0].toLowerCase())) {
+    return { nome: titled, cognome: "", displayName: titled };
+  }
+  return {
+    nome: tokens[0],
+    cognome: tokens.slice(1).join(" "),
+    displayName: titled,
+  };
+}
+
+/** Estrae tutte le email valide (escludendo segreteria / Google Calendar) da testo + attendees. */
+function extractEmails(
+  haystack: string,
+  explicitEmail?: string,
+  attendees?: Array<{ email?: string; displayName?: string }>
+): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw?: string) => {
+    const e = String(raw || "").trim().replace(/[,;.)]+$/, "");
+    if (!e || !e.includes("@")) return;
+    const lower = e.toLowerCase();
+    if (INTERNAL_EMAILS.has(lower)) return;
+    if (INTERNAL_EMAIL_DOMAINS.some((d) => lower.endsWith(`@${d}`) || lower.endsWith(`.${d}`))) return;
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      found.push(e);
+    }
+  };
+
+  add(explicitEmail);
+  // Separa eventuali numeri di telefono incollati prima dell'email (es. 3475111213alberto.colletto@outlook.it)
+  const separated = haystack.replace(/(\d{8,12})([a-zA-Z][a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, "$1 $2");
+  const matches = separated.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
+  for (const m of matches) add(m);
+
+  for (const att of attendees || []) {
+    add(att?.email);
+  }
+  return found;
+}
+
+/** Estrae tutti i numeri di telefono (italiani e internazionali, anche incollati al testo). */
+function extractPhones(text: string): { primary?: string; allNormalized: string[]; strippedText: string } {
+  // Separa telefono incollato prima di un'email o subito dopo una parola
+  let working = text
+    .replace(/(\d{8,12})([a-zA-Z][a-zA-Z0-9._%+-]*@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, "$1 $2")
+    .replace(/([a-zA-Z])((?:\+|00)?3\d{8,10})(?!\d)/g, "$1 $2");
+
+  // Protegge temporaneamente codici contratto (es. "45.27", "70.26") e date numeriche ("12.12.26")
+  // così un telefono che li precede (es. "+39 340 512 3208 45.27") non può mai inglobarne le cifre!
+  const protectedTokens: string[] = [];
+  const protect = (re: RegExp) => {
+    working = working.replace(re, (m) => {
+      const idx = protectedTokens.push(m) - 1;
+      return ` __PROT${idx}__ `;
+    });
+  };
+  protect(/\b\d{1,2}\s*[./-]\s*\d{1,2}\s*[./-]\s*\d{2,4}\b/g);
+  protect(/(?<![\d.])\b\d{1,3}\.(?:25|26|27|28|29)\b(?!\.\d)/g);
+  protect(/\b202[4-9]\b/g);
+
+  const rawMatches: string[] = [];
+
+  // 1a. Numeri italiani con prefisso esplicito +39 / 0039 (massimo 10-11 cifre nazionali)
+  const itIntlRegex = /(?<!\d)(?:\+|00)39[\s-]?(?:3\d{2}(?:[\s-]?\d){6,8}|0\d{1,3}(?:[\s-]?\d){5,8})(?!\d)/g;
+  working = working.replace(itIntlRegex, (m) => {
+    const trimmed = m.trim();
+    const digits = trimmed.replace(/\D/g, "");
+    if (digits.length >= 11 && digits.length <= 15) {
+      rawMatches.push(trimmed);
+      return " ";
+    }
+    return m;
+  });
+
+  // 1b. Altri numeri internazionali con + o 00 (es. +44 7988 694695, +33 6 62 84 93 36, 00491771893253)
+  const intlRegex = /(?<!\d)(?:\+|00)\d{1,3}(?:[\s-]?\d){7,13}(?!\d)/g;
+  working = working.replace(intlRegex, (m) => {
+    const trimmed = m.trim();
+    const digits = trimmed.replace(/\D/g, "");
+    if (digits.length >= 9 && digits.length <= 16) {
+      rawMatches.push(trimmed);
+      return " ";
+    }
+    return m;
+  });
+
+  // 2. Cellulari italiani 3xx (anche 9 cifre per refuso o spaziati in 4 blocchi tipo 338 86 15 278)
+  const itMobileRegex = /(?<!\d)3\d{2}(?:[\s-]?\d{2,4}){2,3}(?!\d)|(?<!\d)3\d{8,10}(?!\d)/g;
+  working = working.replace(itMobileRegex, (m) => {
+    const trimmed = m.trim();
+    const digits = trimmed.replace(/\D/g, "");
+    if (digits.length >= 9 && digits.length <= 11) {
+      rawMatches.push(trimmed);
+      return " ";
+    }
+    return m;
+  });
+
+  // 3. Fissi italiani / UK / US (081 7148768, 07923197366, 7273593143)
+  const landlineOrForeignRegex = /(?<!\d)0\d{1,3}[\s-]?\d{5,8}(?!\d)|(?<!\d)[1-9]\d{9,10}(?!\d)/g;
+  working = working.replace(landlineOrForeignRegex, (m) => {
+    const trimmed = m.trim();
+    const digits = trimmed.replace(/\D/g, "");
+    if (digits.length >= 9 && digits.length <= 12) {
+      rawMatches.push(trimmed);
+      return " ";
+    }
+    return m;
+  });
+
+  // Ripristina i token protetti nel testo residuo
+  working = working.replace(/__PROT(\d+)__/g, (_, i) => protectedTokens[Number(i)] || "");
+
+  const allNormalized: string[] = [];
+  const seen = new Set<string>();
+  for (const r of rawMatches) {
+    const norm = normalizePhoneKey(r);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      allNormalized.push(norm);
+    }
+  }
+
+  return {
+    primary: rawMatches[0] || undefined,
+    allNormalized,
+    strippedText: working,
+  };
+}
+
+/** Rileva promemoria operativi interni dello staff che NON rappresentano clienti CRM. */
+function isInternalStaffMemo(cleanSummary: string, descText: string): boolean {
+  const s = cleanSummary.replace(/^x\s+/i, "").trim();
+  if (!s) return false;
+  if (/^bni\b/i.test(s)) return true;
+  if (/^no\s+(?:eventi|simona|antonio|rosaria|roberto)\b/i.test(s)) return true;
+  if (/^rosaria\s+(?:app\.?\s*dentista|assente)\b/i.test(s)) return true;
+  if (
+    /\b(?:app\.?\s*dentista|visite\s+mediche|metti\s+macchina\s+in\s+carica|sistema\s+nuovi\s+link|riunione\s+di\s+cond(?:ominio)?|app\.?\s*commercialista|app\.?\s*rappresentante|app\.?\s*agenzia\s+musicale|lezione\s+dominic|20\s+anni\s+de\s+la\s+terra\s+degli\s+aranci)\b/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  if (/^open\s*day$/i.test(s) && !descText) return true;
+  return false;
+}
+
+/** Estrae nome cliente strutturato da Google Appointment Schedule (`Prenotato da` / parentesi finale). */
+function extractFromBookingSchedule(
+  summary: string,
+  descText: string
+): { name?: string; eventTypeHint?: string } {
+  let name: string | undefined;
+  let eventTypeHint: string | undefined;
+
+  const typeMatch = /Tipologia di evento\s*[:\-]?\s*([^\n]+)/i.exec(descText);
+  if (typeMatch) {
+    eventTypeHint = typeMatch[1].trim().slice(0, 80);
+  }
+
+  // Pattern 1: "Prenotato da <Nome Cognome> <email> <tel>"
+  const bookedByMatch = /Prenotato da\s+([^\n]+)/i.exec(descText);
+  if (bookedByMatch) {
+    let line = bookedByMatch[1];
+    line = line
+      .replace(/Tipologia di evento.*$/i, "")
+      .replace(/Data(?:\s+ricevimento|\/periodo).*$/i, "")
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}.*$/i, "")
+      .replace(/(?:\+|00)?\d[\d\s.-]{7,}.*$/i, "")
+      .trim();
+    // "Pasquale - per conto di Cristina Di Girolamo Evangelista" -> "Cristina Di Girolamo Evangelista"
+    const perConto = /per\s+conto\s+di\s+(.+)$/i.exec(line);
+    if (perConto && perConto[1].trim().length >= 3) {
+      line = perConto[1].trim();
+    }
+    line = line.replace(/^[-–—:,\s]+|[-–—:,\s]+$/g, "").trim();
+    if (line.length >= 2 && /[a-zA-ZÀ-ÿ]{2,}/.test(line)) {
+      name = line;
+    }
+  }
+
+  // Pattern 2: parentesi finale su titoli booking standard
+  if (
+    !name &&
+    /(?:Appuntamento a La Terra degli Aranci|Definizione ricevimento matrimonio)/i.test(summary)
+  ) {
+    const parens = [...summary.matchAll(/\(([^()]+)\)/g)];
+    if (parens.length > 0) {
+      const last = parens[parens.length - 1][1].trim();
+      const perConto = /per\s+conto\s+di\s+(.+)$/i.exec(last);
+      const candidate = (perConto ? perConto[1] : last).trim();
+      if (
+        candidate.length >= 2 &&
+        !/^(?:mar-lug|ago-dic|gen-feb|\d)/i.test(candidate) &&
+        /[a-zA-ZÀ-ÿ]{2,}/.test(candidate)
+      ) {
+        name = candidate;
+      }
+    }
+  }
+
+  return { name, eventTypeHint };
+}
+
+const IT_MONTHS_PATTERN =
+  "(?:gennaio|genn?\\.?|febbraio|febb?\\.?|marzo|mar\\.?|aprile|apr\\.?|maggio|magg?\\.?|giugno|giu\\.?|luglio|lug\\.?|agosto|ago\\.?|settembre|sett?\\.?|ottobre|otto?\\.?|novembre|novebrr|nov\\.?|dicembre|dic\\.?)";
+
+const NOISE_ONLY_TOKENS = new Set([
+  "cliente",
+  "clienti",
+  "app",
+  "appuntamento",
+  "visita",
+  "sopralluogo",
+  "call",
+  "videocall",
+  "meeting",
+  "def",
+  "definizione",
+  "conferma",
+  "conf",
+  "opzione",
+  "optione",
+  "scadenza",
+  "scad",
+  "matr",
+  "matri",
+  "matrimonio",
+  "ricevimento",
+  "prenotato",
+  "batt",
+  "batte",
+  "battesimo",
+  "com",
+  "comun",
+  "comunione",
+  "compl",
+  "comp",
+  "compleanno",
+  "laurea",
+  "festa",
+  "evento",
+  "privato",
+  "aziendale",
+  "sala",
+  "bianca",
+  "tufo",
+  "giardino",
+  "pagodina",
+  "vp",
+  "tda",
+  "st",
+  "sb",
+  "sera",
+  "serale",
+  "pranzo",
+  "cena",
+  "location",
+  "esclusiva",
+  "semiesclusiva",
+  "pax",
+  "persone",
+  "adulti",
+  "bambini",
+  "assaggio",
+  "assaggi",
+  "sposi",
+  "amici",
+  "amica",
+  "amico",
+  "ok",
+  "si",
+  "no",
+  "x",
+  "e",
+  "o",
+  "di",
+  "del",
+  "della",
+  "dei",
+  "per",
+  "con",
+  "a",
+  "al",
+  "da",
+  "in",
+  "il",
+  "la",
+  "lo",
+  "le",
+  "i",
+  "gli",
+  "un",
+  "una",
+  "dettagli",
+  "ultimi",
+  "menu",
+  "buffet",
+  "rito",
+  "villa",
+]);
+
+/** Estrae il nome pulito da un titolo libero di Google Calendar scartando date, turni, sale, causali e telefoni. */
+function cleanFreeformSummaryToName(summaryAfterPhones: string): string {
+  let s = summaryAfterPhones;
+
+  // 1. Rimuovi email ed eventuali residui di dominio (es. "outlook.it")
+  s = s
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, " ")
+    .replace(/\b(?:gmail|outlook|hotmail|libero|yahoo|icloud|virgilio|alice|pec)\.(?:com|it|eu|de)\b/gi, " ");
+
+  // 2. Salva eventuali parentesi come fallback estremo solo se fuori non resta nulla, poi rimuovi (...) e parentesi aperte troncate
+  const parenContents = [...s.matchAll(/\(([^()]*)\)/g)].map((m) => m[1].trim());
+  s = s.replace(/\([^()]*\)/g, " ").replace(/\([^()]*$/g, " ");
+
+  // 3. Rimuovi marcatori iniziali (?, X, VP), numeri contratto incollati (es. "20.27Cilio") e causali incollate a cifre (es. "batte13")
+  s = s
+    .replace(/^\?+\s*/g, "")
+    .replace(/^x\s+/i, "")
+    .replace(/^VP\s*[-:]?\s*/i, "")
+    .replace(/(?<![\d.])\b\d{1,3}\.(?:25|26|27|28|29)(?=[A-Za-zÀ-ÿ])/g, " ")
+    .replace(/(?<![\d.])\b\d{1,3}\.(?:25|26|27|28|29)\b(?!\.\d)/g, " ")
+    .replace(/\b(batte|batt|matr|comun|compl)(\d{1,2})\b/gi, "$1 $2");
+
+  // 4. Rimuovi PRIMA le frasi operative lunghe e i nomi location/spazi (prima dei singoli token "app"/"appuntamento")
+  s = s
+    .replace(/\bsecondo\s+app\.?\s+bloccare\s+e\s+organizzare\s+menu\b/gi, " ")
+    .replace(/\bbloccare\s+e\s+organizzare\s+menu\b/gi, " ")
+    .replace(/\brichiama\s+per\s+un\s+nuovo\s+appuntamento\b/gi, " ")
+    .replace(/\bchiamare\s+al\s+tel\.?\b/gi, " ")
+    .replace(/\bfare\s+sapere\s+ai\s+sigg\.?\s+([A-ZÀ-Ÿ][a-zà-ÿ']+).*$/i, "$1")
+    .replace(/\bdel\s+gruppo\s+di\b.*$/i, " ")
+    .replace(/\bamica\s+di\s+([A-Za-zÀ-ÿ'\s]+)$/i, "$1")
+    .replace(/\bamica\s+(?:roberto|rosaria)\b/gi, " ")
+    .replace(/\bper\s+ultimi\s+dettagli\b/gi, " ")
+    .replace(/\bseconda\s+visita\b/gi, " ")
+    .replace(/\b2\s+app\.?\b/gi, " ")
+    .replace(/\bsec\.?\s+app\.?\b/gi, " ")
+    .replace(/\b(?:a\s+)?la\s+terra\s+degli\s+aranci\b\.?/gi, " ")
+    .replace(/\bvilla\s+pagodina\b/gi, " ")
+    .replace(/\bsala\s+bianca\b/gi, " ")
+    .replace(/\bsala\s+tufo(?:\s*\d)?\b/gi, " ")
+    .replace(/\bevento\s+in\s+giardino\b/gi, " ")
+    .replace(/\bgiardino\s+degli\s+agrumi\b/gi, " ")
+    .replace(/\btutta\s+la\s+struttura\b/gi, " ")
+    .replace(/\bchiesa\s+san\s*benedetto\b/gi, " ")
+    .replace(/\besclusiva\s+location\b/gi, " ")
+    .replace(/\bsemi\s*-?\s*esclusiva\b/gi, " ")
+    .replace(/\besclusiva\b/gi, " ")
+    .replace(/\b(?:no\s+)?rito\s+in\s+villa\b/gi, " ")
+    .replace(/\bno\s+rito\b/gi, " ")
+    .replace(/\bscadenza\s+op[zt]ione\b/gi, " ")
+    .replace(/\bscad\.?\s+op[zt]ione\b/gi, " ")
+    .replace(/\bopzione\s+verbale\b/gi, " ")
+    .replace(/\bacconto\s+e\s+definizione\b/gi, " ")
+    .replace(/\b(?:ricevimento|icevimento)(?:\s+di\s+matrimonio)?(?:\s+prenotato)?\b/gi, " ")
+    .replace(/\bpromessa\s+di\s+matrimonio\b/gi, " ")
+    .replace(/\bprima\s+comunione\b/gi, " ")
+    .replace(/\bunione\s+civile\b/gi, " ")
+    .replace(/\bgender\s+rev(?:eal|ail)\b/gi, " ")
+    .replace(/\bfesta\s+di\s+pensionamento\b/gi, " ")
+    .replace(/\bfesta\s+di\s+laurea\b/gi, " ")
+    .replace(/\bcena\s+di\s+famiglia\b/gi, " ")
+    .replace(/\bcena\s+della\s+vigilia\b/gi, " ")
+    .replace(/\bcompl(?:eanno|enno|\.)?\s+(?:adulti|di\s+un\s+anno|1\s+anno)\b/gi, " ")
+    .replace(/\bcomp\.?\s+di\s+un\s+anno\b/gi, " ")
+    .replace(/\b\d+\s+anni\s+di\s+matri?(?:monio)?\b/gi, " ")
+    .replace(/\bann\.?\s*\.?\s*di\s+matrimonio\b/gi, " ")
+    .replace(/\bdi\s+matrimonio\b/gi, " ")
+    .replace(/\bevento\s+(?:aziendale|privato|bambini|pop\s*up)\b/gi, " ")
+    .replace(/\bfesta\s+(?:bambini|\d+\s+anni)\b/gi, " ")
+    .replace(/\b(?:i|1[°º]?)\s+(?:comun\.?|com\.?|compl\.?)\b/gi, " ")
+    .replace(/\b(?:app\.?\s*)?rosaria\s+call\.?\b/gi, " ")
+    .replace(/\bassaggio\s+sposi(?:\s+di\s+wedding)?\b/gi, " ")
+    .replace(/\b\d*\s*assaggi?\s+matr\.?\b/gi, " ")
+    .replace(/\bfratello\s+e\s+sorella\b/gi, " ");
+
+  // 5. Rimuovi prefissi di appuntamento anche se incollati al cognome (es. "App.alfani", "App.grasso", "App.d Agostino", "App.I com", "app,to")
+  s = s
+    .replace(/^(?:secondo|2[°º]?|sec\.?)\s+app+\b\.?/gi, " ")
+    .replace(/(?:^|\s)app+\s*[.,]\s*(?:to|cliente)\b\.?/gi, " ")
+    .replace(/(?:^|\s)app+\s*\.\s*(?=[a-zA-ZÀ-ÿ])/gi, " ")
+    .replace(/\b(?:appuntamento|appp|app\.?to|app,to|app)\b\.?/gi, " ");
+
+  // 6. Rimuovi date numeriche, giorni/mesi (solo anni veri 2024-2029 o 25-29, mai '18' o '100'!), orari e conteggi ospiti
+  const yearSuffix = "(?:\\s+(?:202[4-9]|2[5-9]))?";
+  const dayMonthRe = new RegExp(
+    `\\b\\d{1,2}\\s*(?:(?:o|e|/)\\s*\\d{1,2}\\s*)?${IT_MONTHS_PATTERN}${yearSuffix}\\b`,
+    "gi"
+  );
+  const gluedDayMonthRe = new RegExp(`\\b\\d{1,2}${IT_MONTHS_PATTERN}\\b`, "gi");
+  const monthOnlyRe = new RegExp(
+    `\\b(?:(?:di|del|a|per)\\s+)?${IT_MONTHS_PATTERN}(?:\\s*/\\s*${IT_MONTHS_PATTERN})?${yearSuffix}\\b`,
+    "gi"
+  );
+
+  s = s
+    .replace(/\b\d{1,2}\s*[./-]\s*\d{1,2}(?:\s*[./-]\s*\d{2,4})?\b\.?/g, " ")
+    .replace(/\b\d{1,2}\.\d{3}\b/g, " ") // refusi tipo 2.628 (2.6.28)
+    .replace(/\b(?:circa\s+)?\d{1,3}\s*(?:pax|persone|invitati|ospiti|adulti|bambini|bamb\.?|pp)\b/gi, " ")
+    .replace(/\bpax\s*\d{1,3}\b/gi, " ")
+    .replace(/\b(?:pi[uù]|\+)\s*bambini\b/gi, " ")
+    .replace(dayMonthRe, " ")
+    .replace(gluedDayMonthRe, " ")
+    .replace(monthOnlyRe, " ")
+    .replace(/\b(?:primavera|estate|autunno|inverno)\b/gi, " ")
+    .replace(/\b(?:luned[iì]|marted[iì]|mercoled[iì]|gioved[iì]|venerd[iì]|sabato|domenica)\b/gi, " ")
+    .replace(/\b(?:ore|h\.?)\s*\d{1,2}(?:[:.,]\d{2})?\b/gi, " ")
+    .replace(/\b\d{1,2}:\d{2}\b/g, " ")
+    .replace(/\b(?:202[4-9])\b/g, " ");
+
+  // 7. Rimuovi singole parole di causale, turno, sala, età/ordinali e residui ospiti
+  s = s
+    .replace(/\b(?:1|7|18|20|25|30|40|50|60|70|80|90)\s*(?:°|º|mo|esimo|esi|anni)\b/gi, " ")
+    .replace(/\b\d{1,2}[°º]\b/g, " ")
+    .replace(/\b(?:pax|esimo|esi|adulti|bambini|bamb\.?|persone|invitati|ospiti)\b\.?/gi, " ")
+    .replace(/\b(?:visita|sopralluogo|incontro|video\s*call|videocall|call|meeting|colloquio)\b\.?/gi, " ")
+    .replace(/\b(?:definizione|definiz\.?|def\.?|conferma|conf\.?|contratto|scadenza|scad\.?|opzione|optione)\b\.?/gi, " ")
+    .replace(/\b(?:matrimonio|matrimono|matrim\.?|matri\.?|matr\.?|mart(?=\s|$)|nozze|wedding|sposi)\b\.?/gi, " ")
+    .replace(/\b(?:battesimo|battesim|batte(?=\s|\d|$)|batt\.?|comunione|comun\.?|com\.?|cresima|laurea|lauerea)\b\.?/gi, " ")
+    .replace(/\b(?:compleanno|complenno|compl\.?|comp\.?|anniversario|anniv\.?|ann\.?|promessa|festa|party|evento|aziendale|privato|burraco|brunch|buffet|amici|amico|tel\.?)\b\.?/gi, " ")
+    .replace(/\b(?:sera|serale|serali|pranzo|cena|mattina|pomeriggio|giorno|intera\s+giornata|tufo|bianca|giardino|pagodina)\b\.?/gi, " ")
+    .replace(/\b(?:sig\.?a?|sigg\.?|dott\.?ssa?|dott\.?)\b\.?/gi, " ");
+
+  // 8. Normalizza separatori: underscore = coppia, rimuovi numeri residui isolati e punteggiatura ai bordi
+  s = s
+    .replace(/_/g, " & ")
+    .replace(/\b\d+\b/g, " ")
+    .replace(/[|•?!+:,;/\\]+/g, " ")
+    .replace(/\s+-\s+/g, " - ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Rimuovi connettivi orfani ai bordi (preservando Di/De/Del/Della/La/Lo all'inizio se seguiti da un cognome)
+  let prev = "";
+  while (s !== prev) {
+    prev = s;
+    s = s
+      .replace(/^[-–—.\s]+|[-–—.\s]+$/g, "")
+      .replace(/^(?:per|con|a|al|ai|in|o|e|&|su)\s+/i, "")
+      .replace(/\s+(?:per|con|a|al|ai|in|o|e|&|di|del|della|dei|su|da)$/i, "")
+      .trim();
+  }
+
+  // Corregge "d Agostino" -> "D'Agostino"
+  s = s.replace(/\b([dD])\s+([A-ZÀ-Ÿ][a-zà-ÿ]{2,})/g, "$1'$2");
+
+  // Filtra eventuali singoli token di solo rumore
+  const meaningfulTokens = s
+    .split(/\s+/)
+    .filter((tok) => {
+      const bare = tok.replace(/[^a-zA-ZÀ-ÿ]/g, "").toLowerCase();
+      return bare.length >= 2 && !NOISE_ONLY_TOKENS.has(bare);
+    });
+
+  if (meaningfulTokens.length === 0) {
+    // Prova eventuale parentesi non operativa (es. "(Sabrina)" o "(Vitale)")
+    for (const p of parenContents) {
+      const pClean = p.trim();
+      if (
+        pClean.length >= 2 &&
+        !/\b(?:acc|rob|anto|ssn|rosaria|roberto|pax|sala|tufo|bianca|pagodina|wedding|open|wapp|chiedere|preventivo|cliente|amici|amica|zia|figlia|cugina|festeggiata|germania|marano|ruesch|unione|nov|mar|lug|serali|st\b|sb\b)\b/i.test(
+          pClean
+        ) &&
+        !/\d{4,}/.test(pClean) &&
+        /[a-zA-ZÀ-ÿ]{2,}/.test(pClean)
+      ) {
+        return pClean;
+      }
+    }
+    return "";
+  }
+
+  return s;
+}
+
+/** Parsing intelligente completo di un evento Google Calendar. */
+export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseResult {
+  const summary = String(input.summary || "").replace(/\s+/g, " ").trim();
+  const descRaw = String(input.description || "").trim();
+  const descText = decodeHtmlToText(descRaw);
+  const rawLoc = `${input.location || ""} ${input.calendarName || ""} ${summary} ${descText}`.toLowerCase();
+  const cleanSummary = summary.replace(/^\?+\s*/, "").trim();
+
+  // 1. Estrazione email e telefoni (da summary + descrizione + attendees)
+  const haystack = `${summary}\n${descText}`;
+  const allEmails = extractEmails(haystack, input.email, input.attendees);
+  const phonesInSummary = extractPhones(summary);
+  const phonesInDesc = extractPhones(descText);
+
+  const allPhonesSet = new Set<string>([...phonesInSummary.allNormalized, ...phonesInDesc.allNormalized]);
+  const allPhones = Array.from(allPhonesSet);
+  const primaryPhone = phonesInSummary.primary || phonesInDesc.primary;
+
+  // 2. Estrazione dati strutturati dal booking widget Google ("Prenotato da")
+  const bookingInfo = extractFromBookingSchedule(summary, descText);
+
+  // 3. Classificazione event_kind
+  const isInternal = isInternalStaffMemo(cleanSummary, descText);
+  const isOptionDeadline = /\b(?:scadenza\s+op[zt]ione|scad\.?\s+op[zt]ione)\b/i.test(summary) ||
+    /^scadenza\b/i.test(cleanSummary);
+  const isVerbal =
+    !isInternal &&
+    (/^\?+/.test(summary) ||
+      rawLoc.includes("opzione verbale") ||
+      isOptionDeadline);
+
+  const isAmici = !isInternal && /\bAMIC[OI]\b/i.test(`${summary} ${descText}`);
+
+  const isBookingWidgetApp =
+    /(?:Appuntamento a La Terra degli Aranci|Definizione ricevimento matrimonio)/i.test(cleanSummary);
+
+  const isAppuntamentoSummary =
+    isBookingWidgetApp ||
+    /\b(?:appuntamento|visita|seconda\s+visita|sopralluogo|video\s*call|videocall|call|meeting|colloquio)\b/i.test(
+      cleanSummary
+    ) ||
+    /^(?:x\s+)?(?:secondo\s+|2[°º]?\s+|sec\.?\s+)?app+(?:\s|$|\.|,|to\b|cliente\b)/i.test(cleanSummary) ||
+    /\b(?:definizione|definiz\.?|def\.)\b/i.test(cleanSummary) ||
+    /^(?:conferma|assaggio|\d+\s+assaggi|chiamare\s+al\s+tel|richiama|fare\s+sapere|acconto\s+e\s+definizione|contratto\s+matr)\b/i.test(
+      cleanSummary
+    );
+
+  const isAppuntamento = !isInternal && !isVerbal && !isAmici && isAppuntamentoSummary;
+
+  const eventKind: SmartEventKind = isInternal
+    ? "interno"
+    : isAmici
+      ? "amici"
+      : isVerbal
+        ? "opzione"
+        : isAppuntamento
+          ? "appuntamento"
+          : "evento";
+
+  // 4. Riconoscimento Location / Spazio
+  let location: SmartLocation = "laterradegliaranci";
+  if (
+    input.calendarRole === "villa_pagodina" ||
+    rawLoc.includes("villa pagodina") ||
+    rawLoc.includes("pagodina") ||
+    /^VP\b/i.test(cleanSummary)
+  ) {
+    location = "villa_pagodina";
+  } else if (/\bsala\s+tufo\b|\btufo\b|\(st\b/i.test(rawLoc)) {
+    location = "sala_tufo";
+  } else if (/\bsala\s+bianca\b|\bbianca\b|\(sb\b/i.test(rawLoc)) {
+    location = "sala_bianca";
+  } else if (
+    (rawLoc.includes("evento in giardino") || rawLoc.includes("giardino degli agrumi")) &&
+    !/\b(?:matrimonio|nozze|wedding)\b/i.test(rawLoc)
+  ) {
+    location = "giardino";
+  }
+
+  // 5. Riconoscimento Sotto-tipo evento e tipo_evento
+  const typeHaystack = `${summary} ${bookingInfo.eventTypeHint || ""} ${descText}`;
+  let sottoTipo = "Evento Privato";
+  let isWeddingType = false;
+
+  if (isInternal) {
+    sottoTipo = "Nota Interna";
+  } else if (/\bpromessa(?:\s+di\s+matrimonio)?\b/i.test(typeHaystack)) {
+    sottoTipo = "Promessa";
+  } else if (
+    /\b(?:anniversario|anniv\.?|ann\.\s*\.?\s*(?:di\s+)?matrimonio|\d+\s+anni\s+di\s+matri?)\b/i.test(typeHaystack)
+  ) {
+    sottoTipo = "Anniversario";
+  } else if (/\b(?:battesimo|battesim|batte(?=\s|\d|$)|batt\.?)\b/i.test(typeHaystack)) {
+    sottoTipo = "Battesimo";
+  } else if (
+    /\b(?:prima\s+comunione|i\s+comun\.?|i\s+com\.?|comunione|comun\.?|per\s+com\.?|app\.?\s*com\b)\b/i.test(
+      typeHaystack
+    )
+  ) {
+    sottoTipo = "Comunione";
+  } else if (/\bcresima\b/i.test(typeHaystack)) {
+    sottoTipo = "Cresima";
+  } else if (/\b(?:laurea|lauerea)\b/i.test(typeHaystack)) {
+    sottoTipo = "Laurea";
+  } else if (/\b(?:18\s*(?:esimo|esi|°|º|mo|anni)|18mo|18°|18\s+compl)\b/i.test(typeHaystack)) {
+    sottoTipo = "18 Anni";
+  } else if (
+    /\b(?:compleanno|complenno|compl\.?|comp\.?(?=\s+di|\s+\d)|(?:1|7|30|40|50|60|70|80)\s*(?:mo|°|º|esimo|anni))\b/i.test(
+      typeHaystack
+    )
+  ) {
+    sottoTipo = "Compleanno";
+  } else if (
+    /\b(?:evento\s+aziendale|aziendale|corporate|pop\s*up|cisalpina|tim\s+motorola|agritalia|medical\s+net|progetto\s+acque|memodo|atis\s+srls)\b/i.test(
+      typeHaystack
+    )
+  ) {
+    sottoTipo = "Evento Aziendale";
+  } else if (
+    /\b(?:matrimonio|matrimono|matrim\.?|matri\.?|matr\.?|mart(?=\s+\d)|nozze|wedding|sposi|unione\s+civile)\b/i.test(
+      typeHaystack
+    ) ||
+    /wedding/i.test(allEmails.join(" ")) ||
+    (!isAppuntamento &&
+      /\b(?:ricevimento|icevimento)(?:\s+rito\s+in\s+villa)?(?:\s+prenotato)?\b/i.test(summary))
+  ) {
+    sottoTipo = "Matrimonio";
+    isWeddingType = true;
+  } else if (
+    /\b(?:festa|gender\s+rev|burraco|brunch|cena\s+di\s+famiglia|cena\s+della\s+vigilia|pensionamento|evento\s+bambini|evento\s+privato)\b/i.test(
+      typeHaystack
+    )
+  ) {
+    sottoTipo = "Festa Privata";
+  } else if (eventKind === "appuntamento") {
+    sottoTipo = "Visita / Appuntamento";
+  }
+
+  const tipoEvento: SmartTipoEvento =
+    location === "villa_pagodina"
+      ? "villa_pagodina"
+      : isWeddingType
+        ? "wedding"
+        : "privato";
+
+  // 6. Estrazione codice contratto progressivo TDA (es. "26.27", "74.26", "1.27") e numero ospiti
+  const contractMatch = /(?<![\d.])\b(\d{1,3}\.(?:25|26|27|28|29))\b(?!\.\d)/.exec(summary);
+  const contractCode = !isOptionDeadline && contractMatch ? contractMatch[1] : undefined;
+
+  const paxMatch =
+    /\b(\d{2,3})\s*(?:pax|persone|invitati|ospiti|adulti)\b/i.exec(haystack) ||
+    /\bpax\s*(\d{2,3})\b/i.exec(haystack);
+  const ospitiPrevisti = paxMatch ? Number(paxMatch[1]) : undefined;
+
+  // 7. Suggerimento turno (pranzo / cena / intera_giornata)
+  let turnoHint: "pranzo" | "cena" | "intera_giornata" | undefined;
+  if (/\b(?:sera|serale|cena)\b/i.test(summary)) {
+    turnoHint = "cena";
+  } else if (/\b(?:pranzo|mattina|brunch)\b/i.test(summary)) {
+    turnoHint = "pranzo";
+  } else if (input.start) {
+    const m = /T(\d{2}):/.exec(input.start);
+    if (!m) turnoHint = "intera_giornata";
+    else turnoHint = Number(m[1]) >= 16 ? "cena" : "pranzo";
+  }
+
+  // 8. Estrazione nome cliente pulito + punteggio qualità
+  let rawClientName = "";
+  let nameQuality = 0;
+
+  if (isInternal) {
+    rawClientName = "";
+    nameQuality = 0;
+  } else if (bookingInfo.name) {
+    rawClientName = bookingInfo.name;
+    nameQuality = 100;
+  } else {
+    const cleaned = cleanFreeformSummaryToName(phonesInSummary.strippedText);
+    if (cleaned) {
+      rawClientName = cleaned;
+      if (/\s+(?:&|e)\s+/i.test(cleaned)) {
+        nameQuality = 90;
+      } else {
+        const toks = cleaned.split(/\s+/).filter(Boolean);
+        const isSingleCompoundSurname =
+          toks.length === 2 && COMPOUND_SURNAME_PREFIXES.has(toks[0].toLowerCase());
+        nameQuality = toks.length >= 2 && !isSingleCompoundSurname ? 80 : 50;
+      }
+    }
+  }
+
+  const isAnonymousFallback = !isInternal && (!rawClientName || isUnknownOrDirtyClientName(rawClientName));
+  const split = isInternal
+    ? { nome: "", cognome: "", displayName: "" }
+    : isAnonymousFallback
+      ? {
+          nome: DEFAULT_UNKNOWN_CLIENT_NAME,
+          cognome: "",
+          displayName: DEFAULT_UNKNOWN_CLIENT_NAME,
+        }
+      : splitCleanClientName(rawClientName);
+
+  return {
+    event_kind: eventKind,
+    tipo_evento: tipoEvento,
+    sotto_tipo_evento: sottoTipo,
+    location,
+    is_verbal_confirmation: isVerbal,
+    is_option_deadline: isOptionDeadline,
+    is_amici: isAmici,
+    is_internal_memo: isInternal,
+    client_display_name: split.displayName,
+    client_nome: split.nome,
+    client_cognome: split.cognome,
+    client_partner: split.partner,
+    name_quality: isAnonymousFallback ? 0 : nameQuality,
+    is_anonymous_fallback: isAnonymousFallback,
+    client_telefono: primaryPhone,
+    all_phones: allPhones,
+    client_email: allEmails[0],
+    all_emails: allEmails,
+    contract_code: contractCode,
+    ospiti_previsti: ospitiPrevisti,
+    turno_hint: turnoHint,
+  };
+}

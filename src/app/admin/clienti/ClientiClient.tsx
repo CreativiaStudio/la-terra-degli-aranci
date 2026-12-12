@@ -12,6 +12,8 @@ import TagEditorModal, { TAG_STYLES } from "./TagEditorModal";
 
 export interface ClienteEventoRow {
   id: string;
+  codice?: string;
+  isAppointment?: boolean;
   titolo: string;
   data: string | null;
   formula: string;
@@ -22,6 +24,7 @@ export interface ClienteEventoRow {
 
 export interface ClienteRow {
   id: string;
+  codiceCliente?: string;
   nome: string;
   cognome: string;
   partner?: string;
@@ -223,11 +226,18 @@ function EventiCell({ eventi }: { eventi: ClienteEventoRow[] }) {
     whiteSpace: "nowrap",
   };
 
+  const eventHref = (ev: ClienteEventoRow) =>
+    ev.isAppointment
+      ? ev.data
+        ? `/admin/calendario?month=${ev.data.slice(0, 7)}`
+        : "/segreteria"
+      : `/admin/eventi/${ev.id}`;
+
   return (
     <div style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", flexWrap: "nowrap" }}>
       <a
-        href={`/admin/eventi/${primo.id}`}
-        title={`${primo.titolo} · ${formatDate(primo.data)} · ${primo.formula}`}
+        href={eventHref(primo)}
+        title={`${primo.codice ? `[${primo.codice}] ` : ""}${primo.titolo} · ${formatDate(primo.data)} · ${primo.formula}`}
         style={{ ...badgeStyle, background: primo.badgeColor, color: "#ffffff" }}
       >
         {primo.stageLabel} · {formatDate(primo.data)}
@@ -297,8 +307,8 @@ function EventiCell({ eventi }: { eventi: ClienteEventoRow[] }) {
               {altri.map((ev) => (
                 <a
                   key={ev.id}
-                  href={`/admin/eventi/${ev.id}`}
-                  title={`Apri scheda regia: ${ev.titolo}`}
+                  href={eventHref(ev)}
+                  title={`Apri dettaglio: ${ev.codice ? `[${ev.codice}] ` : ""}${ev.titolo}`}
                   style={{
                     display: "block",
                     padding: "0.45rem 0.5rem",
@@ -310,7 +320,9 @@ function EventiCell({ eventi }: { eventi: ClienteEventoRow[] }) {
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem", alignItems: "baseline" }}>
-                    <span style={{ fontSize: "0.8rem", fontWeight: 700 }}>{ev.titolo}</span>
+                    <span style={{ fontSize: "0.8rem", fontWeight: 700 }}>
+                      {ev.titolo} {ev.codice ? <small style={{ color: "#8a847c" }}>({ev.codice})</small> : null}
+                    </span>
                     <span style={{ fontSize: "0.72rem", color: "#8a847c", whiteSpace: "nowrap" }}>{formatDate(ev.data)}</span>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem", alignItems: "center", marginTop: "0.2rem" }}>
@@ -716,7 +728,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                           href={`/admin/clienti/${c.id}`}
                           style={{
                             fontSize: "0.95rem",
-                            color: "#1e1b18",
+                            color: c.nome === "Cliente da definire" ? "#9a3412" : "#1e1b18",
                             display: "inline-block",
                             fontWeight: 700,
                             textDecoration: "none",
@@ -728,6 +740,39 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                             <span style={{ color: "#c2410c", fontWeight: 700 }}> &amp; {c.partner}</span>
                           ) : null}
                         </Link>
+                        {c.codiceCliente && (
+                          <span
+                            title="ID univoco Cliente CRM"
+                            style={{
+                              fontSize: "0.65rem",
+                              fontWeight: 700,
+                              color: "#78716c",
+                              background: "#f5f5f4",
+                              border: "1px solid #e7e5e4",
+                              padding: "0.1rem 0.4rem",
+                              borderRadius: "6px",
+                              fontFamily: "monospace",
+                            }}
+                          >
+                            {c.codiceCliente}
+                          </span>
+                        )}
+                        {c.nome === "Cliente da definire" && (
+                          <span
+                            title="Nome non presente nel titolo Google Calendar: clicca per completare la scheda"
+                            style={{
+                              fontSize: "0.64rem",
+                              fontWeight: 700,
+                              color: "#9a3412",
+                              background: "#ffedd5",
+                              border: "1px solid #fdba74",
+                              padding: "0.1rem 0.42rem",
+                              borderRadius: "999px",
+                            }}
+                          >
+                            ⚠️ Da completare
+                          </span>
+                        )}
                         {c.isDemo && (
                           <span
                             style={{

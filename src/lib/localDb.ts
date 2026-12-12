@@ -40,7 +40,11 @@ function getDataFilePath(): string {
  */
 export interface Appointment {
   id: string;
+  /** ID univoco del cliente CRM collegato (relazione 1-a-N Cliente <-> Appuntamenti/Eventi). */
+  client_id?: string;
   tipo: 'wedding' | 'privato';
+  /** Sottotipo evento previsto (es. Matrimonio, Battesimo, Comunione, 18 Anni, Laurea). */
+  sotto_tipo_evento?: string;
   nome: string;
   cognome?: string;
   partnerNome?: string;
@@ -166,15 +170,27 @@ export interface GoogleCalendarEvent {
   location?: 'villa_pagodina' | 'sala_bianca' | 'sala_tufo' | 'giardino' | 'laterradegliaranci';
   calendar_id?: string;
   calendar_name?: string;
-  event_kind?: 'evento' | 'opzione' | 'appuntamento' | 'amici';
+  event_kind?: 'evento' | 'opzione' | 'appuntamento' | 'amici' | 'interno';
   tipo_evento?: 'wedding' | 'privato' | 'villa_pagodina';
+  /** Sottotipo leggibile dell'evento (Matrimonio, Battesimo, Comunione, 18 Anni, Laurea, ecc.). */
+  sotto_tipo_evento?: string;
   start: string;
   end: string;
-  is_verbal_confirmation: boolean; // true se inizia con '?'
+  is_verbal_confirmation: boolean; // true se inizia con '?' o scadenza opzione
+  /** true se è un promemoria di scadenza opzione (non blocca fisicamente la data di scadenza). */
+  is_option_deadline?: boolean;
   client_id?: string;
   client_nome?: string;
+  client_cognome?: string;
+  client_partner?: string;
   client_telefono?: string;
+  all_phones?: string[];
   client_email?: string;
+  all_emails?: string[];
+  /** Numero progressivo contratto reale TDA se presente nel titolo (es. "26.27"). */
+  contract_code?: string;
+  ospiti_previsti?: number;
+  name_quality?: number;
   has_incomplete_data: boolean;
   imported_at: string;
   updated_at?: string;

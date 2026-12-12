@@ -85,7 +85,7 @@ test("▶ SIMULAZIONE 1: Parsing e Classificazione Eventi Google Calendar (Tutte
     });
 
     assert.equal(parsed.is_amici, true, "Deve riconoscere 'Amici' nel testo");
-    assert.equal(parsed.client_nome, "Amici Marco");
+    assert.equal(parsed.client_nome, "Marco");
     assert.equal(parsed.client_telefono, "338 5544332");
   });
 
