@@ -60,8 +60,8 @@ export async function GET(request: NextRequest) {
     {
       id: 104,
       title: "Giardino delle Promesse Cerimonia",
-      url: "https://laterradegliaranci.it/wp-content/uploads/2024/07/giardino-promesse.jpg",
-      thumbnail: "https://laterradegliaranci.it/wp-content/uploads/2024/07/giardino-promesse.jpg"
+      url: "/media/project-builder/giardino_promesse_hero.jpg",
+      thumbnail: "/media/project-builder/giardino_promesse_hero.jpg"
     },
     {
       id: 105,

@@ -212,7 +212,7 @@ export const EDITORIAL_DRAFTS = [
     "titolo": "Festa di Laurea in Giardino a Napoli: Idee, Formule e Guida alla Location",
     "slug": "festa-di-laurea-in-giardino-napoli-idee-formule",
     "estratto": "Idee e formule per festeggiare la laurea in giardino a Napoli: apericena con cocktail bar, cena servita o festa con DJ set fino a mezzanotte. Una guida pratica alla location tra Vomero e Posillipo.",
-    "immagine": "https://www.laterradegliaranci.it/wp-content/uploads/2025/10/giardino-2167.jpg",
+    "immagine": "https://www.laterradegliaranci.it/wp-content/uploads/2026/04/Festa-di-Primavera.jpg",
     "categoria": "I Nostri Ricevimenti",
     "stato": "in_revisione",
     "dataCreazione": "23 Novembre 2026",

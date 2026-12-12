@@ -94,7 +94,10 @@ function normalize(value: unknown): string {
 }
 
 function fullName(a: Appointment): string {
-  return [a.nome, a.cognome].filter(Boolean).join(" ").trim() || "Cliente";
+  const n = String(a.nome || "").trim();
+  const c = String(a.cognome || "").trim();
+  if (n && c && n.toLowerCase().endsWith(c.toLowerCase())) return n;
+  return [n, c].filter(Boolean).join(" ").trim() || "Cliente";
 }
 
 function partnerName(a: Appointment): string {

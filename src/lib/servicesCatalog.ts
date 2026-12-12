@@ -383,7 +383,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per servizio",
     "splitLabel": "€50 Santo Stefano, resto Iovino",
     "splitKey": "ss50",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "sala_tufo"
   },
@@ -400,7 +400,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per postazione",
     "splitLabel": "€50 Santo Stefano, resto Iovino",
     "splitKey": "ss50",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "sala_tufo"
   },
@@ -451,7 +451,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano, resto Iovino",
     "splitKey": "ss100fixed",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "rito"
   },
@@ -468,7 +468,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano, resto Iovino",
     "splitKey": "ss100fixed",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "rito"
   },
@@ -485,7 +485,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano, resto Iovino",
     "splitKey": "ss100fixed",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "rito"
   },
@@ -502,7 +502,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano, resto Iovino",
     "splitKey": "ss100fixed",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "rito"
   },
@@ -519,7 +519,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano, resto Iovino",
     "splitKey": "ss100fixed",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "rito"
   },
@@ -536,7 +536,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per ospite",
     "splitLabel": "40% Santo Stefano / 60% Iovino",
     "splitKey": "40_60",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -553,7 +553,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per ospite",
     "splitLabel": "40% Santo Stefano / 60% Iovino",
     "splitKey": "40_60",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -570,7 +570,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per ospite",
     "splitLabel": "40% Santo Stefano / 60% Iovino",
     "splitKey": "40_60",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -638,7 +638,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "SS: 40% di €1.750; Iovino: 60% di €1.750 + eccedenza",
     "splitKey": "after",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "after_party"
   },
@@ -655,7 +655,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per persona extra",
     "splitLabel": "40% Santo Stefano / 60% Iovino",
     "splitKey": "40_60",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "after_party"
   },
@@ -672,7 +672,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per servizio",
     "splitLabel": "€25 Santo Stefano, resto Iovino",
     "splitKey": "ss25",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "generale"
   },
@@ -689,7 +689,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "cad.",
     "splitLabel": "Fino a €25 Santo Stefano, resto Iovino",
     "splitKey": "ss25cap",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -706,7 +706,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per servizio",
     "splitLabel": "€25 Santo Stefano, resto Iovino",
     "splitKey": "ss25",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "generale"
   },
@@ -723,7 +723,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per servizio",
     "splitLabel": "€25 Santo Stefano, resto Iovino",
     "splitKey": "ss25",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "generale"
   },
@@ -740,7 +740,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per mq",
     "splitLabel": "€25 Santo Stefano, resto Iovino",
     "splitKey": "ss25",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-tufo.jpg",
+    "immagine": "/media/project-builder/sala_tufo_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "generale"
   },
@@ -1505,7 +1505,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1522,7 +1522,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1539,7 +1539,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1556,7 +1556,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1573,7 +1573,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1590,7 +1590,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1607,7 +1607,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1624,7 +1624,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },
@@ -1641,7 +1641,7 @@ export const SERVICES_CATALOG: ServiceCatalogItem[] = [
     "unitaLabel": "per evento",
     "splitLabel": "€100 Santo Stefano sul totale evento, resto Iovino",
     "splitKey": "angle",
-    "immagine": "https://laterradegliaranci.it/wp-content/uploads/2024/06/giardino-promesse.jpg",
+    "immagine": "/media/project-builder/giardino_promesse_hero.jpg",
     "costo_fornitore": 0,
     "fase_evento": "agrumeto"
   },

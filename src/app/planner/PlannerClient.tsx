@@ -394,7 +394,7 @@ function buildRealEvents(
         fornitori: [],
         serviziContratto: buildServiziContratto(quote),
         noteSposiGenerali,
-        notePlanner: initialPlannerNotes[quoteId]?.note || readPlannerNoteLocal(quoteId),
+        notePlanner: initialPlannerNotes[quoteId]?.note || "",
       },
     });
   });
@@ -616,17 +616,33 @@ export default function PlannerClient({
   const [events, setEvents] = useState<PlannerEvent[]>(
     realEvents.length > 0 ? realEvents : INITIAL_EVENTS
   );
-  const [activeFilter, setActiveFilter] = useState<"tutti" | "meno6mesi" | "wedding" | "privato">("tutti");
+  const [activeFilter, setActiveFilter] = useState<"tutti" | "meno6mesi" | "wedding" | "privato" | "passati">("tutti");
   const [selectedEventForDossier, setSelectedEventForDossier] = useState<PlannerEvent | null>(null);
   const [editingNotes, setEditingNotes] = useState("");
   const [notesSaving, setNotesSaving] = useState(false);
   const [notesSavedBanner, setNotesSavedBanner] = useState(false);
 
-  // Calcolo giorni all'evento
+  // Data odierna deterministica in Europe/Rome (evita React #418 SSR/Client mismatch)
+  const todayIsoRome = useMemo(() => {
+    try {
+      return new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Europe/Rome",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+    } catch {
+      return new Date().toISOString().slice(0, 10);
+    }
+  }, []);
+
+  // Calcolo giorni all'evento deterministico (UTC noon)
   const getDaysLeft = (dateStr: string) => {
-    const target = new Date(dateStr).getTime();
-    const now = new Date().getTime();
-    const diff = Math.ceil((target - now) / (1000 * 60 * 60 * 24));
+    const clean = String(dateStr || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return 0;
+    const target = Date.parse(`${clean}T12:00:00Z`);
+    const now = Date.parse(`${todayIsoRome}T12:00:00Z`);
+    const diff = Math.round((target - now) / (1000 * 60 * 60 * 24));
     return diff > 0 ? diff : 0;
   };
 
@@ -666,17 +682,28 @@ export default function PlannerClient({
     setTimeout(() => setNotesSavedBanner(false), 3500);
   };
 
-  const filteredEvents = events.filter((evt) => {
-    const days = getDaysLeft(evt.dataEvento);
-    if (activeFilter === "meno6mesi") return days <= 180 && evt.tipo === "wedding";
-    if (activeFilter === "wedding") return evt.tipo === "wedding";
-    if (activeFilter === "privato") return evt.tipo === "privato";
-    return true;
-  });
+  const filteredEvents = events
+    .filter((evt) => {
+      const iso = String(evt.dataEvento || "").slice(0, 10);
+      const isUpcoming = !iso || iso >= todayIsoRome;
+      if (activeFilter === "passati") return Boolean(iso && iso < todayIsoRome);
+      if (!isUpcoming) return false;
+      const days = getDaysLeft(evt.dataEvento);
+      if (activeFilter === "meno6mesi") return days <= 180 && evt.tipo === "wedding";
+      if (activeFilter === "wedding") return evt.tipo === "wedding";
+      if (activeFilter === "privato") return evt.tipo === "privato";
+      return true;
+    })
+    .sort((a, b) =>
+      activeFilter === "passati"
+        ? String(b.dataEvento || "").localeCompare(String(a.dataEvento || ""))
+        : String(a.dataEvento || "9999").localeCompare(String(b.dataEvento || "9999"))
+    );
 
-  const activeUnder6MonthsCount = events.filter(
-    (e) => getDaysLeft(e.dataEvento) <= 180 && e.tipo === "wedding"
-  ).length;
+  const activeUnder6MonthsCount = events.filter((e) => {
+    const iso = String(e.dataEvento || "").slice(0, 10);
+    return iso >= todayIsoRome && getDaysLeft(e.dataEvento) <= 180 && e.tipo === "wedding";
+  }).length;
 
   /**
    * Preferenze sincronizzate Sposi ↔ Segreteria: unifica le risposte dei
@@ -1204,7 +1231,7 @@ export default function PlannerClient({
                         paddingTop: "0.6rem",
                       }}
                     >
-                      Ultimo aggiornamento: {new Date(entry.updatedAt).toLocaleString("it-IT")}
+                      Ultimo aggiornamento: {new Date(entry.updatedAt).toLocaleString("it-IT", { timeZone: "Europe/Rome" })}
                     </div>
                   )}
                 </div>
@@ -1217,10 +1244,11 @@ export default function PlannerClient({
       {/* Filtri Rapidi */}
       <div style={{ display: "flex", gap: "0.6rem", marginBottom: "1.5rem", flexWrap: "wrap" }}>
         {[
-          { key: "tutti", label: "Tutti gli Eventi" },
+          { key: "tutti", label: "Prossimi Eventi" },
           { key: "meno6mesi", label: "⏳ Matrimoni a -6 Mesi" },
-          { key: "wedding", label: "👰 Tutti i Matrimoni" },
+          { key: "wedding", label: "👰 Prossimi Matrimoni" },
           { key: "privato", label: "🎉 Feste ed Eventi Privati" },
+          { key: "passati", label: "📜 Storico Passati" },
         ].map((f) => (
           <button
             key={f.key}
@@ -1609,7 +1637,7 @@ export default function PlannerClient({
                           >
                             <span style={{ fontSize: "0.8rem", color: "#78716c", fontWeight: 700 }}>
                               {ticket.created_at
-                                ? `🗓️ ${new Date(ticket.created_at).toLocaleString("it-IT")}`
+                                ? `🗓️ ${new Date(ticket.created_at).toLocaleString("it-IT", { timeZone: "Europe/Rome" })}`
                                 : "🗓️ Data non disponibile"}
                             </span>
                             <span
@@ -2023,11 +2051,11 @@ export default function PlannerClient({
                 </div>
               </div>
 
-              {/* Sezione 6: Note Operative Planner (Modificabili) */}
+              {/* Sezione 6: Note Condivise Planner <-> Direzione (Modificabili, Sync Supabase EU) */}
               <div>
                 <h3 style={{ fontSize: "1.15rem", color: "#8b5cf6", margin: "0 0 0.8rem 0", display: "flex", alignItems: "center", gap: "0.5rem" }}>
                   <span>📝</span>
-                  <span>Note di Regia — Ilaria Pellegrino (Wedding Planner · Condivise su Supabase con Direzione)</span>
+                  <span>Note Condivise — Ilaria Pellegrino (Wedding Planner ↔ Direzione · Supabase)</span>
                 </h3>
                 <textarea
                   rows={4}

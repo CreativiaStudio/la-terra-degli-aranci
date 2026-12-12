@@ -1129,12 +1129,27 @@ export default function QuickContractPanel({
               Esclusiva
             </SegmentedButton>
             <SegmentedButton
-              active={tipoEsclusiva === "semi_esclusiva"}
-              onClick={() => setTipoEsclusiva("semi_esclusiva")}
+              active={tipoEsclusiva === "semi_esclusiva" && semiFormula !== "evento_in_giardino"}
+              onClick={() => {
+                setTipoEsclusiva("semi_esclusiva");
+                if (semiFormula === "evento_in_giardino") setSemiFormula("");
+              }}
               hint="Un turno, una sala e i relativi giardini"
             >
               Semi-esclusiva
             </SegmentedButton>
+            {!isWedding && (
+              <SegmentedButton
+                active={tipoEsclusiva === "semi_esclusiva" && semiFormula === "evento_in_giardino"}
+                onClick={() => {
+                  setTipoEsclusiva("semi_esclusiva");
+                  selectSemiFormula("evento_in_giardino");
+                }}
+                hint="Non esclusivo · fino a 3 eventi nei giardini"
+              >
+                🌿 Evento in giardino
+              </SegmentedButton>
+            )}
           </div>
 
           {tipoEsclusiva === "semi_esclusiva" && (

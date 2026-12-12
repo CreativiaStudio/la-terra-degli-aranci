@@ -333,25 +333,34 @@ const TOUR_ITEMS: TourItem[] = [
 const GIORNI = ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"];
 
 function toIsoDate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Rome",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(date);
+  } catch {
+    const y = date.getUTCFullYear();
+    const m = String(date.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(date.getUTCDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
 }
 
 function addDays(iso: string, days: number): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) return iso;
-  const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  date.setDate(date.getDate() + days);
-  return toIsoDate(date);
+  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
 
 /** Etichetta breve con giorno della settimana: 'Gio 08/10'. */
 function formatDataBreve(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) return "Data da definire";
-  const dow = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getDay();
+  const dow = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0)).getUTCDay();
   return `${GIORNI[dow]} ${m[3]}/${m[2]}`;
 }
 
@@ -359,12 +368,13 @@ function formatDataBreve(iso: string): string {
 function formatDataLunga(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) return "Data da definire";
-  const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
   return date.toLocaleDateString("it-IT", {
     weekday: "long",
     day: "numeric",
     month: "long",
     year: "numeric",
+    timeZone: "Europe/Rome",
   });
 }
 
@@ -372,8 +382,8 @@ function formatDataLunga(iso: string): string {
 function formatDataCandidata(iso: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (!m) return iso;
-  const date = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  const wd = date.toLocaleDateString("it-IT", { weekday: "long" });
+  const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+  const wd = date.toLocaleDateString("it-IT", { weekday: "long", timeZone: "Europe/Rome" });
   const cap = wd.charAt(0).toUpperCase() + wd.slice(1);
   return `${cap} ${m[3]}/${m[2]}/${m[1]}`;
 }
@@ -560,7 +570,10 @@ function normalize(value: unknown): string {
 }
 
 function fullName(a: Appointment): string {
-  return [a.nome, a.cognome].filter(Boolean).join(" ").trim() || "Cliente";
+  const n = String(a.nome || "").trim();
+  const c = String(a.cognome || "").trim();
+  if (n && c && n.toLowerCase().endsWith(c.toLowerCase())) return n;
+  return [n, c].filter(Boolean).join(" ").trim() || "Cliente";
 }
 
 function partnerName(a: Appointment): string {
@@ -2024,8 +2037,12 @@ function CalendarioDisponibilita({
   reservations: ReservationLite[];
   quickOptions: QuickCalendarOptionLocal[];
 }) {
-  const today = new Date();
-  const [month, setMonth] = useState<YearMonth>({ year: today.getFullYear(), month: today.getMonth() });
+  const todayIso = toIsoDate(new Date());
+  const todayParts = todayIso.split("-");
+  const [month, setMonth] = useState<YearMonth>({
+    year: Number(todayParts[0]) || 2026,
+    month: (Number(todayParts[1]) || 1) - 1,
+  });
   const [dayDetail, setDayDetail] = useState<string | null>(null);
 
   const detail = dayDetail ? computeDayAvailability(dayDetail, reservations, quickOptions) : null;
@@ -2066,7 +2083,7 @@ function CalendarioDisponibilita({
             month={month}
             onPrev={() => setMonth((m) => addMonths(m, -1))}
             onNext={() => setMonth((m) => addMonths(m, 1))}
-            onToday={() => setMonth({ year: today.getFullYear(), month: today.getMonth() })}
+            onToday={() => setMonth({ year: Number(todayParts[0]) || 2026, month: (Number(todayParts[1]) || 1) - 1 })}
             reservations={reservations}
             quickOptions={quickOptions}
             highlightIso={dayDetail ?? undefined}
@@ -2382,6 +2399,20 @@ function TourFotografico({
   const todayIso = toIsoDate(new Date());
   const activeAppointment = appointments.find((a) => a.id === activeAppointmentId) || null;
   const activeName = activeAppointment ? displayName(activeAppointment) : null;
+  const selectVisitRef = useRef<HTMLSelectElement | null>(null);
+
+  // Filtra solo le visite recenti e future (max 80) per evitare migliaia di nodi <option> su iPad
+  const selectableAppointments = useMemo(() => {
+    const cutoff = addDays(todayIso, -14);
+    const recent = appointments
+      .filter((a) => !a.dataAppuntamento || a.dataAppuntamento >= cutoff)
+      .sort((a, b) => String(a.dataAppuntamento || "9999").localeCompare(String(b.dataAppuntamento || "9999")))
+      .slice(0, 80);
+    if (activeAppointment && !recent.some((a) => a.id === activeAppointment.id)) {
+      return [activeAppointment, ...recent];
+    }
+    return recent;
+  }, [appointments, todayIso, activeAppointment]);
 
   const filtered = useMemo(() => {
     const terms = normalize(search).split(/\s+/).filter(Boolean);
@@ -2459,6 +2490,7 @@ function TourFotografico({
         <label style={{ display: "grid", gap: "0.25rem", fontSize: "0.74rem", fontWeight: 800, color: "#f0c98a", minWidth: "min(340px, 100%)" }}>
           Cambia coppia del tour
           <select
+            ref={selectVisitRef}
             value={activeAppointmentId ?? ""}
             onChange={(e) => onSelectAppointment(e.target.value || null)}
             style={{
@@ -2473,8 +2505,8 @@ function TourFotografico({
               width: "100%",
             }}
           >
-            <option value="">— Seleziona una visita —</option>
-            {appointments.map((a) => (
+            <option value="">— Seleziona una visita ({selectableAppointments.length} prossime) —</option>
+            {selectableAppointments.map((a) => (
               <option key={a.id} value={a.id}>
                 {displayName(a)} · {formatDataBreve(a.dataAppuntamento)}
                 {a.dataAppuntamento === todayIso ? " ☀️ Oggi" : ""}
@@ -2717,37 +2749,30 @@ function TourFotografico({
                       </button>
                     )
                   ) : (
-                    <label style={{ display: "grid", gap: "0.4rem" }}>
-                      <span style={{ fontSize: "0.8rem", fontWeight: 800, color: "#7c3f08" }}>
-                        Assegna preferenza servizio a visita
-                      </span>
-                      <select
-                        value=""
-                        onChange={(e) => {
-                          if (e.target.value) onToggleService(e.target.value, item.name, true);
-                        }}
-                        style={{
-                          padding: "0.75rem 0.9rem",
-                          borderRadius: "10px",
-                          border: "1px solid #e0ddd9",
-                          background: "#fff",
-                          color: "#2c2a27",
-                          fontWeight: 700,
-                          fontFamily: "inherit",
-                          fontSize: "0.92rem",
-                          minHeight: "50px",
-                        }}
-                        aria-label={`Assegna ${item.name} a una visita`}
-                      >
-                        <option value="">➕ Assegna a una visita…</option>
-                        {appointments.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {displayName(a)} · {formatDataBreve(a.dataAppuntamento)}
-                            {a.dataAppuntamento === todayIso ? " ☀️ Oggi" : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof window !== "undefined") {
+                          window.scrollTo({ top: 0, behavior: "smooth" });
+                        }
+                        selectVisitRef.current?.focus();
+                      }}
+                      style={{
+                        width: "100%",
+                        minHeight: "50px",
+                        padding: "0.75rem 0.9rem",
+                        borderRadius: "10px",
+                        border: "1.5px dashed #d6c5ae",
+                        background: "#fbf8f3",
+                        color: "#7c3f08",
+                        fontWeight: 700,
+                        fontFamily: "inherit",
+                        fontSize: "0.9rem",
+                        cursor: "pointer",
+                      }}
+                    >
+                      👤 Seleziona la visita in alto per assegnare ↑
+                    </button>
                   )}
                 </div>
               </div>
