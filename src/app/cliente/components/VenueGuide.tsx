@@ -76,8 +76,8 @@ const faqData: Category[] = [
         a: "Sì, disponiamo di un servizio di banqueting interno d'eccellenza. Non siamo un ristorante tradizionale: la nostra cucina si accende esclusivamente per i nostri eventi."
       },
       {
-        q: "Gestite intolleranze, celiachia o menù vegani?",
-        a: "Con estrema cura. Il servizio viene gestito in modo discreto e personalizzato affinché ogni ospite viva il ricevimento con serenità. La lista va consegnata 10 giorni prima dell'evento."
+        q: "Gestite intolleranze alimentari lievi o menù vegetariani/vegani?",
+        a: "Sì, la nostra cucina resident cura con attenzione menù vegetariani, vegani e intolleranze alimentari lievi comunicati almeno 10 giorni prima dell'evento. Trattandosi di una cucina professionale unica, per allergie alimentari gravi con rischio anafilattico non è possibile garantire l'assenza assoluta di contaminazioni crociate (Art. 4-ter): invitiamo sempre a concordare preventivamente con la Direzione."
       },
       {
         q: "È possibile organizzare angoli gastronomici o show cooking?",

@@ -2,36 +2,50 @@
 
 import { revalidatePath } from 'next/cache';
 import { deletePendingContractLocal, getQuoteLocal, countersignContractLocal } from '@/lib/localDb';
+import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
+import { getQuotesFast, invalidateDataCache } from '@/lib/dataHelper';
 import { logActivity, logError } from '@/lib/blackbox';
 import { deleteEntityFromGCal, pushContractToGCal } from '@/lib/calendarSyncEngine';
 
 /**
- * Revoca un contratto in attesa di firma (libera la data opzionata).
+ * Annulla un contratto in attesa di firma (libera la data opzionata).
  * Dopo l'eliminazione rinfresca la cache delle pagine admin interessate.
  */
 export async function deletePendingContractAction(quoteId: string) {
   try {
+    await hydrateStoreFromCloud().catch(() => undefined);
     // Snapshot pre-eliminazione: ci serve per un log leggibile (cliente/data).
-    const quote = getQuoteLocal(quoteId);
+    const localQuote = getQuoteLocal(quoteId);
+    const allQuotes = localQuote ? [] : await getQuotesFast().catch(() => []);
+    const quote =
+      localQuote ||
+      allQuotes.find((q: any) => String(q?.id || '').toLowerCase() === String(quoteId || '').toLowerCase()) ||
+      null;
     const cliente = quote?.clients
       ? `${String(quote.clients.nome || '').trim()} ${String(quote.clients.cognome || '').trim()}`.trim()
       : '';
     const preventivo = String(quoteId || '').slice(0, 8);
 
-    const success = deletePendingContractLocal(quoteId);
+    const localSuccess = deletePendingContractLocal(quoteId);
+    let supabaseSuccess = false;
+
+    // Eliminazione primaria su Supabase EU
+    try {
+      const { getServiceSupabase } = await import('@/lib/supabase');
+      const supabase = getServiceSupabase();
+      const { error } = await supabase.from('quotes').delete().eq('id', quote?.id || quoteId);
+      if (!error) supabaseSuccess = true;
+    } catch {
+      // ignore
+    }
+
+    const success = localSuccess || supabaseSuccess;
 
     if (success) {
       await deleteEntityFromGCal('contract', quote?.id || quoteId).catch(() => undefined);
       await deleteEntityFromGCal('option', quote?.id || quoteId).catch(() => undefined);
-    }
-
-    // Prova eliminazione/aggiornamento su Supabase se configurato
-    try {
-      const { getServiceSupabase } = await import('@/lib/supabase');
-      const supabase = getServiceSupabase();
-      await supabase.from('quotes').delete().eq('id', quoteId);
-    } catch {
-      // ignore
+      await persistStoreToCloud().catch(() => undefined);
+      invalidateDataCache();
     }
 
     if (success) {
@@ -81,26 +95,57 @@ export async function deletePendingContractAction(quoteId: string) {
  */
 export async function countersignContractAction(quoteId: string, updatedData?: Record<string, any>) {
   try {
-    const quote = getQuoteLocal(quoteId);
+    await hydrateStoreFromCloud().catch(() => undefined);
+    const localQuote = getQuoteLocal(quoteId);
+    const allQuotes = localQuote ? [] : await getQuotesFast().catch(() => []);
+    const quote =
+      localQuote ||
+      allQuotes.find((q: any) => String(q?.id || '').toLowerCase() === String(quoteId || '').toLowerCase()) ||
+      null;
+    const targetQuoteId = String(quote?.id || quoteId);
     const cliente = quote?.clients
       ? `${String(quote.clients.nome || '').trim()} ${String(quote.clients.cognome || '').trim()}`.trim()
       : '';
-    const preventivo = String(quoteId || '').slice(0, 8);
+    const preventivo = String(targetQuoteId).slice(0, 8);
 
-    const success = countersignContractLocal(quoteId, updatedData);
+    const localSuccess = countersignContractLocal(quoteId, updatedData);
+    let supabaseSuccess = false;
+    const nowIso = new Date().toISOString();
 
     try {
       const { getServiceSupabase } = await import('@/lib/supabase');
       const supabase = getServiceSupabase();
-      await supabase
+      const { error } = await supabase
         .from('quotes')
-        .update({ status: 'firmato' })
-        .ilike('id', `${preventivo}%`);
+        .update({ status: 'firmato', data_firma: nowIso, updated_at: nowIso })
+        .eq('id', targetQuoteId);
+      if (!error) supabaseSuccess = true;
+
+      const clientId = String(quote?.client_id || quote?.clients?.id || '').trim();
+      if (clientId && updatedData && typeof updatedData === 'object') {
+        const clientPatch: Record<string, any> = { updated_at: nowIso };
+        if (updatedData.nome) clientPatch.nome = String(updatedData.nome).trim();
+        if (updatedData.cognome) clientPatch.cognome = String(updatedData.cognome).trim();
+        if (updatedData.telefono) clientPatch.telefono = String(updatedData.telefono).trim();
+        if (updatedData.email) clientPatch.email = String(updatedData.email).trim();
+        if (updatedData.partnerNome) {
+          const fullPartner = [updatedData.partnerNome, updatedData.partnerCognome].filter(Boolean).join(' ').trim();
+          clientPatch.partner = fullPartner;
+          clientPatch.sposera_nome = fullPartner;
+        }
+        if (updatedData.codiceFiscale) clientPatch.codice_fiscale = String(updatedData.codiceFiscale).trim();
+        if (updatedData.residenza) clientPatch.citta = String(updatedData.residenza).trim();
+        await supabase.from('clients').update(clientPatch).eq('id', clientId);
+      }
     } catch {
       // ignore
     }
 
+    const success = localSuccess || supabaseSuccess;
+
     if (success) {
+      await persistStoreToCloud().catch(() => undefined);
+      invalidateDataCache();
       const fullQuote = getQuoteLocal(quoteId) || quote;
       const clientObj = fullQuote?.clients || {};
       const finalNome = updatedData?.nome || clientObj?.nome || 'Cliente';

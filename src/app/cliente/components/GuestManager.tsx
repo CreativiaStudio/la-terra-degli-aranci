@@ -6,7 +6,7 @@ interface Guest {
   id: string;
   name: string;
   role: string; // Parente, Amico, Testimone
-  dietary: string; // Nessuna, Celiaco, Vegano, ecc.
+  dietary: string; // Nessuna, Vegetariano, Vegano, Senza Lattosio, ecc.
   tableId: string | null;
 }
 
@@ -26,10 +26,10 @@ export default function GuestManager({ lang = "it" }: GuestManagerProps) {
   // Mock Data
   const [guests, setGuests] = useState<Guest[]>([
     { id: "g1", name: "Mario Rossi", role: "Parente", dietary: "Nessuna", tableId: "t1" },
-    { id: "g2", name: "Luigi Verdi", role: "Testimone", dietary: "Celiaco", tableId: "t1" },
+    { id: "g2", name: "Luigi Verdi", role: "Testimone", dietary: "Vegetariano", tableId: "t1" },
     { id: "g3", name: "Anna Bianchi", role: "Amico", dietary: "Vegano", tableId: null },
     { id: "g4", name: "Giulia Neri", role: "Amico", dietary: "Nessuna", tableId: null },
-    { id: "g5", name: "Marco Gialli", role: "Parente", dietary: "Allergia Frutta Secca", tableId: "t2" },
+    { id: "g5", name: "Marco Gialli", role: "Parente", dietary: "Senza Lattosio", tableId: "t2" },
   ]);
 
   const tables: Table[] = [

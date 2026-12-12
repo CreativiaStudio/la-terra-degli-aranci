@@ -10,9 +10,10 @@ import {
 import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { checkVenueConflict } from '@/lib/eventStage';
 import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
-import { invalidateDataCache } from '@/lib/dataHelper';
+import { getQuotesFast, invalidateDataCache } from '@/lib/dataHelper';
 import {
   readMetaPayloadFromSupabase,
+  upsertQuotesToSupabase,
   writeMetaPayloadToSupabase,
 } from '@/lib/supabaseDb';
 
@@ -41,7 +42,11 @@ export async function rescheduleEventAction(
     const quoteId = String(input?.quoteId || '').trim();
     if (!quoteId) return { success: false, error: 'Evento non specificato' };
 
-    const quote = getQuoteLocal(quoteId);
+    const allQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
+    const quote =
+      getQuoteLocal(quoteId) ||
+      allQuotes.find((q: any) => String(q?.id || '').toLowerCase() === quoteId.toLowerCase()) ||
+      null;
     if (!quote) return { success: false, error: 'Evento non trovato' };
 
     const dataEvento = String(input?.data_evento || '').trim();
@@ -62,21 +67,33 @@ export async function rescheduleEventAction(
       dataEvento,
       turno,
       formula,
-      getAllQuotesLocal(),
+      allQuotes,
       quote.id
     );
     if (conflict.hasConflict) {
       return { success: false, error: conflict.reason || 'Conflitto di disponibilità sulla data scelta' };
     }
 
-    const updated = updateQuoteScheduleLocal(quoteId, {
+    const updatedLocal = updateQuoteScheduleLocal(quoteId, {
       data_evento: dataEvento,
       turno,
       tipo_esclusiva: tipoEsclusiva,
       formula_opzione: formula,
       spazi_riservati: spazi,
     });
-    if (!updated) return { success: false, error: 'Aggiornamento non riuscito' };
+    const mergedUpdated = {
+      ...(updatedLocal || quote),
+      data_evento: dataEvento,
+      turno,
+      tipo_esclusiva: tipoEsclusiva,
+      formula_opzione: formula,
+      spazi_riservati: spazi,
+      updated_at: new Date().toISOString(),
+    };
+    const sbUpd = await upsertQuotesToSupabase([mergedUpdated]).catch(() => ({ ok: false }));
+    if (!updatedLocal && !sbUpd.ok) {
+      return { success: false, error: 'Aggiornamento non riuscito' };
+    }
     await persistStoreToCloud();
     invalidateDataCache();
 
@@ -119,10 +136,12 @@ export async function updateServiceTicketStatusAction(
     );
     if (!ticket) return { success: false, error: 'Ticket non trovato' };
     await persistStoreToCloud();
+    invalidateDataCache();
 
     if (input.quoteId) {
-      revalidatePath('/admin/eventi/');
+      revalidatePath(`/admin/eventi/${input.quoteId}`);
       revalidatePath('/admin/eventi');
+      revalidatePath('/cliente');
     }
 
     return { success: true, ticket };

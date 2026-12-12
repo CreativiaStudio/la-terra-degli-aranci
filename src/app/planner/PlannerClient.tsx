@@ -447,9 +447,9 @@ const INITIAL_EVENTS: PlannerEvent[] = [
       },
       stile: "Botanico Chic con illuminazione a catene vintage e mise en place in lino naturale",
       intolleranze: {
-        celiaci: 4,
+        celiaci: 0,
         vegetariani: 6,
-        allergieNote: "2 ospiti allergici ai crostacei, 1 intollerante al lattosio severo (preparazione cucina dedicata Iovino Banqueting)",
+        allergieNote: "6 ospiti vegetariani, 2 intolleranti lievi al lattosio (segnalazione confermata entro 10 gg alla Direzione)",
       },
       cronoprogramma: [
         { ora: "17:30", momento: "Arrivo Ospiti & Welcome Drink", luogo: "Agrumeto Storico", note: "Cocktail floreali all'arancio e finger food caldi" },
@@ -493,9 +493,9 @@ const INITIAL_EVENTS: PlannerEvent[] = [
       },
       stile: "Luxury Mediterranean Gala con allestimento sartoriale e cantina vini campani riserva",
       intolleranze: {
-        celiaci: 2,
+        celiaci: 0,
         vegetariani: 8,
-        allergieNote: "Tutti i finger food del buffet di benvenuto senza glutine su richiesta",
+        allergieNote: "8 menù vegetariani e 2 menù vegani confermati con la Direzione entro 10 gg",
       },
       cronoprogramma: [
         { ora: "18:00", momento: "Accoglienza Ospiti", luogo: "Agrumeto", note: "Aperitivo con bollicine e ostriche live" },

@@ -17,6 +17,7 @@ import { getClientSessionFromCookie, verifyDiaryShareToken } from "@/lib/magicLi
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import { saveWeddingDiaryCloud, getOpenDayLeadAndDiary } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { invalidateDataCache } from "@/lib/dataHelper";
 import { findProjectedGCalQuoteById } from "@/lib/gcalProjection";
 
 /**
@@ -170,6 +171,7 @@ export async function submitServiceTicketAction(
     });
 
     await persistStoreToCloud();
+    invalidateDataCache();
     dispatchServiceTicketNotification(ticket).catch((err) =>
       console.error("Errore notifica ticket servizi:", err)
     );

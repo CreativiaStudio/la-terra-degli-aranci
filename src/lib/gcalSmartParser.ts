@@ -1204,8 +1204,8 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
   if (accMatch) {
     const who = accMatch[1].toLowerCase();
     if (who === "ssn") accontoNota = "Acconto versato (Santo Stefano S.r.l.)";
-    else if (who.startsWith("anto")) accontoNota = "Acconto versato (Antonio)";
-    else accontoNota = "Acconto versato (Roberto)";
+    else if (who.startsWith("anto")) accontoNota = "Acconto versato (Amministrazione)";
+    else accontoNota = "Acconto versato (Direzione)";
   }
 
   let ritoNota: string | undefined;

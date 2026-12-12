@@ -235,14 +235,14 @@ export default function PrivateEventDossier({ clientId, quoteId, initialData, la
 
         <div>
           <label style={{ fontSize: "1.05rem", fontWeight: 600, color: "#1e1b18", display: "block", marginBottom: "0.5rem" }}>
-            🥗 {isEng ? "Dietary Requirements & Special Menus" : "Intolleranze Alimentari, Celiaci & Menu Speciali"}
+            🥗 {isEng ? "Dietary Preferences & Special Menus" : "Esigenze Alimentari, Menù Vegetariani/Vegani & Note"}
           </label>
           <textarea
             disabled={isReadOnly}
             rows={3}
             value={dietaryNotes}
             onChange={(e) => setDietaryNotes(e.target.value)}
-            placeholder={isEng ? "e.g. 2 Coeliacs (table 4), 1 Vegetarian…" : "Es. 3 Celiaci (tavolo parenti), 2 Vegetariani, 1 allergia a frutta a guscio…"}
+            placeholder={isEng ? "e.g. 2 Vegetarians (table 4), 1 Lactose-free, kids menus…" : "Es. 2 Vegetariani (tavolo parenti), 1 Vegano, 1 intolleranza lieve al lattosio, menù bimbi…"}
             style={{ width: "100%", padding: "0.85rem", borderRadius: "8px", border: "1px solid #ded7cd", fontFamily: "inherit", fontSize: "0.95rem", background: isReadOnly ? "#f9f9f9" : "#fff" }}
           />
         </div>

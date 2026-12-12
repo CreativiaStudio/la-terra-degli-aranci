@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import QRCode from "qrcode";
 import { generateSignature } from "@/lib/crypto";
 import { checkSlotAvailability, normalizeEventDate } from "@/lib/slotAvailability";
-import { saveAdminQuickQuoteLocal, markQuickOptionConvertedLocal } from "@/lib/localDb";
+import { saveAdminQuickQuoteLocal, markQuickOptionConvertedLocal, getStore, saveStore } from "@/lib/localDb";
 import { saveContractToVault } from "@/lib/contractVault";
 import { isoToItalian } from "@/lib/dateInput";
 import {
@@ -14,7 +14,11 @@ import {
 } from "@/lib/contractMeta";
 import { logActivity, logError } from "@/lib/blackbox";
 import { pushContractToGCal } from "@/lib/calendarSyncEngine";
-import { upsertClientsToSupabase, upsertQuotesToSupabase } from "@/lib/supabaseDb";
+import {
+  upsertClientsToSupabase,
+  upsertQuotesToSupabase,
+  writeMetaPayloadToSupabase,
+} from "@/lib/supabaseDb";
 import { persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 
@@ -282,10 +286,30 @@ export async function createQuickContract(data: QuickContractInput) {
       note_visita_segreteria: noteComposte,
     });
 
-    // Scrittura primaria ACID su Supabase EU (clients -> quotes) + backup cifrato R2
+    // Salva lo store locale aggiornato con i campi elastici prima del backup cloud
+    try {
+      const st = getStore();
+      const idx = (st.quotes || []).findIndex((q: any) => q?.id === quoteId);
+      if (idx >= 0) {
+        st.quotes[idx] = { ...st.quotes[idx], ...(quote as any) };
+        saveStore(st);
+      }
+    } catch {
+      // ignore
+    }
+
+    // Scrittura primaria ACID su Supabase EU (clients -> quotes + metadati elastici) + backup cifrato R2
     try {
       await upsertClientsToSupabase([client]);
       await upsertQuotesToSupabase([quote]);
+      await writeMetaPayloadToSupabase(`quote_meta:${quoteId}`, {
+        sotto_tipo_evento: sottoTipoFinal,
+        orario_inizio: data.orarioInizio || "",
+        orario_fine: data.orarioFine || "",
+        clausole_personalizzate: clausolePersonalizzateFinal,
+        clausola_allergie: clausolaAllergieFinal,
+        numero_ospiti: Number(data.numeroOspiti) || 0,
+      }).catch(() => undefined);
       await persistStoreToCloud();
       invalidateDataCache();
     } catch (sbErr: any) {

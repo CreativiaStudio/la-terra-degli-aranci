@@ -294,8 +294,10 @@ export default function QuickContractPanel({
       searchParams.get("email") ||
       searchParams.get("data")
   );
-  // Di default parte sempre chiuso. Si apre solo al click di "Crea Nuovo Contratto" o se si proviene da "Emetti Contratto" in calendario.
-  const [isOpen, setIsOpen] = useState(() => searchParams.get("open") === "1" || searchParams.get("open") === "true");
+  // Di default parte chiuso. Si apre al click su "Crea Nuovo Contratto" o quando si arriva precompilati da Preventivo/Appuntamento/Calendario/Cliente.
+  const [isOpen, setIsOpen] = useState(
+    () => searchParams.get("open") === "1" || searchParams.get("open") === "true" || hasPrefilledParams
+  );
   const [selectedClientId, setSelectedClientId] = useState<string>("");
 
   const parsedSposi = useMemo(() => {
@@ -509,6 +511,14 @@ export default function QuickContractPanel({
   const resetForm = () => {
     setSelectedClientId("");
     setTipoEvento("wedding");
+    setSottoTipoEvento("Comunione");
+    setOrarioInizio("13:00");
+    setOrarioFine("19:00");
+    setElasticPricingMode("corpo");
+    setElasticUnitPrice("");
+    setClausolePersonalizzate("");
+    setIncludeAllergyClause(true);
+    setClausolaAllergie(DEFAULT_SEVERE_ALLERGY_CLAUSE_IT);
     setTipoCliente("privato");
     setNome("");
     setCognome("");
@@ -561,7 +571,11 @@ export default function QuickContractPanel({
     if (draft.tipoEsclusiva === "esclusiva" || draft.tipoEsclusiva === "semi_esclusiva") {
       setTipoEsclusiva(draft.tipoEsclusiva);
     }
-    if (draft.semiFormula === "sala_bianca" || draft.semiFormula === "sala_tufo") {
+    if (
+      draft.semiFormula === "sala_bianca" ||
+      draft.semiFormula === "sala_tufo" ||
+      draft.semiFormula === "evento_in_giardino"
+    ) {
       setSemiFormula(draft.semiFormula);
     } else {
       setSemiFormula("");
@@ -641,7 +655,7 @@ export default function QuickContractPanel({
   const validate = (): string => {
     if (!dataEvento) return "Seleziona la data dell'evento.";
     if (tipoEsclusiva === "semi_esclusiva" && !semiFormula) {
-      return "Per la formula semi-esclusiva scegli Sala Bianca o Sala Tufo.";
+      return "Per la formula semi-esclusiva scegli Sala Bianca, Sala Tufo oppure Evento in giardino.";
     }
     if (isAzienda && ragioneSociale.trim().length === 0 && (nome.trim() || cognome.trim())) {
       return "Inserisci la Ragione Sociale dell'azienda.";

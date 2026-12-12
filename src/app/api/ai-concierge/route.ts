@@ -37,13 +37,13 @@ const ROBERTO_FAQS = [
     topic: "cucina",
     keywords: ["cucina", "banqueting", "catering", "ristorante", "chef", "menu", "piatti", "somministrazione"],
     answer:
-      "Disponiamo di un servizio di banqueting interno (Iovino Banquetting S.r.l.), con cucina resident e attrezzature d'avanguardia dedicate all'evento. Non siamo un ristorante né un catering veicolato: le pietanze sono preparate espresse sul posto con ingredienti selezionati e filiera corta a Km0."
+      "Disponiamo di un servizio di banqueting interno (Iovino Banqueting S.r.l.), con cucina resident e attrezzature d'avanguardia dedicate all'evento. Non siamo un ristorante né un catering veicolato: le pietanze sono preparate espresse sul posto con ingredienti selezionati e filiera corta a Km0."
   },
   {
     topic: "intolleranze",
-    keywords: ["celiaci", "celiaco", "glutine", "gluten free", "allergie", "intolleranze", "vegetariani", "vegani", "bambini"],
+    keywords: ["allergie", "intolleranze", "vegetariani", "vegani", "bambini", "glutine", "lattosio"],
     answer:
-      "Dedichiamo massima cura agli ospiti celiaci (preparazioni certificate senza glutine), vegetariani, vegani o con allergie alimentari specifiche. La lista definitiva degli invitati con esigenze alimentari speciali deve essere consegnata alla direzione tassativamente entro 10 giorni dall'evento. Sono previsti anche menù bimbi dedicati a €50."
+      "Prestiamo attenzione agli ospiti con esigenze vegetariane, vegane o lievi intolleranze alimentari, purché comunicate alla Direzione tassativamente entro 10 giorni dall'evento. Trattandosi di una cucina professionale tradizionale non dedicata in via esclusiva, per allergie alimentari gravi con rischio anafilattico o regimi clinici certificati non possiamo garantire l'assenza assoluta di contaminazioni crociate (come previsto dall'Art. 4-ter contrattuale): vi invitiamo a confrontarvi direttamente con la Direzione. Sono previsti menù bimbi 3–12 anni a € 60."
   },
   {
     topic: "musica_orari",
@@ -73,7 +73,7 @@ const ROBERTO_FAQS = [
     topic: "acconti",
     keywords: ["acconto", "acconti", "pagamento", "caparra", "saldo", "prezzo", "quanto costa", "scadenze"],
     answer:
-      "La disciplina dei pagamenti TDA prevede 3 momenti ufficiali: 1° acconto fisso di € 1.500 alla firma contrattuale (Santo Stefano S.r.l.) per il blocco irrevocabile della data; 2° acconto forfettario di € 3.000 a 6 mesi prima dell'evento (Iovino Banquetting S.r.l.); Saldo finale a 10-15 giorni prima dell'evento calcolato sul numero definitivo degli ospiti con ripartizione 60/40."
+      "La disciplina dei pagamenti TDA prevede 3 momenti ufficiali: 1° acconto fisso di € 1.500 alla firma contrattuale (Santo Stefano S.r.l.) per il blocco irrevocabile della data; 2° acconto forfettario di € 3.000 a 6 mesi prima dell'evento (Iovino Banqueting S.r.l.); Saldo finale a 10-15 giorni prima dell'evento calcolato sul numero definitivo degli ospiti con ripartizione 60/40."
   }
 ];
 
@@ -212,7 +212,8 @@ REGOLE TASSATIVE:
 3. Parcheggio custodito 100+ auto fronte villa.
 4. Bagno sposa nella cisterna colonica della Sala Camino.
 5. Minimo garantito 70 pax a 130€/cad (+IVA). 1° acconto 1.500€ alla firma (Santo Stefano), 2° acconto 3.000€ a -6 mesi (Iovino), saldo a 10-15gg.
-6. Se la domanda è fuori dal perimetro, rispondi con cortesia ed invita a parlarne con Roberto Sola o la Wedding Planner.
+6. NON promettere MAI cucine certificate o assenza di contaminazione crociata per allergie alimentari gravi o regimi clinici (Art. 4-ter contrattuale): invita sempre a concordare direttamente con la Direzione.
+7. Se la domanda è fuori dal perimetro, rispondi con cortesia ed invita a parlarne con Roberto Sola o la Wedding Planner.
 Stai rispondendo a ${clientName}. Rispondi in italiano in modo fluido ed empatico.`;
 
         const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiApiKey}`;

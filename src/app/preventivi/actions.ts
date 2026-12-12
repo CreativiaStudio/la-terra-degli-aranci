@@ -3,6 +3,7 @@
 import { getServiceSupabase } from "@/lib/supabase";
 import { updateQuoteStatusLocal, getQuoteLocal } from "@/lib/localDb";
 import { uploadJsonToR2 } from "@/lib/r2";
+import { invalidateDataCache } from "@/lib/dataHelper";
 import { revalidatePath } from "next/cache";
 
 export async function acceptQuote(quoteId: string) {
@@ -33,6 +34,7 @@ export async function acceptQuote(quoteId: string) {
     console.warn("Avviso aggiornamento R2 per preventivo accettato:", r2Err);
   }
 
+  invalidateDataCache();
   revalidatePath(`/preventivi/${quoteId}`);
   revalidatePath('/admin');
   revalidatePath('/admin/preventivi');

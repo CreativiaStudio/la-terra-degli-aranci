@@ -123,7 +123,7 @@ export default async function PresentazioniHubPage() {
               lineHeight: 1.6,
             }}
           >
-            Sfoglia i format, gli spazi e le esperienze esclusive della nostra tenuta
+            Sfoglia i format, gli spazi e le esperienze esclusive della nostra location
             attraverso il visualizzatore interattivo a tutto schermo.
           </p>
         </header>

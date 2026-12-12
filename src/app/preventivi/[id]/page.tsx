@@ -1,5 +1,6 @@
 import { getServiceSupabase } from "@/lib/supabase";
 import { getQuoteLocal } from "@/lib/localDb";
+import { readMetaPayloadFromSupabase } from "@/lib/supabaseDb";
 import { notFound } from "next/navigation";
 import { format } from "date-fns";
 import { it } from "date-fns/locale";
@@ -44,11 +45,21 @@ export default async function PreventivoPublicPage({
     console.warn("Supabase fetch failed, reading local DB fallback...");
   }
 
-  const localCopy = id ? getQuoteLocal(id) : null;
+  const [localCopy, sbMeta] = await Promise.all([
+    Promise.resolve(id ? getQuoteLocal(id) : null),
+    id ? readMetaPayloadFromSupabase<{ meta_preventivo?: any; sconto_fisso?: number; sotto_tipo_evento?: string }>(`quote_meta:${id}`).catch(() => null) : Promise.resolve(null),
+  ]);
   if (!quote && localCopy) {
     quote = localCopy;
-  } else if (quote && localCopy?.meta_preventivo) {
-    quote = { ...quote, meta_preventivo: localCopy.meta_preventivo };
+  }
+  if (quote) {
+    const mergedMeta = sbMeta?.meta_preventivo || localCopy?.meta_preventivo || quote.meta_preventivo;
+    if (mergedMeta) {
+      quote = { ...quote, meta_preventivo: mergedMeta };
+    }
+    if (sbMeta?.sotto_tipo_evento && !quote.sotto_tipo_evento) {
+      quote = { ...quote, sotto_tipo_evento: sbMeta.sotto_tipo_evento };
+    }
   }
 
   if (!quote) {
@@ -70,6 +81,7 @@ export default async function PreventivoPublicPage({
   const intestatario = partnerName ? `${clientName} & ${partnerName}` : clientName || "Gentili Ospiti";
 
   const contractParams = new URLSearchParams();
+  contractParams.set("open", "1");
   if (clientName) contractParams.set("nome", clientName);
   if (partnerName) contractParams.set("partner_nome", partnerName);
   if (quote.clients?.telefono) contractParams.set("telefono", String(quote.clients.telefono));

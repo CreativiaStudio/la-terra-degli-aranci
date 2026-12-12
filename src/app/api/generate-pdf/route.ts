@@ -5,6 +5,8 @@ import { ContractPdfTemplate } from "@/lib/pdf/ContractPdfTemplate";
 import { uploadPdfToR2, uploadJsonToR2 } from "@/lib/r2";
 import { getServiceSupabase } from "@/lib/supabase";
 import { updateQuoteStatusLocalByPrefix, saveSignedContractLocal, freezeInstallmentsLocalByPrefix, getFinalContractByQuoteLocal, getAllQuotesLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { getQuotesFast, invalidateDataCache } from "@/lib/dataHelper";
 import { generateSignature } from "@/lib/crypto";
 import { logActivity, logError } from "@/lib/blackbox";
 import { pushContractToGCal } from "@/lib/calendarSyncEngine";
@@ -39,8 +41,9 @@ export async function POST(req: NextRequest) {
     // ------------------------------------------------------------------
     // SICUREZZA ENDPOINT (S1 + S2) — PRIMA di qualsiasi effetto collaterale
     // ------------------------------------------------------------------
+    await hydrateStoreFromCloud().catch(() => undefined);
     const preventivo = String(body.preventivo || "");
-    const allQuotes = getAllQuotesLocal();
+    const allQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
     const matchingQuote = preventivo
       ? allQuotes.find(q => String(q.id || "").toLowerCase().startsWith(preventivo.toLowerCase()))
       : undefined;
@@ -174,12 +177,17 @@ export async function POST(req: NextRequest) {
 
     // AGGIORNAMENTO STATO: Quando il cliente firma, passa a 'in_attesa_controfirma' per la convalida di Roberto
     if (body.preventivo) {
+      const targetQuoteId = matchingQuote?.id ? String(matchingQuote.id) : "";
       try {
         const supabase = getServiceSupabase();
-        await supabase
+        const upd = supabase
           .from('quotes')
-          .update({ status: 'in_attesa_controfirma' })
-          .ilike('id', `${body.preventivo}%`);
+          .update({ status: 'in_attesa_controfirma', updated_at: new Date().toISOString() });
+        if (targetQuoteId) {
+          await upd.eq('id', targetQuoteId);
+        } else {
+          await upd.ilike('id', `${body.preventivo}%`);
+        }
       } catch (dbErr) {
         console.warn("Supabase update error:", dbErr);
       }
@@ -187,22 +195,28 @@ export async function POST(req: NextRequest) {
 
       // Congelamento acconti ufficiale TDA:
       // 1° acconto fisso: €1.500 alla firma (Santo Stefano Srl)
-      // 2° acconto forfettario: €3.000 a -6 mesi (Iovino Banquetting Srl)
+      // 2° acconto forfettario: €3.000 a -6 mesi (Iovino Banqueting Srl)
       // Il saldo finale a 10-15 giorni prima dell'evento assorbe il residuo e le integrazioni extra.
       const totaleContratto = Number(body.prezzo) || 0;
       const caparra = Math.min(1500, totaleContratto);
       const secondoAcconto = Math.min(3000, Math.max(0, totaleContratto - caparra));
       try {
         const supabase = getServiceSupabase();
-        await supabase
+        const rateUpd = supabase
           .from('quotes')
-          .update({ importo_caparra: caparra, importo_secondo_acconto: secondoAcconto })
-          .ilike('id', `${body.preventivo}%`)
-          .is('importo_caparra', null);
+          .update({ importo_caparra: caparra, importo_secondo_acconto: secondoAcconto });
+        if (targetQuoteId) {
+          await rateUpd.eq('id', targetQuoteId).is('importo_caparra', null);
+        } else {
+          await rateUpd.ilike('id', `${body.preventivo}%`).is('importo_caparra', null);
+        }
       } catch (dbErr) {
         console.warn("Supabase update error (congelamento rate):", dbErr);
       }
       freezeInstallmentsLocalByPrefix(body.preventivo, caparra, secondoAcconto);
+
+      await persistStoreToCloud().catch(() => undefined);
+      invalidateDataCache();
 
       const dataEventoPdf = body.datiCliente?.data_evento || matchingQuote?.data_evento;
       if (dataEventoPdf) {

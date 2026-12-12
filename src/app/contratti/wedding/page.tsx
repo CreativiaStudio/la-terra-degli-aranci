@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import WeddingForm from "./WeddingForm";
 import { generateSignature } from "@/lib/crypto";
 import { getQuotesFast } from "@/lib/dataHelper";
+import { readMetaPayloadFromSupabase } from "@/lib/supabaseDb";
 import {
   resolveTurno,
   normalizeEventDateTime,
@@ -42,6 +43,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ [
   // Cerca il preventivo e il cliente collegato per precompilare automaticamente i dati
   const quotes = await getQuotesFast();
   const matchingQuote = quotes.find(q => q.id.toLowerCase().startsWith(preventivo.toLowerCase()));
+  const quoteMeta = matchingQuote?.id
+    ? await readMetaPayloadFromSupabase<{ clausola_allergie?: string }>(`quote_meta:${matchingQuote.id}`).catch(() => null)
+    : null;
   
   const todayIso = new Date().toISOString().slice(0, 10);
   const turno = resolveTurno(matchingQuote);
@@ -75,7 +79,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ [
     sposera_cognome: matchingQuote?.clients?.sposera_cognome || matchingQuote?.clients?.partnerCognome || "",
     data_evento: dataEvento,
     turno,
-    clausola_allergie: (matchingQuote as any)?.clausola_allergie || "",
+    clausola_allergie: quoteMeta?.clausola_allergie || (matchingQuote as any)?.clausola_allergie || "",
     tipo_esclusiva: (matchingQuote as any)?.tipo_esclusiva || "",
     spazi_riservati: (matchingQuote as any)?.spazi_riservati || (matchingQuote as any)?.spazi_selezionati || [],
     data_anticipo: paymentDates.dataAnticipo,

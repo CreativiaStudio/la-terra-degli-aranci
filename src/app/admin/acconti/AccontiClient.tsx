@@ -16,7 +16,7 @@ export default function AccontiClient({ quotes }: AccontiClientProps) {
 
   // Calcolo KPI Ufficiali TDA:
   // 1° acconto: €1.500 alla firma (Santo Stefano Srl)
-  // 2° acconto: €3.000 a -6 mesi (Iovino Banquetting Srl)
+  // 2° acconto: €3.000 a -6 mesi (Iovino Banqueting Srl)
   // Saldo finale a 10-15 giorni prima dell'evento con split 60/40
   const totaleIncassiPrevisti = confirmedQuotes.reduce(
     (sum, q) => sum + Number(q.totale_calcolato || 0),
@@ -78,7 +78,7 @@ export default function AccontiClient({ quotes }: AccontiClientProps) {
         </h1>
         <p style={{ margin: 0, color: "#777" }}>
           Monitora la cassa aziendale: 1° Acconto €1.500 (Santo Stefano Srl), 2° Acconto €3.000 a -6
-          mesi (Iovino Banquetting Srl) e Saldo a 10-15gg con split 60/40.
+          mesi (Iovino Banqueting Srl) e Saldo a 10-15gg con split 60/40.
         </p>
       </div>
 
@@ -215,7 +215,7 @@ export default function AccontiClient({ quotes }: AccontiClientProps) {
           </strong>
           <span style={{ color: "#78350f", fontSize: "0.88rem" }}>
             • <strong>1° Acconto:</strong> € 1.500 fisso alla firma (Santo Stefano S.r.l., IVA 22%, blocco data villa) <br />
-            • <strong>2° Acconto:</strong> € 3.000 forfettario a 6 mesi prima dell&apos;evento (Iovino Banquetting S.r.l., IVA 10%, avvio banqueting) <br />
+            • <strong>2° Acconto:</strong> € 3.000 forfettario a 6 mesi prima dell&apos;evento (Iovino Banqueting S.r.l., IVA 10%, avvio banqueting) <br />
             • <strong>Saldo Finale:</strong> a 10-15 giorni con conteggio definitivo invitati (minimo 70 pax) e conguaglio quote societarie.
           </span>
         </div>

@@ -10,6 +10,7 @@ import {
   getClientByIdFromSupabase,
   upsertClientsToSupabase,
   upsertQuotesToSupabase,
+  writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 
@@ -132,6 +133,12 @@ export async function createQuote(formData: any) {
     if (!qRes.ok) {
       throw new Error(qRes.errors.join(" | "));
     }
+    // Persiste i metadati estesi della proposta su Supabase EU (immune ai cold start Vercel)
+    await writeMetaPayloadToSupabase(`quote_meta:${quoteId}`, {
+      meta_preventivo: quotePayload.meta_preventivo,
+      sconto_fisso: scontoFisso,
+      sotto_tipo_evento: quotePayload.sotto_tipo_evento,
+    }).catch(() => undefined);
     savedToSupabase = true;
   } catch (error: any) {
     console.warn("Supabase avviso salvataggio preventivo, fallback locale attivo:", error?.message || error);

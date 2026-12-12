@@ -484,7 +484,7 @@ export default function PendingContractsList({ initialContracts }: PendingContra
                       cursor: isDeleting ? "wait" : "pointer",
                     }}
                   >
-                    {isDeleting ? "Revoca…" : "🗑️ Revoca Opzione"}
+                    {isDeleting ? "Annullo…" : "🗑️ Annulla Opzione"}
                   </button>
                 </div>
               </article>

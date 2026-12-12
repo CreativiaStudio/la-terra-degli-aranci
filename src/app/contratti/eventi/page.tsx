@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import EventiForm from "./EventiForm";
 import { generateSignature } from "@/lib/crypto";
 import { getQuotesFast } from "@/lib/dataHelper";
+import { readMetaPayloadFromSupabase } from "@/lib/supabaseDb";
 import {
   resolveTurno,
   normalizeEventDateTime,
@@ -42,6 +43,15 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ [
   // Cerca il preventivo e il cliente collegato per precompilare automaticamente i dati
   const quotes = await getQuotesFast();
   const matchingQuote = quotes.find(q => q.id.toLowerCase().startsWith(preventivo.toLowerCase()));
+  const quoteMeta = matchingQuote?.id
+    ? await readMetaPayloadFromSupabase<{
+        sotto_tipo_evento?: string;
+        orario_inizio?: string;
+        orario_fine?: string;
+        clausole_personalizzate?: string;
+        clausola_allergie?: string;
+      }>(`quote_meta:${matchingQuote.id}`).catch(() => null)
+    : null;
   
   const todayIso = new Date().toISOString().slice(0, 10);
   const turno = resolveTurno(matchingQuote);
@@ -73,11 +83,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ [
     pec: (matchingQuote as any)?.pec || matchingQuote?.clients?.pec || "",
     data_evento: dataEvento,
     turno,
-    tipo_evento: (matchingQuote as any)?.sotto_tipo_evento || (matchingQuote as any)?.tipo_evento || "Evento Privato",
-    orario_inizio: (matchingQuote as any)?.orario_inizio || "",
-    orario_fine: (matchingQuote as any)?.orario_fine || "",
-    clausole_personalizzate: (matchingQuote as any)?.clausole_personalizzate || (matchingQuote as any)?.note_pulite || "",
-    clausola_allergie: (matchingQuote as any)?.clausola_allergie || "",
+    tipo_evento: quoteMeta?.sotto_tipo_evento || (matchingQuote as any)?.sotto_tipo_evento || (matchingQuote as any)?.tipo_evento || "Evento Privato",
+    orario_inizio: quoteMeta?.orario_inizio || (matchingQuote as any)?.orario_inizio || "",
+    orario_fine: quoteMeta?.orario_fine || (matchingQuote as any)?.orario_fine || "",
+    clausole_personalizzate: quoteMeta?.clausole_personalizzate || (matchingQuote as any)?.clausole_personalizzate || (matchingQuote as any)?.note_pulite || "",
+    clausola_allergie: quoteMeta?.clausola_allergie || (matchingQuote as any)?.clausola_allergie || "",
     tipo_esclusiva: (matchingQuote as any)?.tipo_esclusiva || "",
     spazi_riservati: (matchingQuote as any)?.spazi_riservati || (matchingQuote as any)?.spazi_selezionati || [],
     data_anticipo: paymentDates.dataAnticipo,

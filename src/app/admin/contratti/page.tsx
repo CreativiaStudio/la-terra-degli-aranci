@@ -1,6 +1,8 @@
 import { listPdfsInR2 } from "@/lib/r2";
-import { getPendingContractsLocal, getStore } from "@/lib/localDb";
+import { getPendingContractsLocal, getStore, type PendingContractLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
+import { generateSignature } from "@/lib/crypto";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { isContractVaultEmpty, syncSignedContractsToVault } from "@/lib/contractVault";
 import { isoToItalian } from "@/lib/dateInput";
@@ -77,9 +79,10 @@ function formatFirmaLabel(value: string): string {
 }
 
 export default async function ContrattiDashboard() {
-  // Warm-up dello store locale (garantisce che esista anche su runtime serverless).
+  // Idratazione cloud (Supabase EU + backup R2) per sicurezza sui cold start serverless Vercel
+  await hydrateStoreFromCloud();
   const store = getStore();
-  const pendingContracts = getPendingContractsLocal();
+  const localPendingContracts = getPendingContractsLocal();
 
   // Solo la prima volta (vault vuoto) esportiamo i contratti firmati già presenti
   // in data_store.json: blindatura multi-posizione senza scritture ripetute.
@@ -344,6 +347,83 @@ export default async function ContrattiDashboard() {
     String(b.dataFirma || "").localeCompare(String(a.dataFirma || ""));
   const weddingContracts = items.filter((i) => i.tipoEvento === "wedding").sort(byFirma);
   const eventiContracts = items.filter((i) => i.tipoEvento === "eventi").sort(byFirma);
+
+  // Merge contratti in attesa di firma: store locale + record Supabase EU (anti cold-start)
+  const pendingById = new Map<string, PendingContractLocal>();
+  for (const pc of localPendingContracts) {
+    if (pc?.quoteId) pendingById.set(String(pc.quoteId).toLowerCase(), pc);
+  }
+  const baseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_BASE_URL ||
+    "https://ecosistema.laterradegliaranci.it"
+  ).replace(/\/+$/, "");
+  const nowMs = Date.now();
+  for (const q of quotes as any[]) {
+    if (!q || !q.id) continue;
+    const idLower = String(q.id).toLowerCase();
+    if (pendingById.has(idLower) || coveredQuoteIds.has(idLower)) continue;
+    if (q.status === "firmato" || Boolean(q.data_firma) || Boolean(q.signed_at)) continue;
+    const isPendingSupabase =
+      q.status === "in_attesa_controfirma" ||
+      q.status === "convertito" ||
+      q.source === "admin_rapido" ||
+      q.canale_contratto === "accordo_diretto" ||
+      q.fase_contratto === "in_attesa_controfirma" ||
+      q.fase_contratto === "accordo_diretto";
+    if (!isPendingSupabase) continue;
+
+    const client = (q.clients || {}) as Record<string, any>;
+    const intestatari =
+      [client.nome, client.cognome].filter(Boolean).join(" ").trim() || "Cliente";
+    const preventivo = String(q.id).slice(0, 8);
+    const prezzo = Number(q.prezzo ?? q.totale ?? q.totale_calcolato ?? 0);
+    const caparra = Number(q.importo_caparra ?? Math.min(1500, prezzo));
+    const secondoAcconto = Number(q.importo_secondo_acconto ?? 0) || 0;
+    const saldo = Math.max(0, prezzo - caparra - secondoAcconto);
+    const sig = generateSignature(String(prezzo), preventivo);
+    const tipoEvento: "wedding" | "eventi" = q.tipo_evento === "wedding" ? "wedding" : "eventi";
+    const url = `/contratti/${tipoEvento}?prezzo=${prezzo}&preventivo=${preventivo}&sig=${sig}`;
+    const absoluteUrl = `${baseUrl}${url}`;
+    const createdMs = new Date(q.created_at || q.updated_at || nowMs).getTime();
+    const scadenzaMs = (Number.isFinite(createdMs) ? createdMs : nowMs) + 7 * 24 * 60 * 60 * 1000;
+    const giorniRimanenti = Math.ceil((scadenzaMs - nowMs) / (1000 * 60 * 60 * 24));
+    const signedMatch = findSignedRecord(q.id);
+
+    pendingById.set(idLower, {
+      quoteId: String(q.id),
+      preventivo,
+      client_id: q.client_id ? String(q.client_id) : null,
+      cliente: client,
+      cliente_nome: intestatari,
+      intestatari,
+      tipo_evento: tipoEvento,
+      tipoEvento,
+      data_evento: q.data_evento ? String(q.data_evento).slice(0, 10) : null,
+      status: String(q.status || "inviato"),
+      prezzo,
+      caparra,
+      saldo,
+      sig,
+      url,
+      absoluteUrl,
+      whatsappText: `Ciao ${intestatari}, ecco il link per completare e firmare il contratto presso La Terra degli Aranci:\n${absoluteUrl}`,
+      opzione: q.opzione || null,
+      opzione_attiva: Boolean(q.opzione?.attiva ?? true),
+      scadenza: new Date(scadenzaMs).toISOString(),
+      giorniRimanenti,
+      scaduta: giorniRimanenti < 0,
+      created_at: String(q.created_at || new Date(nowMs).toISOString()),
+      updated_at: q.updated_at ? String(q.updated_at) : null,
+      quote: q,
+      isAwaitingCountersign: q.status === "in_attesa_controfirma" || Boolean(signedMatch?.in_attesa_controfirma),
+      clientSignedAt: signedMatch?.firmato_cliente_at || signedMatch?.signed_at || undefined,
+      clientSignData: signedMatch?.datiCliente || undefined,
+    });
+  }
+  const pendingContracts = Array.from(pendingById.values()).sort((a, b) =>
+    String(b.created_at || "").localeCompare(String(a.created_at || ""))
+  );
 
   const mergedClientsMap = new Map<string, any>();
   for (const sc of supabaseClients) {
