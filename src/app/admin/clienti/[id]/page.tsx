@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getStore } from "@/lib/localDb";
-import { getQuotesFast } from "@/lib/dataHelper";
+import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getGCalClientsMap, getMergedRealAppointments, getMergedRealQuotes } from "@/lib/gcalProjection";
@@ -86,26 +86,30 @@ export default async function ClienteDettaglioPage({
   const { id } = await params;
   const store = getStore();
 
-  // Unione dati: store locale + fallback Supabase + Open Day Cloud R2 + clienti/eventi/appuntamenti reali Google Calendar.
-  const [quotesFromFast, openDayData, gcalClientsData, allAppointments] = await Promise.all([
+  // Unione dati: Supabase EU (Source of Truth primaria) + store locale + Open Day + clienti/eventi/appuntamenti GCal.
+  const [supabaseClients, quotesFromFast, openDayData, gcalClientsData, allAppointments] = await Promise.all([
+    getClientsFast().catch(() => []),
     getQuotesFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
     getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
     getMergedRealAppointments(store.appointments || []).catch(() => store.appointments || []),
   ]);
   const quoteMap = new Map<string, any>();
-  for (const q of store.quotes || []) {
+  for (const q of quotesFromFast || []) {
     if (q && q.id) quoteMap.set(String(q.id), q);
   }
-  for (const q of quotesFromFast || []) {
+  for (const q of store.quotes || []) {
     if (q && q.id && !quoteMap.has(String(q.id))) quoteMap.set(String(q.id), q);
   }
   const quotes: any[] = await getMergedRealQuotes([...quoteMap.values()]);
 
-  // Anagrafica di riferimento: store locale + Google Calendar reali + snapshot presenti nelle quote + Open Day.
+  // Anagrafica di riferimento: Supabase EU (primaria) + store locale + Google Calendar + snapshot quote + Open Day.
   const clientMap = new Map<string, any>();
+  for (const sc of supabaseClients || []) {
+    if (sc && sc.id) clientMap.set(String(sc.id), sc);
+  }
   for (const c of store.clients || []) {
-    if (c && c.id) clientMap.set(String(c.id), c);
+    if (c && c.id && !clientMap.has(String(c.id))) clientMap.set(String(c.id), c);
   }
   for (const gc of gcalClientsData?.clients || []) {
     if (gc && gc.id && !clientMap.has(String(gc.id))) {

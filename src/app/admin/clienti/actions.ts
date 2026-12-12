@@ -8,12 +8,54 @@ import {
   getAllQuotesLocal,
   getStore,
   purgeAllDemoData,
+  saveStore,
   updateClientLocal,
 } from '@/lib/localDb';
 import { checkVenueConflict } from '@/lib/eventStage';
 import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { generateSignature } from '@/lib/crypto';
-import { getServiceSupabase } from '@/lib/supabase';
+import { invalidateDataCache, getQuotesFast } from '@/lib/dataHelper';
+import { getGCalClientsMap, invalidateGCalProjectionCache } from '@/lib/gcalProjection';
+import {
+  getClientByIdFromSupabase,
+  upsertClientsToSupabase,
+  upsertQuotesToSupabase,
+} from '@/lib/supabaseDb';
+import { persistStoreToCloud } from '@/lib/cloudStoreSync';
+
+/**
+ * Risolve un cliente dall'anagrafica primaria (Supabase EU -> store locale -> GCal)
+ * e lo garantisce presente nello store locale in memoria per le operazioni CRM atomiche.
+ */
+async function ensureClientHydratedForMutation(clientId: string): Promise<any | null> {
+  const id = String(clientId || '').trim();
+  if (!id) return null;
+
+  const store = getStore();
+  let client = (store.clients || []).find((c: any) => c && String(c.id) === id) || null;
+
+  const sbClient = await getClientByIdFromSupabase(id).catch(() => null);
+  if (sbClient) {
+    client = client ? { ...client, ...sbClient } : sbClient;
+  }
+
+  if (!client) {
+    const gcalData = await getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() }));
+    client = (gcalData.clients || []).find((c: any) => c && String(c.id) === id) || null;
+  }
+
+  if (!client) return null;
+
+  if (!Array.isArray(store.clients)) store.clients = [];
+  const idx = store.clients.findIndex((c: any) => c && String(c.id) === id);
+  if (idx === -1) {
+    store.clients.push(client);
+  } else {
+    store.clients[idx] = { ...store.clients[idx], ...client };
+  }
+  saveStore(store);
+  return client;
+}
 
 /** Formula di concessione selezionata dall'operatore nella Rubrica Clienti. */
 export type ClientiFormula = 'esclusiva' | 'sala_bianca' | 'sala_tufo';
@@ -60,8 +102,7 @@ export async function createEventForClientAction(
     const clientId = String(input?.clientId || '').trim();
     if (!clientId) return { success: false, error: 'Seleziona un cliente esistente.' };
 
-    const store = getStore();
-    const client = (store.clients || []).find((c: any) => c && c.id === clientId);
+    const client = await ensureClientHydratedForMutation(clientId);
     if (!client) return { success: false, error: 'Cliente non trovato nella rubrica.' };
 
     const dataEvento = String(input?.data_evento || '').trim();
@@ -80,8 +121,9 @@ export async function createEventForClientAction(
     const tipoEvento: 'wedding' | 'eventi' =
       input.tipo_evento === 'eventi' ? 'eventi' : 'wedding';
 
-    // Controllo disponibilità sull'intero calendario (escluso il nuovo record).
-    const conflict = checkVenueConflict(dataEvento, turno, formula, getAllQuotesLocal());
+    // Controllo disponibilità sull'intero calendario Supabase + locale (escluso il nuovo record).
+    const allQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
+    const conflict = checkVenueConflict(dataEvento, turno, formula, allQuotes);
     if (conflict.hasConflict) {
       return { success: false, error: conflict.reason || 'Slot non disponibile nella data indicata.' };
     }
@@ -108,10 +150,12 @@ export async function createEventForClientAction(
       return { success: false, error: 'Cliente non trovato nella rubrica.' };
     }
 
-    // Dual-write immediato su Supabase per garantire persistenza cloud totale
-    try {
-      const supabase = getServiceSupabase();
-      await supabase.from('quotes').upsert({
+    // Scrittura primaria ACID su Supabase EU (prima cliente FK parent, poi evento/quote)
+    await upsertClientsToSupabase([client]).catch((e: any) =>
+      console.warn('Avviso sync Supabase client padre:', e?.message || e)
+    );
+    await upsertQuotesToSupabase([
+      {
         id: saved.quoteId,
         client_id: clientId,
         tipo_evento: tipoEvento,
@@ -123,14 +167,21 @@ export async function createEventForClientAction(
         prezzo: 0,
         totale_calcolato: 0,
         status: 'opzione',
+        source: 'admin_clienti',
         items: [],
-      });
-    } catch (e: any) {
-      console.warn('Avviso sync Supabase nuova quote evento:', e?.message || e);
-    }
+      },
+    ]).catch((e: any) =>
+      console.warn('Avviso sync Supabase nuova quote evento:', e?.message || e)
+    );
+
+    await persistStoreToCloud().catch(() => undefined);
+    invalidateDataCache();
+    invalidateGCalProjectionCache();
 
     revalidatePath('/admin/clienti');
+    revalidatePath('/admin/clienti/' + clientId);
     revalidatePath('/admin/eventi');
+    revalidatePath('/admin/calendario');
     revalidatePath('/admin/cassa');
 
     // Prezzo ancora da concordare: il contratto viene aperto in modalità firma,
@@ -176,16 +227,21 @@ export async function updateClientAction(
       return { success: false, error: 'Dati da salvare non validi.' };
     }
 
-    const updated = updateClientLocal(id, patch);
+    const existing = await ensureClientHydratedForMutation(id);
+    if (!existing) return { success: false, error: 'Cliente non trovato in rubrica.' };
+
+    // Imposta crm_verified = true quando Roberto modifica manualmente l'anagrafica,
+    // così nessun sync Google Calendar futuro sovrascriverà mai i dati verificati.
+    const verifiedPatch = { ...patch, crm_verified: true, updated_at: new Date().toISOString() };
+    const updated = updateClientLocal(id, verifiedPatch);
     if (!updated) return { success: false, error: 'Cliente non trovato in rubrica.' };
 
-    // Dual-write atomico su Supabase: garantisce persistenza cloud immediata
-    try {
-      const supabase = getServiceSupabase();
-      await supabase.from('clients').upsert({ id, ...patch, updated_at: new Date().toISOString() });
-    } catch (e: any) {
-      console.warn('Avviso sync Supabase client:', e?.message || e);
-    }
+    await upsertClientsToSupabase([{ ...existing, ...updated, crm_verified: true }]).catch((e: any) =>
+      console.warn('Avviso sync Supabase client:', e?.message || e)
+    );
+    invalidateDataCache('clients');
+    invalidateDataCache('quotes');
+    invalidateGCalProjectionCache();
 
     revalidateCliente(id);
     return { success: true };
@@ -226,17 +282,18 @@ export async function updateClientTagsAction(
     const id = String(clientId || '').trim();
     if (!id) return { success: false, error: 'Cliente non valido.' };
 
+    const existing = await ensureClientHydratedForMutation(id);
+    if (!existing) return { success: false, error: 'Cliente non trovato in rubrica.' };
+
     const cleanTags = cleanClientTags(tags);
     const updated = updateClientLocal(id, { tags: cleanTags });
     if (!updated) return { success: false, error: 'Cliente non trovato in rubrica.' };
 
-    // Dual-write atomico su Supabase per le etichette
-    try {
-      const supabase = getServiceSupabase();
-      await supabase.from('clients').update({ tags: cleanTags, updated_at: new Date().toISOString() }).eq('id', id);
-    } catch (e: any) {
-      console.warn('Avviso sync Supabase tags:', e?.message || e);
-    }
+    await upsertClientsToSupabase([{ ...existing, ...updated, tags: cleanTags }]).catch((e: any) =>
+      console.warn('Avviso sync Supabase tags:', e?.message || e)
+    );
+    invalidateDataCache('clients');
+    invalidateGCalProjectionCache();
 
     revalidateCliente(id);
     revalidatePath('/admin/clienti');
@@ -278,6 +335,9 @@ export async function addClientExperienceAction(
     const coperti = Number(exp?.coperti);
     const totaleSpeso = Number(exp?.totale_speso);
 
+    const existing = await ensureClientHydratedForMutation(id);
+    if (!existing) return { success: false, error: 'Cliente non trovato in rubrica.' };
+
     const updated = addClientExperienceLocal(id, {
       titolo,
       data,
@@ -286,6 +346,12 @@ export async function addClientExperienceAction(
       note: exp?.note,
     });
     if (!updated) return { success: false, error: 'Cliente non trovato in rubrica.' };
+
+    await upsertClientsToSupabase([{ ...existing, ...updated }]).catch((e: any) =>
+      console.warn('Avviso sync Supabase esperienza cliente:', e?.message || e)
+    );
+    await persistStoreToCloud().catch(() => undefined);
+    invalidateDataCache('clients');
 
     revalidateCliente(id);
     return { success: true };
@@ -306,8 +372,17 @@ export async function deleteClientExperienceAction(
     const experienceId = String(expId || '').trim();
     if (!id || !experienceId) return { success: false, error: 'Riferimenti non validi.' };
 
+    const existing = await ensureClientHydratedForMutation(id);
+    if (!existing) return { success: false, error: 'Cliente non trovato in rubrica.' };
+
     const updated = deleteClientExperienceLocal(id, experienceId);
     if (!updated) return { success: false, error: 'Cliente non trovato in rubrica.' };
+
+    await upsertClientsToSupabase([{ ...existing, ...updated }]).catch((e: any) =>
+      console.warn('Avviso sync Supabase rimozione esperienza:', e?.message || e)
+    );
+    await persistStoreToCloud().catch(() => undefined);
+    invalidateDataCache('clients');
 
     revalidateCliente(id);
     return { success: true };
@@ -352,16 +427,17 @@ export async function updateClientPreferencesAction(
       if (value !== undefined) patch[key] = String(value ?? '').trim();
     }
 
+    const existing = await ensureClientHydratedForMutation(id);
+    if (!existing) return { success: false, error: 'Cliente non trovato in rubrica.' };
+
     const updated = updateClientLocal(id, patch);
     if (!updated) return { success: false, error: 'Cliente non trovato in rubrica.' };
 
-    // Dual-write atomico su Supabase: garantisce persistenza cloud immediata
-    try {
-      const supabase = getServiceSupabase();
-      await supabase.from('clients').upsert({ id, ...patch, updated_at: new Date().toISOString() });
-    } catch (e: any) {
-      console.warn('Avviso sync Supabase client:', e?.message || e);
-    }
+    await upsertClientsToSupabase([{ ...existing, ...updated }]).catch((e: any) =>
+      console.warn('Avviso sync Supabase preferenze cliente:', e?.message || e)
+    );
+    await persistStoreToCloud().catch(() => undefined);
+    invalidateDataCache('clients');
 
     revalidateCliente(id);
     return { success: true };

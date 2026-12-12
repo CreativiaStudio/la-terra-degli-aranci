@@ -927,11 +927,36 @@ function buildEvents(
     });
   });
 
-  // --- Contratti firmati / opzioni provenienti dalle quote ---
+  // Indice eventi GCal per deduplicazione 1:1 con `public.quotes` di Supabase (zero doppioni sul calendario!)
+  const gcalByQuoteKey = new Map<string, GoogleCalendarEvent>();
+  for (const g of gcalEvents || []) {
+    if (!g) continue;
+    const gKey = `gcal-ev-${g.gcal_id || g.id}`.toLowerCase();
+    gcalByQuoteKey.set(gKey, g);
+    if (g.tda_entity_id) gcalByQuoteKey.set(String(g.tda_entity_id).toLowerCase(), g);
+  }
+  const handledGCalIds = new Set<string>();
+
+  // --- Contratti firmati / opzioni provenienti dalle quote (Supabase primario) ---
   (quotes || []).forEach((q) => {
     if (!q || !q.data_evento || !q.id) return;
     const id = String(q.id).toLowerCase();
     if (handledQuoteIds.has(id)) return;
+
+    const matchedGcal = gcalByQuoteKey.get(id);
+    const hasCommercialContract =
+      Number(q.totale_calcolato ?? q.prezzo ?? q.totale ?? 0) > 0 ||
+      Boolean(q.data_firma) ||
+      Boolean(q.signed_at) ||
+      (Array.isArray(q.items) && q.items.length > 0);
+    // Se la quote è un record sincronizzato da GCal senza ancora contratto commerciale,
+    // lascia renderizzare il corrispondente gcalEvent (che ha orario esatto, sede Pagodina/Giardino, scadenza opzione).
+    if (matchedGcal && !hasCommercialContract && (id.startsWith("gcal-ev-") || q.source === "google_calendar" || q.is_gcal_projected)) {
+      return;
+    }
+    if (matchedGcal) {
+      handledGCalIds.add(String(matchedGcal.gcal_id || matchedGcal.id).toLowerCase());
+    }
 
     const isSigned = q.status === "firmato";
     const isOption = !isSigned && OPTION_STATUSES.includes(String(q.status || "").toLowerCase());
@@ -959,6 +984,10 @@ function buildEvents(
 
     events.push({
       id: String(q.id),
+      quoteId: String(q.id),
+      clientId: q.client_id ? String(q.client_id) : undefined,
+      contractCode: q.contract_code || matchedGcal?.contract_code,
+      sottoTipo: q.sotto_tipo_evento || matchedGcal?.sotto_tipo_evento,
       title: isVisita
         ? `Visita Accoglienza ${clientName}`
         : `${isWedding ? "Matrimonio" : "Evento Privato"} ${clientName}`,
@@ -983,6 +1012,7 @@ function buildEvents(
   // --- Eventi importati da Google Calendar (Ibridi TDA & Villa Pagodina) ---
   (gcalEvents || []).forEach((g) => {
     if (!g || !g.start) return;
+    if (handledGCalIds.has(String(g.gcal_id || g.id).toLowerCase())) return;
     const isInternal = g.event_kind === "interno";
     const isAppointment = g.event_kind === "appuntamento";
     const isOptionDeadline = Boolean(g.is_option_deadline);

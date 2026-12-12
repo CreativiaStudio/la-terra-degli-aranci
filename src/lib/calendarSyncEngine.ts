@@ -20,6 +20,7 @@ import {
   type GCalSyncAnomaly,
   type GCalSyncLink,
 } from "./gcalCloudStore";
+import { invalidateDataCache } from "./dataHelper";
 import { logActivity, logError } from "./blackbox";
 import {
   DEFAULT_UNKNOWN_CLIENT_NAME,
@@ -1081,6 +1082,8 @@ export async function syncGoogleCalendarLive(options?: {
     expires_at: tokenInfo.expiresAt,
     last_synced_at: now.toISOString(),
   });
+
+  invalidateDataCache();
 
   return {
     success: true,

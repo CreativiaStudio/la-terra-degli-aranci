@@ -111,7 +111,7 @@ export default async function ClientiPage() {
     else changesByQuote.set(key, [c]);
   }
 
-  /* Unione clienti: Supabase (fonte primaria) + anagrafica locale + snapshot nelle quote + Open Day R2. */
+  /* Unione clienti: Supabase (Source of Truth primaria) + anagrafica locale + GCal + snapshot quote + Open Day. */
   const clientMap = new Map<string, any>();
   for (const sc of supabaseClients || []) {
     if (sc && sc.id) clientMap.set(String(sc.id), sc);
@@ -122,9 +122,21 @@ export default async function ClientiPage() {
     const existing = clientMap.get(cid);
     if (!existing) {
       clientMap.set(cid, c);
-    } else if (Array.isArray(c.tags) && c.tags.length > 0) {
-      const mergedTags = Array.from(new Set([...(Array.isArray(existing.tags) ? existing.tags : []), ...c.tags]));
-      clientMap.set(cid, { ...existing, ...c, tags: mergedTags });
+    } else {
+      // Supabase prevale sempre sull'anagrafica; unisce solo eventuali tag o campi mancanti
+      const mergedTags = Array.from(
+        new Set([
+          ...(Array.isArray(existing.tags) ? existing.tags : []),
+          ...(Array.isArray(c.tags) ? c.tags : []),
+        ])
+      );
+      clientMap.set(cid, {
+        ...c,
+        ...existing,
+        telefono: existing.telefono || c.telefono || "",
+        email: existing.email || c.email || "",
+        tags: mergedTags,
+      });
     }
   }
   for (const q of quotes) {
@@ -222,34 +234,56 @@ export default async function ClientiPage() {
     let hasPrivato = false;
     const eventi: ClienteEventoRow[] = [];
 
+    // Indice veloce degli eventi GCal del cliente per arricchire i record Supabase senza mai duplicarli
+    const gcalByQuoteId = new Map<string, any>();
+    for (const g of gcalEventsByClient.get(cid) || []) {
+      if (!g || g.event_kind === "interno" || g.event_kind === "appuntamento") continue;
+      const gKey = `gcal-ev-${g?.gcal_id || g?.id}`.toLowerCase();
+      gcalByQuoteId.set(gKey, g);
+      if (g?.tda_entity_id) gcalByQuoteId.set(String(g.tda_entity_id).toLowerCase(), g);
+    }
+    const seenEventIds = new Set<string>();
+
     for (const q of cQuotes) {
       const qid = String(q.id || "").toLowerCase();
+      seenEventIds.add(qid);
+      if (q.gcal_id) seenEventIds.add(`gcal-ev-${String(q.gcal_id).toLowerCase()}`);
+
+      const matchedGcal = gcalByQuoteId.get(qid);
+      const enrichedQ = matchedGcal
+        ? {
+            ...q,
+            sotto_tipo_evento: q.sotto_tipo_evento || matchedGcal.sotto_tipo_evento,
+            contract_code: q.contract_code || matchedGcal.contract_code,
+          }
+        : q;
+
       const payments = paymentsByQuote.get(qid) || [];
       const changes = changesByQuote.get(qid) || [];
       const confirmed = changes.filter((c) => c?.status === "confermato");
       const pending = changes.filter((c) => c?.status === "pending");
 
       const isSigned =
-        q.status === "firmato" ||
-        Boolean(q.data_firma) ||
-        Boolean(q.signed_at) ||
-        signedContracts.some((record: any) => matchesSignedContract(record, q));
+        enrichedQ.status === "firmato" ||
+        Boolean(enrichedQ.data_firma) ||
+        Boolean(enrichedQ.signed_at) ||
+        signedContracts.some((record: any) => matchesSignedContract(record, enrichedQ));
 
-      const ledger = computeEventLedger(q, payments, confirmed, pending, today);
+      const ledger = computeEventLedger(enrichedQ, payments, confirmed, pending, today);
       ltvCents += ledger.concordato_cents;
 
-      const data = onlyDate(q.data_evento);
+      const data = onlyDate(enrichedQ.data_evento);
       if (data && data < today) hasPast = true;
-      if (q.tipo_evento === "wedding") hasWedding = true;
+      if (enrichedQ.tipo_evento === "wedding") hasWedding = true;
       else hasPrivato = true;
 
-      const stage = deriveEventStage(q, { today, isSigned });
+      const stage = deriveEventStage(enrichedQ, { today, isSigned });
       eventi.push({
-        id: String(q.id || ""),
-        codice: formatEventCode(String(q.id || ""), q.contract_code),
-        titolo: deriveEventTitle(q),
+        id: String(enrichedQ.id || ""),
+        codice: formatEventCode(String(enrichedQ.id || ""), enrichedQ.contract_code),
+        titolo: deriveEventTitle(enrichedQ),
         data: data || null,
-        formula: formulaLabel(q),
+        formula: formulaLabel(enrichedQ),
         stage: stage.stage,
         stageLabel: stage.label,
         badgeColor: stage.badgeColor,
@@ -257,22 +291,28 @@ export default async function ClientiPage() {
     }
 
     /* Eventi importati da Google Calendar: completano lo storico del cliente
-       e le date filtrabili per mese anche quando non esiste una quote collegata. */
+       (soprattutto gli appuntamenti/visite) evitando ogni duplicazione con `public.quotes` Supabase. */
     for (const g of gcalEventsByClient.get(cid) || []) {
       if (!g || g.event_kind === "interno") continue;
       const data = onlyDate(g?.start);
       if (!data) continue;
+      const isAppointment = g?.event_kind === "appuntamento";
+      const eventId = isAppointment
+        ? `gcal-appt-${g?.gcal_id || g?.id}`
+        : `gcal-ev-${g?.gcal_id || g?.id}`;
+      const eventIdLower = eventId.toLowerCase();
+      if (!isAppointment) {
+        if (seenEventIds.has(eventIdLower)) continue;
+        if (g?.tda_entity_id && seenEventIds.has(String(g.tda_entity_id).toLowerCase())) continue;
+      }
+      seenEventIds.add(eventIdLower);
       if (data < today) hasPast = true;
 
       const summaryText = `${g?.summary || ""} ${g?.description || ""}`.toLowerCase();
       const isWedding = g?.tipo_evento === "wedding" || /\b(matrimonio|sposi|nozze|wedding)\b/.test(summaryText);
-      const isAppointment = g?.event_kind === "appuntamento";
       if (isWedding) hasWedding = true;
       else if (!isAppointment) hasPrivato = true;
       const isVerbal = Boolean(g?.is_verbal_confirmation) && !isAppointment;
-      const eventId = isAppointment
-        ? `gcal-appt-${g?.gcal_id || g?.id}`
-        : `gcal-ev-${g?.gcal_id || g?.id}`;
       const pseudoQuote = {
         id: eventId,
         status: isAppointment ? "bozza" : isVerbal ? "opzione" : "firmato",

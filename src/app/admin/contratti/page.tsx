@@ -1,6 +1,6 @@
 import { listPdfsInR2 } from "@/lib/r2";
 import { getPendingContractsLocal, getStore } from "@/lib/localDb";
-import { getQuotesFast } from "@/lib/dataHelper";
+import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { isContractVaultEmpty, syncSignedContractsToVault } from "@/lib/contractVault";
 import { isoToItalian } from "@/lib/dateInput";
@@ -94,17 +94,20 @@ export default async function ContrattiDashboard() {
   let weddingPdfs: any[] = [];
   let eventiPdfs: any[] = [];
   let quotes: any[] = [];
+  let supabaseClients: any[] = [];
   let error: string | null = null;
 
   try {
-    const [wedding, eventi, allQuotes] = await Promise.all([
+    const [wedding, eventi, allQuotes, sbClients] = await Promise.all([
       listPdfsInR2("contratti/wedding/"),
       listPdfsInR2("contratti/eventi/"),
       getQuotesFast(),
+      getClientsFast().catch(() => []),
     ]);
     weddingPdfs = Array.isArray(wedding) ? wedding : [];
     eventiPdfs = Array.isArray(eventi) ? eventi : [];
     quotes = Array.isArray(allQuotes) ? allQuotes : [];
+    supabaseClients = Array.isArray(sbClients) ? sbClients : [];
   } catch (err: any) {
     console.warn("R2 Cloud Storage non raggiungibile o offline fallback:", err?.message || err);
     error = null;
@@ -192,6 +195,16 @@ export default async function ContrattiDashboard() {
     if (!isSigned) continue;
 
     const signedRecord = findSignedRecord(q.id);
+    // Esclude dall'Archivio Contratti Firmati gli eventi importati da Google Calendar
+    // che non hanno ancora un contratto digitale firmato né importo definito.
+    const isUncontractedGCal =
+      (idLower.startsWith("gcal-ev-") || (q as any).source === "google_calendar" || Boolean((q as any).is_gcal_projected)) &&
+      !signedRecord &&
+      !q.data_firma &&
+      !q.signed_at &&
+      Number(q.totale_calcolato ?? q.prezzo ?? q.totale ?? 0) === 0;
+    if (isUncontractedGCal) continue;
+
     const client = q.clients || {};
     const primary = [client.nome, client.cognome].filter(Boolean).join(" ").trim();
     const partner = client.sposera_nome ? ` & ${client.sposera_nome}` : "";
@@ -332,7 +345,15 @@ export default async function ContrattiDashboard() {
   const weddingContracts = items.filter((i) => i.tipoEvento === "wedding").sort(byFirma);
   const eventiContracts = items.filter((i) => i.tipoEvento === "eventi").sort(byFirma);
 
-  const availableClients = (store.clients || [])
+  const mergedClientsMap = new Map<string, any>();
+  for (const sc of supabaseClients) {
+    if (sc?.id) mergedClientsMap.set(String(sc.id), sc);
+  }
+  for (const lc of store.clients || []) {
+    if (lc?.id && !mergedClientsMap.has(String(lc.id))) mergedClientsMap.set(String(lc.id), lc);
+  }
+
+  const availableClients = Array.from(mergedClientsMap.values())
     .filter((c: any) => c && (c.nome || c.cognome || c.email || c.ragione_sociale || c.telefono))
     .map((c: any) => ({
       id: String(c.id || ""),
@@ -340,12 +361,13 @@ export default async function ContrattiDashboard() {
       cognome: String(c.cognome || ""),
       email: String(c.email || ""),
       telefono: String(c.telefono || ""),
-      partnerNome: String(c.sposera_nome || c.partner_nome || ""),
+      partnerNome: String(c.sposera_nome || c.partner || c.partner_nome || ""),
       partnerCognome: String(c.sposera_cognome || c.partner_cognome || ""),
       ragioneSociale: String(c.ragione_sociale || ""),
       codiceFiscale: String(c.codice_fiscale || ""),
       partitaIva: String(c.partita_iva || ""),
-    }));
+    }))
+    .sort((a, b) => `${a.nome} ${a.cognome}`.localeCompare(`${b.nome} ${b.cognome}`));
 
   return (
     <div className="container">

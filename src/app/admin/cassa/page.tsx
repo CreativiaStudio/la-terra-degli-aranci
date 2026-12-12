@@ -181,9 +181,11 @@ export default async function CassaPage({
       return eqid === currentId || currentId.startsWith(eqid) || eqid.startsWith(currentId);
     });
 
-    // Gli eventi proiettati da Google Calendar senza ancora un contratto economico/incasso
+    // Gli eventi sincronizzati da Google Calendar senza ancora un contratto economico/incasso
     // restano selezionabili nel dropdown "Registra Incasso", ma non intasano il registro contabile con righe a € 0.
-    if (q.is_gcal_projected && ledger.concordato_cents === 0 && paymentsForQuote.length === 0 && !eq) {
+    const isGCalUnpriced =
+      Boolean(q.is_gcal_projected || String(q.id || "").startsWith("gcal-ev-") || q.source === "google_calendar");
+    if (isGCalUnpriced && ledger.concordato_cents === 0 && paymentsForQuote.length === 0 && !eq) {
       continue;
     }
 

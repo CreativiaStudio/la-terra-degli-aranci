@@ -4,6 +4,7 @@ import {
   getGCalAuthCloud,
   getGCalSyncStateCloud,
 } from "@/lib/gcalCloudStore";
+import { getSupabasePrimaryHealth } from "@/lib/supabaseDb";
 
 export const dynamic = "force-dynamic";
 
@@ -17,7 +18,7 @@ export async function GET(req: NextRequest) {
   const origin = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/+$/, "");
   const redirectUri = process.env.GOOGLE_REDIRECT_URI || `${origin}/api/auth/google/callback`;
 
-  const [storageHealth, auth, state] = await Promise.all([
+  const [storageHealth, auth, state, supabasePrimary] = await Promise.all([
     checkGCalCloudStorageHealth(),
     getGCalAuthCloud().catch(() => ({ connected: false as const })),
     getGCalSyncStateCloud().catch(() => ({
@@ -28,6 +29,7 @@ export async function GET(req: NextRequest) {
       syncLinks: {},
       anomalies: [],
     })),
+    getSupabasePrimaryHealth().catch(() => null),
   ]);
 
   const activeAnomalies = (state.anomalies || []).filter((a) => !a.dismissed);
@@ -51,5 +53,6 @@ export async function GET(req: NextRequest) {
         ? auth.webhook_channels.length
         : 0,
     lastSyncedAt: "last_synced_at" in auth ? auth.last_synced_at || null : null,
+    supabasePrimary,
   });
 }

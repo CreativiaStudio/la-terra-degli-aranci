@@ -2,21 +2,33 @@ import { getServiceSupabase } from "@/lib/supabase";
 import { getAllQuotesLocal, getServicesCatalogLocal, getAllWeddingDiariesLocal } from "@/lib/localDb";
 import { ServiceCatalogItem } from "@/lib/servicesCatalog";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import {
+  fetchAllClientsFromSupabase,
+  fetchAllQuotesFromSupabase,
+  invalidateSupabaseDbCache,
+  isSupabasePrimaryEnabled,
+} from "@/lib/supabaseDb";
 
 /**
  * Cache server-side con TTL (60s) + column projection mirata (STOP `SELECT *`):
  * riduce di >95% il traffico in uscita su Supabase mantenendolo ampiamente sotto
  * la soglia gratuita di 5 GB/mese (target reale < 50 MB/mese).
  */
-const CACHE_TTL_MS = 60_000;
+const CACHE_TTL_MS = 180_000;
 let clientsCache: { data: any[]; ts: number } | null = null;
 let quotesCache: { data: any[]; ts: number } | null = null;
 let diariesCache: { data: any[]; ts: number } | null = null;
 let catalogCache: { data: ServiceCatalogItem[]; ts: number } | null = null;
 
 export function invalidateDataCache(scope?: "clients" | "quotes" | "diaries" | "catalog"): void {
-  if (!scope || scope === "clients") clientsCache = null;
-  if (!scope || scope === "quotes") quotesCache = null;
+  if (!scope || scope === "clients") {
+    clientsCache = null;
+    invalidateSupabaseDbCache("clients");
+  }
+  if (!scope || scope === "quotes") {
+    quotesCache = null;
+    invalidateSupabaseDbCache("quotes");
+  }
   if (!scope || scope === "diaries") diariesCache = null;
   if (!scope || scope === "catalog") catalogCache = null;
 }
@@ -83,26 +95,16 @@ export async function getClientsFast(): Promise<any[]> {
 
   await hydrateStoreFromCloud().catch(() => undefined);
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 2500);
-
-  try {
-    const supabase = getServiceSupabase();
-    const { data, error } = await supabase
-      .from('clients')
-      .select(CLIENT_COLUMNS)
-      .order('created_at', { ascending: false })
-      .limit(500)
-      .abortSignal(controller.signal);
-
-    clearTimeout(timeoutId);
-
-    if (!error && Array.isArray(data)) {
-      clientsCache = { data, ts: Date.now() };
-      return data;
+  if (isSupabasePrimaryEnabled()) {
+    try {
+      const data = await fetchAllClientsFromSupabase();
+      if (Array.isArray(data)) {
+        clientsCache = { data, ts: Date.now() };
+        return data;
+      }
+    } catch (err: any) {
+      console.warn("[dataHelper] Avviso lettura paginata clients Supabase:", err?.message || err);
     }
-  } catch {
-    clearTimeout(timeoutId);
   }
 
   return [];
@@ -116,26 +118,16 @@ export async function getQuotesFast(): Promise<any[]> {
 
   await hydrateStoreFromCloud().catch(() => undefined);
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 2500);
-
-  try {
-    const supabase = getServiceSupabase();
-    const { data, error } = await supabase
-      .from('quotes')
-      .select(`${QUOTE_COLUMNS}, clients(${CLIENT_COLUMNS})`)
-      .order('created_at', { ascending: false })
-      .limit(500)
-      .abortSignal(controller.signal);
-
-    clearTimeout(timeoutId);
-
-    if (!error && Array.isArray(data) && data.length > 0) {
-      quotesCache = { data, ts: Date.now() };
-      return data;
+  if (isSupabasePrimaryEnabled()) {
+    try {
+      const data = await fetchAllQuotesFromSupabase();
+      if (Array.isArray(data) && data.length > 0) {
+        quotesCache = { data, ts: Date.now() };
+        return data;
+      }
+    } catch (err: any) {
+      console.warn("[dataHelper] Avviso lettura paginata quotes Supabase:", err?.message || err);
     }
-  } catch {
-    clearTimeout(timeoutId);
   }
 
   const localQuotes = getAllQuotesLocal();

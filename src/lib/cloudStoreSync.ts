@@ -2,6 +2,19 @@ import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { BUCKET_NAME, executeR2Command } from "./r2";
 import { encryptVaultJson, decryptVaultJson } from "./gcalCloudStore";
 import { getStore, saveStore, type LocalStore } from "./localDb";
+import {
+  fetchAllAppointmentsFromSupabase,
+  fetchAllExtraQuotesFromSupabase,
+  fetchAllPaymentsFromSupabase,
+  fetchAllServiceTicketsFromSupabase,
+  isSupabasePrimaryEnabled,
+  upsertAppointmentsToSupabase,
+  upsertClientsToSupabase,
+  upsertExtraQuotesToSupabase,
+  upsertPaymentsToSupabase,
+  upsertQuotesToSupabase,
+  upsertServiceTicketsToSupabase,
+} from "./supabaseDb";
 
 const STORE_VAULT_KEY = "store/data_store.enc.json";
 const HYDRATE_TTL_MS = 30_000;
@@ -14,10 +27,9 @@ function isCloudSyncDisabled(): boolean {
 }
 
 /**
- * Idrata lo store applicativo (appuntamenti, preventivi, pagamenti, ticket, blog,
- * extra_quotes, planner_notes) dal vault cifrato AES-256-GCM su Cloudflare R2.
- * Su Vercel serverless previene la perdita dati ai cold start di `/tmp/data_store.json`
- * con egress 0€ (zero consumo sulla quota 5 GB di Supabase).
+ * Idrata lo store applicativo da Supabase PostgreSQL EU (Source of Truth relazionale
+ * per appuntamenti, incassi, ticket e preventivi extra) con fallback/integrazione
+ * sul backup cifrato AES-256-GCM su Cloudflare R2 per contratti/blog/variazioni.
  */
 export async function hydrateStoreFromCloud(options?: { force?: boolean }): Promise<void> {
   if (isCloudSyncDisabled()) return;
@@ -27,46 +39,64 @@ export async function hydrateStoreFromCloud(options?: { force?: boolean }): Prom
 
   hydrateInFlight = (async () => {
     try {
-      const res = await executeR2Command<any>(
-        new GetObjectCommand({
-          Bucket: BUCKET_NAME,
-          Key: STORE_VAULT_KEY,
-        })
-      );
-      const body = await res?.Body?.transformToString?.("utf-8");
-      if (!body) {
-        lastHydratedAt = Date.now();
-        return;
+      // 1. Legge backup cifrato R2 (contratti firmati, blog, diari, fallback pre-migrazione)
+      let cloudStore: Partial<LocalStore> | null = null;
+      try {
+        const res = await executeR2Command<any>(
+          new GetObjectCommand({
+            Bucket: BUCKET_NAME,
+            Key: STORE_VAULT_KEY,
+          })
+        );
+        const body = await res?.Body?.transformToString?.("utf-8");
+        if (body) {
+          cloudStore = decryptVaultJson<Partial<LocalStore>>(JSON.parse(body));
+        }
+      } catch (err: any) {
+        if (!(err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404)) {
+          console.warn("[cloudStoreSync] Avviso idratazione R2:", err?.message || err);
+        }
       }
-      const cloudStore = decryptVaultJson<Partial<LocalStore>>(JSON.parse(body));
-      if (!cloudStore || typeof cloudStore !== "object") {
-        lastHydratedAt = Date.now();
-        return;
+
+      // 2. Legge tabelle operative primarie da Supabase PostgreSQL EU (se attive)
+      let sbAppointments = null;
+      let sbPayments = null;
+      let sbTickets = null;
+      let sbExtraQuotes = null;
+
+      if (isSupabasePrimaryEnabled()) {
+        [sbAppointments, sbPayments, sbTickets, sbExtraQuotes] = await Promise.all([
+          fetchAllAppointmentsFromSupabase().catch(() => null),
+          fetchAllPaymentsFromSupabase().catch(() => null),
+          fetchAllServiceTicketsFromSupabase().catch(() => null),
+          fetchAllExtraQuotesFromSupabase().catch(() => null),
+        ]);
       }
 
       const local = getStore();
       const merged: LocalStore = {
         ...local,
-        ...(Array.isArray(cloudStore.clients) ? { clients: cloudStore.clients } : {}),
-        ...(Array.isArray(cloudStore.quotes) ? { quotes: cloudStore.quotes } : {}),
-        ...(Array.isArray(cloudStore.signed_contracts) ? { signed_contracts: cloudStore.signed_contracts } : {}),
-        ...(Array.isArray(cloudStore.wedding_diaries) ? { wedding_diaries: cloudStore.wedding_diaries } : {}),
-        ...(Array.isArray(cloudStore.quote_changes) ? { quote_changes: cloudStore.quote_changes } : {}),
-        ...(Array.isArray(cloudStore.blog_posts) ? { blog_posts: cloudStore.blog_posts } : {}),
-        ...(Array.isArray(cloudStore.payments) ? { payments: cloudStore.payments } : {}),
-        ...(Array.isArray(cloudStore.appointments) ? { appointments: cloudStore.appointments } : {}),
-        ...(Array.isArray(cloudStore.service_tickets) ? { service_tickets: cloudStore.service_tickets } : {}),
-        ...(Array.isArray(cloudStore.extra_quotes) ? { extra_quotes: cloudStore.extra_quotes } : {}),
-        ...(Array.isArray(cloudStore.final_contracts) ? { final_contracts: cloudStore.final_contracts } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.clients) ? { clients: cloudStore.clients } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.quotes) ? { quotes: cloudStore.quotes } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.signed_contracts) ? { signed_contracts: cloudStore.signed_contracts } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.wedding_diaries) ? { wedding_diaries: cloudStore.wedding_diaries } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.quote_changes) ? { quote_changes: cloudStore.quote_changes } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.blog_posts) ? { blog_posts: cloudStore.blog_posts } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.payments) ? { payments: cloudStore.payments } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.appointments) ? { appointments: cloudStore.appointments } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.service_tickets) ? { service_tickets: cloudStore.service_tickets } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.extra_quotes) ? { extra_quotes: cloudStore.extra_quotes } : {}),
+        ...(cloudStore && Array.isArray(cloudStore.final_contracts) ? { final_contracts: cloudStore.final_contracts } : {}),
+        // Supabase EU prevale sempre sulle collezioni relazionali quando la tabella dedicata è attiva
+        ...(Array.isArray(sbAppointments) && sbAppointments.length > 0 ? { appointments: sbAppointments } : {}),
+        ...(Array.isArray(sbPayments) && sbPayments.length > 0 ? { payments: sbPayments } : {}),
+        ...(Array.isArray(sbTickets) && sbTickets.length > 0 ? { service_tickets: sbTickets } : {}),
+        ...(Array.isArray(sbExtraQuotes) && sbExtraQuotes.length > 0 ? { extra_quotes: sbExtraQuotes } : {}),
       };
       saveStore(merged);
       lastHydratedAt = Date.now();
     } catch (err: any) {
-      if (err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
-        lastHydratedAt = Date.now();
-        return;
-      }
-      console.warn("[cloudStoreSync] Avviso idratazione R2:", err?.message || err);
+      console.warn("[cloudStoreSync] Avviso idratazione cloud:", err?.message || err);
     } finally {
       hydrateInFlight = null;
     }
@@ -76,15 +106,44 @@ export async function hydrateStoreFromCloud(options?: { force?: boolean }): Prom
 }
 
 /**
- * Persiste uno snapshot completo e cifrato AES-256-GCM dello store su Cloudflare R2
- * (`store/data_store.enc.json`), garantendo persistenza GDPR su Vercel senza consumo egress Supabase.
+ * Persiste le entità relazionali su Supabase PostgreSQL EU (Source of Truth primaria)
+ * e aggiorna lo snapshot di backup cifrato AES-256-GCM GDPR su Cloudflare R2.
  */
 export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{ ok: boolean; error?: string }> {
   if (isCloudSyncDisabled()) return { ok: true };
   try {
     const store = storeOverride || getStore();
+
+    // 1. Scrittura Primaria su Supabase PostgreSQL EU in ordine FK-safe (clients -> quotes -> figlie)
+    if (isSupabasePrimaryEnabled()) {
+      try {
+        if (Array.isArray(store.clients) && store.clients.length > 0) {
+          await upsertClientsToSupabase(store.clients);
+        }
+        if (Array.isArray(store.quotes) && store.quotes.length > 0) {
+          await upsertQuotesToSupabase(store.quotes);
+        }
+        await Promise.all([
+          Array.isArray(store.appointments) && store.appointments.length > 0
+            ? upsertAppointmentsToSupabase(store.appointments)
+            : Promise.resolve(),
+          Array.isArray(store.payments) && store.payments.length > 0
+            ? upsertPaymentsToSupabase(store.payments)
+            : Promise.resolve(),
+          Array.isArray(store.service_tickets) && store.service_tickets.length > 0
+            ? upsertServiceTicketsToSupabase(store.service_tickets)
+            : Promise.resolve(),
+          Array.isArray(store.extra_quotes) && store.extra_quotes.length > 0
+            ? upsertExtraQuotesToSupabase(store.extra_quotes)
+            : Promise.resolve(),
+        ]);
+      } catch (sbErr: any) {
+        console.warn("[cloudStoreSync] Avviso scrittura primaria Supabase:", sbErr?.message || sbErr);
+      }
+    }
+
+    // 2. Backup cifrato AES-256-GCM GDPR su Cloudflare R2
     // Esclude il catalogo statico pesante e gli eventi GCal (già cifrati in gcal/sync_state.enc.json)
-    // per mantenere il payload ultra-snello e rapido.
     const {
       services_catalog: _ignoredCatalog,
       google_calendar_events: _ignoredGcalEvents,
@@ -108,8 +167,8 @@ export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{
     lastHydratedAt = Date.now();
     return { ok: true };
   } catch (err: any) {
-    console.warn("[cloudStoreSync] Avviso salvataggio cifrato R2:", err?.message || err);
-    return { ok: false, error: err?.message || "r2_write_failed" };
+    console.warn("[cloudStoreSync] Avviso salvataggio cloud:", err?.message || err);
+    return { ok: false, error: err?.message || "cloud_write_failed" };
   }
 }
 

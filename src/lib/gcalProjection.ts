@@ -2,6 +2,10 @@ import { getGCalSyncStateCloud, type GCalCloudSyncState } from "./gcalCloudStore
 import type { Appointment, GoogleCalendarEvent } from "./localDb";
 import { normalizePhoneNumber } from "./calendarSyncEngine";
 import {
+  fetchAllAppointmentsFromSupabase,
+  isSupabasePrimaryEnabled,
+} from "./supabaseDb";
+import {
   DEFAULT_UNKNOWN_CLIENT_NAME,
   extractNameFromEmail,
   formatClientCode,
@@ -179,18 +183,31 @@ function mapLocationToSpazi(loc?: GoogleCalendarEvent["location"]): {
  * con gli appuntamenti inseriti direttamente dal gestionale.
  */
 export async function getMergedRealAppointments(localAppointments: Appointment[]): Promise<Appointment[]> {
-  const gcalState = await getGCalStateCached();
+  const [gcalState, sbAppointments] = await Promise.all([
+    getGCalStateCached(),
+    isSupabasePrimaryEnabled() ? fetchAllAppointmentsFromSupabase().catch(() => null) : Promise.resolve(null),
+  ]);
   const gcalEvents = gcalState?.events || [];
   const gcalClientsById = new Map<string, any>();
   for (const c of gcalState?.clients || []) {
     if (c?.id) gcalClientsById.set(String(c.id), c);
   }
 
+  // Base primaria: Supabase `appointments` (se attiva) + appuntamenti locali deduplicati per id
+  const baseMap = new Map<string, Appointment>();
+  for (const a of sbAppointments || []) {
+    if (a?.id) baseMap.set(String(a.id), a);
+  }
+  for (const a of localAppointments || []) {
+    if (a?.id && !baseMap.has(String(a.id))) baseMap.set(String(a.id), a);
+  }
+  const baseAppointments = Array.from(baseMap.values());
+
   const todayIso = new Date().toISOString().slice(0, 10);
   const existingKeys = new Set<string>();
   const existingIds = new Set<string>();
 
-  for (const a of localAppointments || []) {
+  for (const a of baseAppointments) {
     if (!a) continue;
     if (a.id) existingIds.add(String(a.id));
     const dateKey = isoDatePart(a.dataAppuntamento);
@@ -206,6 +223,8 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
     const dataAppuntamento = isoDatePart(ev.start);
     if (!dataAppuntamento) continue;
 
+    const projectedApptId = `gcal-appt-${ev.gcal_id || ev.id}`;
+    if (existingIds.has(projectedApptId)) continue;
     // Se l'evento GCal è già collegato a un appuntamento creato dal gestionale, evita doppioni
     if (ev.tda_entity_type === "appointment" && ev.tda_entity_id && existingIds.has(ev.tda_entity_id)) {
       continue;
@@ -236,7 +255,7 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
     ].filter(Boolean);
 
     projected.push({
-      id: `gcal-appt-${ev.gcal_id || ev.id}`,
+      id: projectedApptId,
       client_id: ev.client_id ? String(ev.client_id) : undefined,
       tipo: isWedding ? "wedding" : "privato",
       sotto_tipo_evento: resolved.sottoTipo,
@@ -259,7 +278,7 @@ export async function getMergedRealAppointments(localAppointments: Appointment[]
     });
   }
 
-  return [...(localAppointments || []), ...projected].sort((a, b) =>
+  return [...baseAppointments, ...projected].sort((a, b) =>
     String(b.dataAppuntamento || "").localeCompare(String(a.dataAppuntamento || ""))
   );
 }
@@ -348,35 +367,73 @@ export async function getMergedRealQuotes(existingQuotes: any[]): Promise<any[]>
     if (c?.id) gcalClientsById.set(String(c.id), c);
   }
 
-  const existingIds = new Set<string>();
-  const existingGcalIds = new Set<string>();
+  // Copia mutabile per arricchire eventuali record Supabase base (senza colonne estese) senza mai duplicarli
+  const mergedExisting = (existingQuotes || []).filter((q) => q && q.id).map((q) => ({ ...q }));
+  const existingById = new Map<string, number>();
+  const existingByGcalId = new Map<string, number>();
   const existingDatePhone = new Set<string>();
 
-  for (const q of existingQuotes || []) {
-    if (!q?.id) continue;
-    existingIds.add(String(q.id));
-    if (q.gcal_id) existingGcalIds.add(String(q.gcal_id));
+  mergedExisting.forEach((q, idx) => {
+    const idStr = String(q.id);
+    existingById.set(idStr, idx);
+    if (q.gcal_id) existingByGcalId.set(String(q.gcal_id), idx);
+    if (idStr.startsWith("gcal-ev-")) {
+      existingByGcalId.set(idStr.slice("gcal-ev-".length), idx);
+    }
     const dateKey = isoDatePart(q.data_evento);
     const phoneKey = normalizePhoneNumber(q?.clients?.telefono || q?.telefono);
     if (dateKey && phoneKey) existingDatePhone.add(`${dateKey}:${phoneKey}`);
-  }
+  });
 
   const projected: any[] = [];
   for (const ev of gcalEvents) {
     if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") continue;
     const dataEvento = isoDatePart(ev.start);
     if (!dataEvento) continue;
-    if (ev.gcal_id && existingGcalIds.has(String(ev.gcal_id))) continue;
-    if (ev.tda_entity_id && existingIds.has(String(ev.tda_entity_id))) continue;
 
+    const gcalId = String(ev.gcal_id || ev.id || "").trim();
+    const projectedId = `gcal-ev-${gcalId}`;
     const linkedClient = ev.client_id ? gcalClientsById.get(String(ev.client_id)) : null;
+
+    // Controlla se l'evento è GIA' presente su Supabase `public.quotes` (evita al 100% i doppioni!)
+    const matchIdx =
+      existingById.get(projectedId) ??
+      (ev.tda_entity_id ? existingById.get(String(ev.tda_entity_id)) : undefined) ??
+      (gcalId ? existingByGcalId.get(gcalId) : undefined);
+
+    if (matchIdx !== undefined) {
+      // Arricchisce in place eventuali metadati GCal non presenti sullo schema base Supabase,
+      // preservando rigorosamente tutti i dati economici e di contratto di Supabase!
+      const baseQ = mergedExisting[matchIdx];
+      const rich = projectGCalEventToQuote(ev, baseQ.clients || linkedClient);
+      mergedExisting[matchIdx] = {
+        ...rich,
+        ...baseQ,
+        codice_evento: baseQ.codice_evento || rich.codice_evento,
+        contract_code: baseQ.contract_code || rich.contract_code,
+        sotto_tipo_evento: baseQ.sotto_tipo_evento || rich.sotto_tipo_evento,
+        gcal_id: baseQ.gcal_id || rich.gcal_id,
+        calendar_name: baseQ.calendar_name || rich.calendar_name,
+        gcal_raw_summary: baseQ.gcal_raw_summary || rich.gcal_raw_summary,
+        acconto_nota: baseQ.acconto_nota || rich.acconto_nota,
+        rito_nota: baseQ.rito_nota || rich.rito_nota,
+        note_pulite: baseQ.note_pulite || rich.note_pulite,
+        note_visita_segreteria: baseQ.note_visita_segreteria || rich.note_visita_segreteria,
+        titolo: baseQ.titolo || rich.titolo,
+        is_amici: baseQ.is_amici ?? rich.is_amici,
+        is_option_deadline: baseQ.is_option_deadline ?? rich.is_option_deadline,
+        clients: baseQ.clients || rich.clients,
+      };
+      continue;
+    }
+
     const normPhone = normalizePhoneNumber(ev.client_telefono || linkedClient?.telefono);
     if (normPhone && existingDatePhone.has(`${dataEvento}:${normPhone}`)) continue;
 
     projected.push(projectGCalEventToQuote(ev, linkedClient));
   }
 
-  return [...(existingQuotes || []), ...projected];
+  return [...mergedExisting, ...projected];
 }
 
 /** Trova un singolo evento proiettato da Google Calendar per ID (`gcal-ev-...` o `gcal-...`). */

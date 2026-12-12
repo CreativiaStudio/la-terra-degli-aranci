@@ -4,7 +4,7 @@ import {
   getAllWeddingDiariesLocal,
   getLocalStore,
 } from "@/lib/localDb";
-import { getQuotesFast } from "@/lib/dataHelper";
+import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import {
@@ -21,9 +21,10 @@ export const fetchCache = "force-no-store";
 export default async function PlannerPage() {
   await hydrateStoreFromCloud();
   const diaries = getAllWeddingDiariesLocal();
-  const [appointments, quotesBase, openDayData, gcalClientsData] = await Promise.all([
+  const [appointments, quotesBase, supabaseClients, openDayData, gcalClientsData] = await Promise.all([
     getMergedRealAppointments(getAllAppointmentsLocal()),
     getQuotesFast().catch(() => []),
+    getClientsFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
     getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
   ]);
@@ -31,7 +32,7 @@ export default async function PlannerPage() {
   const tickets = getAllServiceTicketsLocal();
 
   const clientMap = new Map<string, { id: string; nome: string; cognome: string; email: string; telefono: string }>();
-  for (const c of [...(getLocalStore().clients || []), ...(gcalClientsData?.clients || [])]) {
+  for (const c of [...(supabaseClients || []), ...(getLocalStore().clients || []), ...(gcalClientsData?.clients || [])]) {
     if (c && c.id && !clientMap.has(String(c.id))) {
       clientMap.set(String(c.id), {
         id: String(c.id),

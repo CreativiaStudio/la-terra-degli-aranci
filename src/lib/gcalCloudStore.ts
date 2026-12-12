@@ -11,6 +11,12 @@ import {
   type GoogleCalendarAuth,
   type GoogleCalendarEvent,
 } from "./localDb";
+import {
+  fetchAllClientsFromSupabase,
+  isSupabasePrimaryEnabled,
+  readGCalStateFromSupabase,
+  syncGCalStateToSupabase,
+} from "./supabaseDb";
 
 const GCAL_AUTH_KEY = "gcal/auth.enc.json";
 const GCAL_STATE_KEY = "gcal/sync_state.enc.json";
@@ -264,17 +270,70 @@ export async function clearGCalAuthCloud(): Promise<void> {
   await saveGCalAuthCloud({ connected: false });
 }
 
+function mergeClientsWithSupabasePrimary(r2Clients: any[], sbClients: any[]): any[] {
+  if (!Array.isArray(sbClients) || sbClients.length === 0) return r2Clients || [];
+  const merged = new Map<string, any>();
+  for (const c of r2Clients || []) {
+    if (c?.id) merged.set(String(c.id), c);
+  }
+  // Supabase è la Source of Truth primaria: i dati anagrafici salvati in PostgreSQL prevalgono sul backup R2
+  for (const sc of sbClients) {
+    if (!sc?.id) continue;
+    const cid = String(sc.id);
+    const prev = merged.get(cid);
+    if (!prev) {
+      merged.set(cid, sc);
+    } else {
+      const mergedTags = Array.from(
+        new Set([
+          ...(Array.isArray(prev.tags) ? prev.tags : []),
+          ...(Array.isArray(sc.tags) ? sc.tags : []),
+        ])
+      );
+      merged.set(cid, {
+        ...prev,
+        ...sc,
+        tags: mergedTags,
+      });
+    }
+  }
+  return Array.from(merged.values());
+}
+
 async function readGCalSyncStateUnlocked(): Promise<GCalCloudSyncState> {
   if (isLocalOnlyMode()) {
     return buildStateFromLocal();
   }
-  const cloudState = await readEncryptedFromR2<GCalCloudSyncState>(GCAL_STATE_KEY);
+
+  // 1. Source of Truth Primaria: Supabase PostgreSQL (attiva appena `gcal_events` è popolata)
+  if (isSupabasePrimaryEnabled()) {
+    try {
+      const sbState = await readGCalStateFromSupabase();
+      if (sbState && sbState.events.length > 0) {
+        saveGoogleCalendarEventsLocal(sbState.events);
+        return sbState;
+      }
+    } catch (err: any) {
+      console.warn("[gcalCloudStore] Avviso lettura primaria Supabase, uso fallback backup R2:", err?.message || err);
+    }
+  }
+
+  // 2. Fallback / Modalità Bridge: legge lo snapshot cifrato GDPR su R2 fondendolo con i `clients` live di Supabase
+  const [cloudState, sbClients] = await Promise.all([
+    readEncryptedFromR2<GCalCloudSyncState>(GCAL_STATE_KEY),
+    isSupabasePrimaryEnabled() ? fetchAllClientsFromSupabase().catch(() => []) : Promise.resolve([]),
+  ]);
+
   if (cloudState && typeof cloudState === "object") {
+    const mergedClients = mergeClientsWithSupabasePrimary(
+      Array.isArray(cloudState.clients) ? cloudState.clients : [],
+      sbClients
+    );
     const normalized: GCalCloudSyncState = {
       version: 1,
       updatedAt: cloudState.updatedAt || new Date().toISOString(),
       events: Array.isArray(cloudState.events) ? cloudState.events : [],
-      clients: Array.isArray(cloudState.clients) ? cloudState.clients : [],
+      clients: mergedClients,
       syncLinks:
         cloudState.syncLinks && typeof cloudState.syncLinks === "object"
           ? cloudState.syncLinks
@@ -298,6 +357,18 @@ async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<vo
   };
   mirrorStateToLocal(normalized);
   if (!isLocalOnlyMode()) {
+    // 1. Scrittura Primaria ACID su Supabase PostgreSQL EU (clienti -> eventi/quotes -> appuntamenti -> gcal_events)
+    if (isSupabasePrimaryEnabled()) {
+      try {
+        const sbReport = await syncGCalStateToSupabase(normalized);
+        if (!sbReport.ok && sbReport.errors.length > 0) {
+          console.warn("[gcalCloudStore] Avvisi parziali sync Supabase:", sbReport.errors.slice(0, 3).join(" | "));
+        }
+      } catch (err: any) {
+        console.warn("[gcalCloudStore] Avviso scrittura primaria Supabase:", err?.message || err);
+      }
+    }
+    // 2. Backup cifrato AES-256-GCM GDPR su Cloudflare R2
     await writeEncryptedToR2(GCAL_STATE_KEY, normalized);
   }
 }

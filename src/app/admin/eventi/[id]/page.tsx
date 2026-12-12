@@ -34,13 +34,31 @@ async function findQuote(id: string) {
     return { ...found, clients: client };
   }
 
-  // Fallback Supabase
+  // Source of Truth primaria: Supabase `public.quotes` (con arricchimento metadati GCal per eventi `gcal-ev-...`)
   try {
     const fastQuotes = await getQuotesFast();
     const sbFound =
       fastQuotes.find((q: any) => String(q.id).toLowerCase() === search) ||
       fastQuotes.find((q: any) => String(q.id).toLowerCase().startsWith(search));
     if (sbFound) {
+      if (String(sbFound.id).startsWith("gcal-ev-") || sbFound.gcal_id) {
+        const gcalMeta = await findProjectedGCalQuoteById(String(sbFound.id)).catch(() => null);
+        if (gcalMeta) {
+          return {
+            ...gcalMeta,
+            ...sbFound,
+            codice_evento: sbFound.codice_evento || gcalMeta.codice_evento,
+            contract_code: sbFound.contract_code || gcalMeta.contract_code,
+            sotto_tipo_evento: sbFound.sotto_tipo_evento || gcalMeta.sotto_tipo_evento,
+            gcal_raw_summary: sbFound.gcal_raw_summary || gcalMeta.gcal_raw_summary,
+            acconto_nota: sbFound.acconto_nota || gcalMeta.acconto_nota,
+            rito_nota: sbFound.rito_nota || gcalMeta.rito_nota,
+            note_pulite: sbFound.note_pulite || gcalMeta.note_pulite,
+            note_visita_segreteria: sbFound.note_visita_segreteria || gcalMeta.note_visita_segreteria,
+            clients: sbFound.clients || gcalMeta.clients,
+          };
+        }
+      }
       return sbFound;
     }
   } catch {
@@ -118,8 +136,9 @@ export default async function EventRegiaPage({
   const stage = deriveEventStage(quote, { today, isSigned });
   const hasPendingOption = pendingChanges.length > 0 || Boolean((quote as any).opzione?.attiva);
 
-  // Proiezione minimale di tutte le quote (locali + eventi reali GCal) per la verifica conflitti.
-  const allRealQuotes = await getMergedRealQuotes(getAllQuotesLocal());
+  // Proiezione minimale di tutte le quote (Supabase + locali + eventi reali GCal) per la verifica conflitti.
+  const baseQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
+  const allRealQuotes = await getMergedRealQuotes(baseQuotes);
   const conflictQuotes = allRealQuotes.map((q: any) => ({
     id: q.id,
     data_evento: q.data_evento,
