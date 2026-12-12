@@ -164,3 +164,29 @@ export function formatFormulaConcessione(
 ): string {
   return applyPlaceholders(getFormulaConcessione(tipo, lang), values);
 }
+
+/* ------------------------------------------------------------------ */
+/* Clausola Allergie Alimentari Gravi (Art. 4-ter) & Eventi Elastici   */
+/* ------------------------------------------------------------------ */
+
+export const ELASTIC_EVENT_PRESETS = [
+  "Comunione",
+  "Battesimo",
+  "18 Anni",
+  "Laurea",
+  "Anniversario",
+  "Festa Aziendale",
+  "Cena di Gala",
+  "Evento Privato",
+] as const;
+
+/**
+ * Bozza prudenziale predisposta su indicazione Direzione (da confermare definitivamente
+ * in call): la struttura gestisce solo intolleranze lievi segnalate in anticipo e NON
+ * dispone di cucina separata autorizzata per allergie alimentari gravi o rischio contaminazioni.
+ */
+export const DEFAULT_SEVERE_ALLERGY_CLAUSE_IT =
+  "Il Cliente/Conduttore prende atto e accetta espressamente che la cucina de La Terra degli Aranci, gestita da Iovino Banqueting S.r.l., non dispone di ambienti, linee o attrezzature dedicate e separate per la preparazione di pasti privi di contaminazione crociata. La Direzione accoglie con cura le segnalazioni relative a preferenze alimentari o intolleranze lievi comunicate per iscritto almeno 10 giorni prima dell'evento, ma non garantisce l'idoneità dei pasti per ospiti affetti da allergie alimentari gravi o a rischio anafilattico, per i quali il Cliente si impegna a informare preventivamente gli interessati sollevando Santo Stefano S.r.l. e Iovino Banqueting S.r.l. da ogni responsabilità.";
+
+export const DEFAULT_SEVERE_ALLERGY_CLAUSE_EN =
+  "The Client/Lessee expressly acknowledges and agrees that the kitchen of La Terra degli Aranci, operated by Iovino Banqueting S.r.l., does not have separate dedicated facilities or equipment to guarantee the absence of cross-contamination. Mild food intolerances and dietary preferences communicated in writing at least 10 days prior to the event are handled with care; however, the venue cannot guarantee meal suitability for guests with severe or life-threatening food allergies, and the Client undertakes to inform such guests accordingly, releasing Santo Stefano S.r.l. and Iovino Banqueting S.r.l. from any liability.";

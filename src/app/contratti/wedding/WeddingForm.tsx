@@ -9,6 +9,7 @@ import FormulaBadge, { parseSpazi } from "@/components/FormulaBadge";
 import ContractPaymentsSection from "@/components/ContractPaymentsSection";
 import ContractServicesAnnex from "@/components/ContractServicesAnnex";
 import { normalizeEventDateTime, formatItalianDate, turnoLabel, derivePaymentDates, sanitizeDraft } from "@/lib/contractPayments";
+import { DEFAULT_SEVERE_ALLERGY_CLAUSE_IT, DEFAULT_SEVERE_ALLERGY_CLAUSE_EN } from "@/lib/contractMeta";
 
 export default function WeddingForm({ initialPrezzo, initialPreventivo, initialData, initialSig }: { initialPrezzo: string, initialPreventivo: string, initialData?: any, initialSig?: string }) {
   const [lang, setLang] = useState<"it" | "en">("it");
@@ -408,7 +409,10 @@ export default function WeddingForm({ initialPrezzo, initialPreventivo, initialD
       datiCliente: {
         ...data,
         giorno_ed_ora_evento: data.data_evento,
-        residenza: data.citta_di_residenza
+        residenza: data.citta_di_residenza,
+        clausola_allergie:
+          initialData?.clausola_allergie ||
+          (lang === "en" ? DEFAULT_SEVERE_ALLERGY_CLAUSE_EN : DEFAULT_SEVERE_ALLERGY_CLAUSE_IT),
       },
       firma_disegnata: firmaContratto,
       firma_disegnata_clausole: firmaClausole
@@ -698,6 +702,30 @@ export default function WeddingForm({ initialPrezzo, initialPreventivo, initialD
         </div>
 
         <ContractServicesAnnex lang={lang} />
+
+        {/* Art. 4-ter — Clausola Allergie Alimentari Gravi */}
+        <div
+          style={{
+            marginTop: "1.5rem",
+            padding: "1.1rem 1.25rem",
+            borderRadius: "10px",
+            background: "#fff8f6",
+            border: "1px solid #f5c2b8",
+            fontSize: "0.88rem",
+            lineHeight: 1.55,
+            color: "#514d48",
+          }}
+        >
+          <div style={{ fontWeight: 700, color: "#991b1b", marginBottom: "0.4rem" }}>
+            {lang === "en"
+              ? "Art. 4-ter — Food Intolerances & Severe Allergies Notice"
+              : "Art. 4-ter — Intolleranze Alimentari ed Esclusione Allergie Gravi"}
+          </div>
+          <p style={{ margin: 0 }}>
+            {initialData?.clausola_allergie ||
+              (lang === "en" ? DEFAULT_SEVERE_ALLERGY_CLAUSE_EN : DEFAULT_SEVERE_ALLERGY_CLAUSE_IT)}
+          </p>
+        </div>
 
         <SignaturePad label={t.sig_contratto} onEnd={setFirmaContratto} initialData={firmaContratto} />
         

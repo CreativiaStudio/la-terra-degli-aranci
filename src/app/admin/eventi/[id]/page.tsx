@@ -13,6 +13,8 @@ import {
 } from "@/lib/localDb";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
+import { getPlannerNotesMapServer, type PlannerNotesMap } from "@/app/planner/actions";
+import { getCoccolaLogsForQuoteServer } from "./actions";
 import EventRegiaClient from "./EventRegiaClient";
 
 export const dynamic = "force-dynamic";
@@ -137,8 +139,13 @@ export default async function EventRegiaPage({
   const hasPendingOption = pendingChanges.length > 0 || Boolean((quote as any).opzione?.attiva);
 
   // Proiezione minimale di tutte le quote (Supabase + locali + eventi reali GCal) per la verifica conflitti.
-  const baseQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
+  const [baseQuotes, plannerNotesMap, coccolaLogs] = await Promise.all([
+    getQuotesFast().catch(() => getAllQuotesLocal()),
+    getPlannerNotesMapServer().catch((): PlannerNotesMap => ({})),
+    getCoccolaLogsForQuoteServer(String(quote.id || "")).catch(() => []),
+  ]);
   const allRealQuotes = await getMergedRealQuotes(baseQuotes);
+  const plannerNoteEntry = plannerNotesMap[String(quote.id || "")] || null;
   const conflictQuotes = allRealQuotes.map((q: any) => ({
     id: q.id,
     data_evento: q.data_evento,
@@ -173,6 +180,8 @@ export default async function EventRegiaPage({
       isSigned={isSigned}
       hasPendingOption={hasPendingOption}
       initialTab={initialTab}
+      plannerNoteEntry={plannerNoteEntry}
+      initialCoccolaLogs={coccolaLogs}
     />
   );
 }

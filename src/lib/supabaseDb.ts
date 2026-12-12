@@ -1501,3 +1501,53 @@ export async function getSupabasePrimaryHealth(): Promise<{
 
   return { enabled, online: true, capabilities, counts };
 }
+
+/* ------------------------------------------------------------------ */
+/* Persistenza JSONB condivisa su `public.gcal_sync_meta` (Note Planner, Coccola) */
+/* ------------------------------------------------------------------ */
+
+export async function readMetaPayloadFromSupabase<T = Record<string, any>>(
+  key: string
+): Promise<T | null> {
+  if (!key || !isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return null;
+  try {
+    const supabase = getClient();
+    const { data, error } = await supabase
+      .from("gcal_sync_meta")
+      .select("payload")
+      .eq("key", key)
+      .maybeSingle();
+    if (error || !data) return null;
+    return (data.payload ?? null) as T | null;
+  } catch (err: any) {
+    console.warn(`[supabaseDb] Avviso lettura meta '${key}':`, err?.message || err);
+    return null;
+  }
+}
+
+export async function writeMetaPayloadToSupabase(
+  key: string,
+  payload: unknown
+): Promise<{ ok: boolean; error?: string }> {
+  if (!key || !isSupabasePrimaryEnabled()) return { ok: true };
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return { ok: false, error: "gcal_sync_meta_unavailable" };
+  try {
+    const supabase = getClient();
+    const { error } = await supabase.from("gcal_sync_meta").upsert(
+      {
+        key,
+        payload,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "key" }
+    );
+    if (error) return { ok: false, error: error.message };
+    invalidateSupabaseDbCache("gcal_sync_meta");
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "meta_write_failed" };
+  }
+}

@@ -75,6 +75,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ [
     sposera_cognome: matchingQuote?.clients?.sposera_cognome || matchingQuote?.clients?.partnerCognome || "",
     data_evento: dataEvento,
     turno,
+    clausola_allergie: (matchingQuote as any)?.clausola_allergie || "",
     tipo_esclusiva: (matchingQuote as any)?.tipo_esclusiva || "",
     spazi_riservati: (matchingQuote as any)?.spazi_riservati || (matchingQuote as any)?.spazi_selezionati || [],
     data_anticipo: paymentDates.dataAnticipo,

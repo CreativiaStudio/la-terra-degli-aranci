@@ -1004,8 +1004,8 @@ export async function syncGoogleCalendarLive(options?: {
   }
 
   const now = new Date();
-  // Finestra 12 mesi indietro + 3 anni avanti per preservare la storia completa (es. visita estiva -> contratto invernale -> evento)
-  const timeMin = addDaysIso(now, -365);
+  // Finestra 4 anni indietro + 3 anni avanti per importare tutto lo storico clienti nel CRM Club TDA
+  const timeMin = addDaysIso(now, -365 * 4);
   const timeMax = addDaysIso(now, 365 * 3);
 
   const allItems: GoogleCalendarApiEvent[] = [];

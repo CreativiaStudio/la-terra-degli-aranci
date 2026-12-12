@@ -23,7 +23,14 @@ import {
   isDiaryFieldFilled,
 } from "@/app/cliente/components/weddingDiaryFields";
 import { recordPaymentAction, cancelPaymentAction } from "@/app/admin/cassa/paymentActions";
-import { rescheduleEventAction, updateServiceTicketStatusAction } from "./actions";
+import { savePlannerNoteAction, type PlannerNoteEntry } from "@/app/planner/actions";
+import {
+  rescheduleEventAction,
+  updateServiceTicketStatusAction,
+  logCoccolaSentAction,
+  type CoccolaLogEntry,
+  type CoccolaTemplateKey,
+} from "./actions";
 
 /* ------------------------------------------------------------------ */
 /* Props & costanti                                                    */
@@ -43,6 +50,8 @@ interface EventRegiaClientProps {
   isSigned: boolean;
   hasPendingOption: boolean;
   initialTab: TabKey;
+  plannerNoteEntry?: PlannerNoteEntry | null;
+  initialCoccolaLogs?: CoccolaLogEntry[];
 }
 
 type TabKey = "panoramica" | "servizi" | "ticket" | "cassa" | "diario" | "ospiti";
@@ -129,6 +138,8 @@ export default function EventRegiaClient({
   isSigned,
   hasPendingOption,
   initialTab,
+  plannerNoteEntry = null,
+  initialCoccolaLogs = [],
 }: EventRegiaClientProps) {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>(initialTab);
@@ -756,7 +767,16 @@ export default function EventRegiaClient({
       </nav>
 
       <main style={{ paddingBottom: "3rem" }}>
-        {tab === "panoramica" && <PanoramicaTab quote={quote} client={client} changes={changes} payments={validPayments} />}
+        {tab === "panoramica" && (
+          <PanoramicaTab
+            quote={quote}
+            client={client}
+            changes={changes}
+            payments={validPayments}
+            plannerNoteEntry={plannerNoteEntry}
+            initialCoccolaLogs={initialCoccolaLogs}
+          />
+        )}
         {tab === "servizi" && (
           <ServiziTab
             quote={quote}
@@ -1052,9 +1072,118 @@ function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
 /* Tab: Panoramica                                                     */
 /* ------------------------------------------------------------------ */
 
-function PanoramicaTab({ quote, client, changes, payments }: { quote: Quote; client: any; changes: QuoteChange[]; payments: Payment[] }) {
+function PanoramicaTab({
+  quote,
+  client,
+  changes,
+  payments,
+  plannerNoteEntry,
+  initialCoccolaLogs,
+}: {
+  quote: Quote;
+  client: any;
+  changes: QuoteChange[];
+  payments: Payment[];
+  plannerNoteEntry: PlannerNoteEntry | null;
+  initialCoccolaLogs: CoccolaLogEntry[];
+}) {
+  const quoteId = String(quote.id ?? "");
   const spazi = Array.isArray((quote as any).spazi_riservati) ? (quote as any).spazi_riservati : [];
   const noteVisita = String((quote as any).note_visita_segreteria ?? "");
+
+  // Note condivise Wedding Planner (Ilaria Pellegrino <-> Direzione) su Supabase EU
+  const [plannerNote, setPlannerNote] = useState(plannerNoteEntry?.note || "");
+  const [plannerAuthor, setPlannerAuthor] = useState(plannerNoteEntry?.author || "");
+  const [plannerUpdatedAt, setPlannerUpdatedAt] = useState(plannerNoteEntry?.updatedAt || "");
+  const [savingPlannerNote, setSavingPlannerNote] = useState(false);
+  const [plannerNoteSaved, setPlannerNoteSaved] = useState(false);
+
+  const handleSavePlannerNote = async () => {
+    if (!quoteId || savingPlannerNote) return;
+    setSavingPlannerNote(true);
+    try {
+      const res = await savePlannerNoteAction({
+        quoteId,
+        note: plannerNote,
+        author: "Direzione TDA (condiviso con Ilaria Pellegrino)",
+      });
+      if (res.success && res.entry) {
+        setPlannerAuthor(res.entry.author);
+        setPlannerUpdatedAt(res.entry.updatedAt);
+        setPlannerNoteSaved(true);
+        setTimeout(() => setPlannerNoteSaved(false), 3000);
+      }
+    } finally {
+      setSavingPlannerNote(false);
+    }
+  };
+
+  // Automazioni "Coccola Cliente" (Pre & Post Evento)
+  const clientFirstName = String(client.nome || "").trim() || "Gentili Ospiti";
+  const partnerName = String(client.sposera_nome || client.partner || "").trim();
+  const saluto = partnerName ? `${clientFirstName} e ${partnerName}` : clientFirstName;
+  const dataLabel = formatDate(quote.data_evento);
+  const cleanPhone = digitsOnly(client.telefono).replace(/^\+/, "");
+  const waPhone = cleanPhone.startsWith("39") ? cleanPhone : cleanPhone ? `39${cleanPhone}` : "";
+  const clientEmail = String(client.email || "").trim();
+  const clientPortalUrl = `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(quoteId)}`;
+  const storicoPortalUrl = `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(quoteId)}&mode=storico`;
+
+  const coccolaTemplates: Array<{
+    key: CoccolaTemplateKey;
+    label: string;
+    phase: string;
+    subject: string;
+    body: string;
+  }> = [
+    {
+      key: "conferma_visita",
+      label: "1. Conferma Appuntamento / Benvenuto",
+      phase: "Pre-Visita",
+      subject: "Vi aspettiamo a La Terra degli Aranci — Conferma incontro",
+      body: `Gentili ${saluto}, siamo felici di accogliervi a La Terra degli Aranci (Piazzetta S. Stefano 7, Napoli) per accompagnarvi tra i nostri giardini e ascoltare i desideri per il vostro evento${dataLabel !== "—" ? ` (${dataLabel})` : ""}. Per qualsiasi esigenza potete risponderci direttamente qui. A presto, la Direzione de La Terra degli Aranci.`,
+    },
+    {
+      key: "promemoria_30gg",
+      label: "2. Promemoria -30gg (Diary & Intolleranze)",
+      phase: "-30 Giorni",
+      subject: `Manca un mese al vostro evento (${dataLabel}) — La Terra degli Aranci`,
+      body: `Cari ${saluto}, manca ormai un mese al vostro grande giorno (${dataLabel})! Vi invitiamo a completare le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Wedding Planner Ilaria Pellegrino e la Wedding Coordinator Rosaria sono a vostra disposizione per ogni dettaglio.`,
+    },
+    {
+      key: "promemoria_10gg",
+      label: "3. Promemoria -10gg (Allegato B & Saldo)",
+      phase: "-10 Giorni",
+      subject: `Ultime definizioni a -10 giorni (${dataLabel}) — La Terra degli Aranci`,
+      body: `Cari ${saluto}, ci avviciniamo al ${dataLabel}! Per finalizzare la regia di cucina e allestimenti vi chiediamo di confermare il numero definitivo degli ospiti e l'Allegato B dei servizi extra nella vostra Area Riservata (${clientPortalUrl}). Grazie di cuore, Direzione La Terra degli Aranci.`,
+    },
+    {
+      key: "ringraziamento_post",
+      label: "4. Ringraziamento Post-Evento & Recensione",
+      phase: "Post-Evento · Club Storico",
+      subject: "Grazie per aver festeggiato con noi — La Terra degli Aranci",
+      body: `Cari ${saluto}, grazie di cuore per aver scelto La Terra degli Aranci per un momento così speciale! Speriamo che ogni istante nei nostri giardini resti nel vostro cuore. Se vi fa piacere lasciarci una recensione su Google ne saremmo felicissimi: https://g.page/r/laterradegliaranci/review\n\nInoltre il vostro accesso al Club Storico TDA (${storicoPortalUrl}) è attivo con prelazione di 48h per i nostri eventi esclusivi in villa. Un caro abbraccio, Ing. Roberto Sola & tutto lo Staff.`,
+    },
+  ];
+
+  const [selectedCoccola, setSelectedCoccola] = useState<CoccolaTemplateKey>("ringraziamento_post");
+  const activeTemplate = coccolaTemplates.find((t) => t.key === selectedCoccola) || coccolaTemplates[0];
+  const [coccolaText, setCoccolaText] = useState(activeTemplate.body);
+  const [coccolaLogs, setCoccolaLogs] = useState<CoccolaLogEntry[]>(initialCoccolaLogs);
+  const [coccolaCopied, setCoccolaCopied] = useState(false);
+
+  const handleSelectCoccola = (key: CoccolaTemplateKey) => {
+    setSelectedCoccola(key);
+    const tpl = coccolaTemplates.find((t) => t.key === key);
+    if (tpl) setCoccolaText(tpl.body);
+  };
+
+  const trackCoccola = async (channel: "whatsapp" | "email" | "copiato") => {
+    const res = await logCoccolaSentAction({ quoteId, templateKey: selectedCoccola, channel }).catch(() => null);
+    if (res?.success && res.entry) {
+      setCoccolaLogs((prev) => [res.entry!, ...prev]);
+    }
+  };
 
   const timeline = [
     ...changes.map((c: any) => ({
@@ -1070,6 +1199,7 @@ function PanoramicaTab({ quote, client, changes, payments }: { quote: Quote; cli
   ].sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
 
   return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.2rem" }}>
       <Panel title="Anagrafica Clienti" icon="👤">
         <InfoRow label="Nome e cognome" value={`${client.nome ?? "—"} ${client.cognome ?? ""}`} />
@@ -1125,6 +1255,131 @@ function PanoramicaTab({ quote, client, changes, payments }: { quote: Quote; cli
           <p style={{ color: "#9a948c", margin: 0 }}>Nessuna attività registrata.</p>
         )}
       </Panel>
+    </div>
+
+    {/* Note Condivise Wedding Planner (Ilaria Pellegrino <-> Direzione) su Supabase */}
+    <Panel title="Note Condivise Wedding Planner (Ilaria Pellegrino ↔ Direzione)" icon="📝">
+      <div style={{ fontSize: "0.82rem", color: "#6a6764", marginBottom: "0.65rem" }}>
+        Sincronizzate in tempo reale su <strong>Supabase EU</strong> tra la vista <code>/planner</code> di <strong>Ilaria Pellegrino</strong> (Wedding Planner) e la Direzione / Wedding Coordinator <strong>Rosaria</strong>.
+        {plannerUpdatedAt && (
+          <span style={{ marginLeft: "0.5rem", color: "#7c3aed", fontWeight: 600 }}>
+            · Ultimo aggiornamento: {formatDate(plannerUpdatedAt)} ({plannerAuthor || "Planner"})
+          </span>
+        )}
+      </div>
+      <textarea
+        rows={3}
+        value={plannerNote}
+        onChange={(e) => setPlannerNote(e.target.value)}
+        placeholder="Nessuna nota inserita da Ilaria Pellegrino. Puoi scrivere qui una direttiva operativa visibile subito nella sua dashboard..."
+        style={{ ...inputStyle, resize: "vertical", marginBottom: "0.7rem" }}
+      />
+      <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+        <ActionButton primary onClick={handleSavePlannerNote} disabled={savingPlannerNote}>
+          {savingPlannerNote ? "Salvataggio..." : "💾 Salva Nota Condivisa"}
+        </ActionButton>
+        {plannerNoteSaved && (
+          <span style={{ fontSize: "0.84rem", fontWeight: 700, color: "#15803d" }}>
+            ✅ Nota sincronizzata su Supabase con la vista di Ilaria Pellegrino!
+          </span>
+        )}
+      </div>
+    </Panel>
+
+    {/* Modulo Automazioni "Coccola Cliente" Pre- & Post-Evento */}
+    <Panel title="Automazioni «Coccola Cliente» (Pre-Visita, Promemoria & Post-Evento)" icon="💌">
+      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "1rem" }}>
+        {coccolaTemplates.map((tpl) => {
+          const active = selectedCoccola === tpl.key;
+          const sentCount = coccolaLogs.filter((l) => l.templateKey === tpl.key).length;
+          return (
+            <button
+              key={tpl.key}
+              type="button"
+              onClick={() => handleSelectCoccola(tpl.key)}
+              style={{
+                padding: "0.5rem 0.85rem",
+                borderRadius: "10px",
+                border: active ? "1.5px solid #e58c2c" : "1px solid #e6e1d8",
+                background: active ? "#fff7ed" : "#faf9f7",
+                color: active ? "#9a3412" : "#514d48",
+                fontWeight: active ? 700 : 600,
+                fontSize: "0.82rem",
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              {tpl.label} {sentCount > 0 ? `✅(${sentCount})` : ""}
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ marginBottom: "0.75rem" }}>
+        <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "#8a847c", textTransform: "uppercase", marginBottom: "0.3rem" }}>
+          Anteprima messaggio personalizzato ({activeTemplate.phase}) — modificabile prima dell&apos;invio
+        </div>
+        <textarea
+          rows={4}
+          value={coccolaText}
+          onChange={(e) => setCoccolaText(e.target.value)}
+          style={{ ...inputStyle, resize: "vertical", lineHeight: 1.5 }}
+        />
+      </div>
+
+      <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center" }}>
+        <a
+          href={waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(coccolaText)}` : `https://wa.me/?text=${encodeURIComponent(coccolaText)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => trackCoccola("whatsapp")}
+          style={{ ...actionLinkStyle, background: "#15803d", color: "#fff", border: "none" }}
+        >
+          💬 Invia su WhatsApp
+        </a>
+
+        <a
+          href={`mailto:${encodeURIComponent(clientEmail)}?subject=${encodeURIComponent(activeTemplate.subject)}&body=${encodeURIComponent(coccolaText)}`}
+          onClick={() => trackCoccola("email")}
+          style={{ ...actionLinkStyle, background: "#1e1b18", color: "#f6c177", border: "none" }}
+        >
+          ✉️ Apri Email
+        </a>
+
+        <ActionButton
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(coccolaText);
+              setCoccolaCopied(true);
+              setTimeout(() => setCoccolaCopied(false), 2500);
+              await trackCoccola("copiato");
+            } catch {
+              // ignore
+            }
+          }}
+        >
+          {coccolaCopied ? "✅ Copiato & Registrato" : "📋 Copia Testo"}
+        </ActionButton>
+
+        <Link
+          href={`/cliente?id=${encodeURIComponent(quoteId)}&mode=storico`}
+          target="_blank"
+          style={{ ...actionLinkStyle, background: "#fffbeb", borderColor: "#fcd34d", color: "#92400e" }}
+        >
+          🏆 Anteprima Club Storico Sposi →
+        </Link>
+      </div>
+
+      {coccolaLogs.length > 0 && (
+        <div style={{ marginTop: "1rem", paddingTop: "0.8rem", borderTop: "1px dashed #e6e1d8", fontSize: "0.8rem", color: "#6a6764" }}>
+          <strong>Cronologia Coccole registrate su Supabase:</strong>{" "}
+          {coccolaLogs.slice(0, 4).map((l) => {
+            const label = coccolaTemplates.find((t) => t.key === l.templateKey)?.phase || l.templateKey;
+            return `${label} (${l.channel} · ${formatDate(l.sentAt)})`;
+          }).join(" · ")}
+        </div>
+      )}
+    </Panel>
     </div>
   );
 }
@@ -1960,9 +2215,9 @@ function OspitiTab({
   const counters = [
     { label: "Adulti", value: guests.adulti, icon: "🧑" },
     { label: "Bambini", value: guests.bambini, icon: "🧒" },
-    { label: "Celiaci", value: guests.celiaci, icon: "🌾" },
+    { label: "Menu speciali / senza lattosio", value: guests.celiaci, icon: "🍽️" },
     { label: "Vegani / Vegetariani", value: guests.veg, icon: "🥗" },
-    { label: "Intolleranze specifiche", value: guests.intolleranze, icon: "⚠️" },
+    { label: "Intolleranze lievi segnalate", value: guests.intolleranze, icon: "⚠️" },
     { label: "Staff / Fornitori", value: guests.staff, icon: "🧑‍🍳" },
   ];
   const note = String((quote as any).note_ospiti ?? (quote as any).note_visita_segreteria ?? "");

@@ -13,6 +13,7 @@ import {
   getGCalClientsMap,
 } from "@/lib/gcalProjection";
 import PlannerClient from "./PlannerClient";
+import { getPlannerNotesMapServer } from "./actions";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -21,12 +22,13 @@ export const fetchCache = "force-no-store";
 export default async function PlannerPage() {
   await hydrateStoreFromCloud();
   const diaries = getAllWeddingDiariesLocal();
-  const [appointments, quotesBase, supabaseClients, openDayData, gcalClientsData] = await Promise.all([
+  const [appointments, quotesBase, supabaseClients, openDayData, gcalClientsData, plannerNotesMap] = await Promise.all([
     getMergedRealAppointments(getAllAppointmentsLocal()),
     getQuotesFast().catch(() => []),
     getClientsFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
     getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
+    getPlannerNotesMapServer().catch(() => ({})),
   ]);
   const quotes = await getMergedRealQuotes(quotesBase);
   const tickets = getAllServiceTicketsLocal();
@@ -78,6 +80,7 @@ export default async function PlannerPage() {
       quotes={quotes}
       clients={Array.from(clientMap.values())}
       tickets={tickets}
+      initialPlannerNotes={plannerNotesMap}
     />
   );
 }

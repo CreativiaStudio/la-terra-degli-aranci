@@ -3,103 +3,184 @@ import { getQuoteLocal } from "@/lib/localDb";
 import { notFound } from "next/navigation";
 import { format } from "date-fns";
 import { it } from "date-fns/locale";
+import { calculateServiceSplit } from "@/lib/servicesCatalog";
 import AcceptQuoteButton from "./AcceptQuoteButton";
+import QuotePrintActions from "./QuotePrintActions";
 
 export const revalidate = 0;
 
-export default async function PreventivoPublicPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  let quote = null;
+function formatSafeDate(raw?: string | null): string {
+  if (!raw) return "Da concordare";
+  const d = new Date(raw.includes("T") ? raw : `${raw}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return String(raw);
+  return format(d, "dd MMMM yyyy", { locale: it });
+}
+
+export default async function PreventivoPublicPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams?: Promise<{ saved?: string }>;
+}) {
+  const [{ id }, sp] = await Promise.all([
+    params,
+    searchParams ? searchParams : Promise.resolve({} as { saved?: string }),
+  ]);
+  let quote: any = null;
 
   try {
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
-      .from('quotes')
-      .select(`
-        *,
-        clients (*)
-      `)
-      .eq('id', id)
+      .from("quotes")
+      .select(`*, clients (*)`)
+      .eq("id", id)
       .single();
 
     if (!error && data) {
       quote = data;
     }
-  } catch (e) {
+  } catch {
     console.warn("Supabase fetch failed, reading local DB fallback...");
   }
 
-  if (!quote && id) {
-    quote = getQuoteLocal(id);
+  const localCopy = id ? getQuoteLocal(id) : null;
+  if (!quote && localCopy) {
+    quote = localCopy;
+  } else if (quote && localCopy?.meta_preventivo) {
+    quote = { ...quote, meta_preventivo: localCopy.meta_preventivo };
   }
 
   if (!quote) {
     return notFound();
   }
 
-  const items = quote.items || [];
-  const totaleServizi = items.reduce((acc: number, item: any) => acc + (Number(item.prezzo_unitario !== undefined ? item.prezzo_unitario : item.prezzo) || 0), 0);
+  const items: any[] = Array.isArray(quote.items) ? quote.items : [];
+  const totaleServizi = items.reduce(
+    (acc: number, item: any) =>
+      acc + (Number(item.prezzo_unitario !== undefined ? item.prezzo_unitario : item.prezzo) || 0),
+    0
+  );
+  const totaleNetto = Number(quote.totale_calcolato ?? quote.prezzo ?? totaleServizi) || 0;
+  const sconto = Math.max(0, totaleServizi - totaleNetto);
+  const split = calculateServiceSplit(totaleNetto, "40_60");
+
+  const clientName = [quote.clients?.nome, quote.clients?.cognome].filter(Boolean).join(" ").trim();
+  const partnerName = String(quote.clients?.sposera_nome || quote.clients?.partner || "").trim();
+  const intestatario = partnerName ? `${clientName} & ${partnerName}` : clientName || "Gentili Ospiti";
+
+  const contractParams = new URLSearchParams();
+  if (clientName) contractParams.set("nome", clientName);
+  if (partnerName) contractParams.set("partner_nome", partnerName);
+  if (quote.clients?.telefono) contractParams.set("telefono", String(quote.clients.telefono));
+  if (quote.clients?.email) contractParams.set("email", String(quote.clients.email));
+  if (quote.data_evento) contractParams.set("data", String(quote.data_evento).slice(0, 10));
+  if (quote.turno) contractParams.set("turno", quote.turno === "cena" ? "cena" : "pranzo");
+  contractParams.set("tipo_evento", quote.tipo_evento === "eventi" ? "eventi" : "wedding");
+  if (totaleNetto > 0) contractParams.set("prezzo", String(totaleNetto));
+  if (quote.tipo_esclusiva) contractParams.set("tipo_esclusiva", String(quote.tipo_esclusiva));
+  if (quote.formula_opzione) contractParams.set("formula", String(quote.formula_opzione));
+  const contractUrl = `/admin/contratti?${contractParams.toString()}`;
+
+  const predispostoDa =
+    quote.meta_preventivo?.predisposto_da || "Ing. Roberto Sola — Direzione";
+  const validitaGiorni = Number(quote.meta_preventivo?.validita_giorni) || 30;
+  const opzioneGiorni = Number(quote.meta_preventivo?.opzione_giorni) || 7;
+  const spaziList: string[] = Array.isArray(quote.spazi_riservati) ? quote.spazi_riservati : [];
 
   return (
-    <div style={{ minHeight: "100vh", backgroundColor: "#faf8f5", padding: "3rem 1rem", fontFamily: "var(--font-primary)", color: "#2b2b2b" }}>
-      <div style={{ maxWidth: "850px", margin: "0 auto" }}>
-        
-        {/* Header Emozionale */}
-        <div style={{ textAlign: "center", marginBottom: "3rem" }}>
-          <span style={{ textTransform: "uppercase", letterSpacing: "3px", fontSize: "0.85rem", color: "#e58c2c", fontWeight: "600" }}>
+    <div style={{ minHeight: "100vh", backgroundColor: "#faf8f5", padding: "2rem 1rem 3rem 1rem", fontFamily: "var(--font-primary)", color: "#2b2b2b" }}>
+      <style>{`
+        @media print {
+          body { background: #ffffff !important; }
+          .no-print { display: none !important; }
+          .quote-sheet {
+            box-shadow: none !important;
+            border: none !important;
+            padding: 0 !important;
+            max-width: 100% !important;
+          }
+        }
+      `}</style>
+
+      <QuotePrintActions
+        quoteId={String(quote.id)}
+        clientName={intestatario}
+        telefono={quote.clients?.telefono}
+        contractUrl={contractUrl}
+        savedJustNow={sp?.saved === "1"}
+      />
+
+      <div style={{ maxWidth: "880px", margin: "0 auto" }}>
+        {/* Header Istituzionale */}
+        <div style={{ textAlign: "center", marginBottom: "2rem" }}>
+          <span style={{ textTransform: "uppercase", letterSpacing: "3px", fontSize: "0.82rem", color: "#e58c2c", fontWeight: 700 }}>
             La Terra degli Aranci • Napoli
           </span>
-          <h1 style={{ color: "#514d48", fontSize: "2.8rem", margin: "0.5rem 0 0.8rem 0", fontWeight: "400", fontFamily: "serif" }}>
-            Proposta per il Vostro {quote.tipo_evento === 'wedding' ? 'Ricevimento di Matrimonio' : 'Evento Privato'}
+          <h1 style={{ color: "#1e1b18", fontSize: "2.35rem", margin: "0.45rem 0 0.5rem 0", fontWeight: 400, fontFamily: "serif" }}>
+            Proposta per il Vostro {quote.tipo_evento === "wedding" ? "Ricevimento di Matrimonio" : (quote.sotto_tipo_evento || "Evento Privato")}
           </h1>
-          <p style={{ color: "#777", fontSize: "1.1rem", maxWidth: "600px", margin: "0 auto" }}>
+          <p style={{ color: "#777", fontSize: "1rem", maxWidth: "600px", margin: "0 auto" }}>
             Un Giardino di Emozioni nel Cuore di Napoli, curato in ogni minimo dettaglio.
           </p>
         </div>
 
-        <div className="premium-card" style={{ padding: "3.5rem", borderRadius: "16px", boxShadow: "0 10px 40px rgba(0,0,0,0.04)", border: "1px solid #f0eee9" }}>
-          
-          {/* Info Cliente */}
-          <div style={{ borderBottom: "2px solid #faf8f5", paddingBottom: "2rem", marginBottom: "2.5rem", display: "grid", gridTemplateColumns: "1fr 1fr", gap: "2rem" }}>
+        <div
+          className="premium-card quote-sheet"
+          style={{ padding: "2.8rem", borderRadius: "16px", boxShadow: "0 10px 40px rgba(0,0,0,0.04)", border: "1px solid #f0eee9", background: "#fff" }}
+        >
+          {/* Info Cliente & Evento */}
+          <div style={{ borderBottom: "2px solid #f3efe8", paddingBottom: "1.6rem", marginBottom: "2rem", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "1.5rem" }}>
             <div>
-              <small style={{ textTransform: "uppercase", letterSpacing: "1px", color: "#999", fontSize: "0.8rem", fontWeight: "bold" }}>PROPOSTA RISERVATA A</small>
-              <h3 style={{ fontSize: "1.4rem", margin: "0.3rem 0 0.2rem 0", color: "#514d48" }}>
-                {quote.clients?.nome} {quote.clients?.cognome}
+              <small style={{ textTransform: "uppercase", letterSpacing: "1px", color: "#999", fontSize: "0.75rem", fontWeight: 700 }}>PROPOSTA RISERVATA A</small>
+              <h3 style={{ fontSize: "1.35rem", margin: "0.25rem 0 0.2rem 0", color: "#1e1b18", fontFamily: "serif" }}>
+                {intestatario}
               </h3>
-              <p style={{ margin: 0, color: "#666", fontSize: "0.95rem" }}>{quote.clients?.email}</p>
-              {quote.clients?.telefono && <p style={{ margin: 0, color: "#666", fontSize: "0.95rem" }}>Tel: {quote.clients?.telefono}</p>}
+              {quote.clients?.ragione_sociale && (
+                <p style={{ margin: "0 0 0.15rem 0", color: "#555", fontWeight: 600, fontSize: "0.9rem" }}>{quote.clients.ragione_sociale}</p>
+              )}
+              {quote.clients?.email && <p style={{ margin: 0, color: "#666", fontSize: "0.92rem" }}>{quote.clients.email}</p>}
+              {quote.clients?.telefono && <p style={{ margin: 0, color: "#666", fontSize: "0.92rem" }}>Tel: {quote.clients.telefono}</p>}
             </div>
+
             <div style={{ textAlign: "right" }}>
-              <small style={{ textTransform: "uppercase", letterSpacing: "1px", color: "#999", fontSize: "0.8rem", fontWeight: "bold" }}>DATA EVENTO PREVISTA</small>
-              <h3 style={{ fontSize: "1.4rem", margin: "0.3rem 0 0.2rem 0", color: "#e58c2c" }}>
-                {quote.data_evento ? format(new Date(quote.data_evento), 'dd MMMM yyyy', { locale: it }) : 'Da concordare'}
+              <small style={{ textTransform: "uppercase", letterSpacing: "1px", color: "#999", fontSize: "0.75rem", fontWeight: 700 }}>DATA & SPAZI PREVISTI</small>
+              <h3 style={{ fontSize: "1.3rem", margin: "0.25rem 0 0.2rem 0", color: "#e58c2c" }}>
+                {formatSafeDate(quote.data_evento)}
               </h3>
-              <p style={{ margin: 0, color: "#888", fontSize: "0.85rem" }}>Riferimento Proposta: TDA-{quote.id.slice(0, 8).toUpperCase()}</p>
+              <p style={{ margin: "0 0 0.15rem 0", color: "#555", fontSize: "0.9rem", fontWeight: 600 }}>
+                {spaziList.length > 0 ? spaziList.join(" · ") : "La Terra degli Aranci"}
+                {quote.turno ? ` · ${quote.turno === "cena" ? "Cena" : "Pranzo"}` : ""}
+                {Number(quote.numero_ospiti) > 0 ? ` · ${quote.numero_ospiti} ospiti` : ""}
+              </p>
+              <p style={{ margin: 0, color: "#888", fontSize: "0.82rem" }}>
+                Rif. Proposta: <strong>TDA-{String(quote.id).slice(0, 8).toUpperCase()}</strong>
+              </p>
             </div>
           </div>
 
-          {/* Servizi Inclusi */}
-          <div style={{ marginBottom: "3rem" }}>
-            <h3 style={{ fontSize: "1.4rem", marginBottom: "1.5rem", color: "#514d48", borderBottom: "2px solid #e58c2c", paddingBottom: "0.5rem", display: "inline-block" }}>
-              Servizi & Voci Incluse nella Proposta
+          {/* Voci & Servizi */}
+          <div style={{ marginBottom: "2.2rem" }}>
+            <h3 style={{ fontSize: "1.25rem", marginBottom: "1rem", color: "#1e1b18", borderBottom: "2px solid #e58c2c", paddingBottom: "0.4rem", display: "inline-block" }}>
+              Dettaglio Proposta & Servizi Inclusi
             </h3>
-            <table style={{ width: "100%", borderCollapse: "collapse", margin: "1rem 0" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", margin: "0.6rem 0" }}>
               <thead>
-                <tr style={{ borderBottom: "1px solid #ddd", textAlign: "left", color: "#888", fontSize: "0.9rem", textTransform: "uppercase", letterSpacing: "1px" }}>
-                  <th style={{ padding: "0.8rem 0" }}>Descrizione Servizio</th>
-                  <th style={{ padding: "0.8rem 0", textAlign: "right" }}>Valore Servizio</th>
+                <tr style={{ borderBottom: "1px solid #ddd", textAlign: "left", color: "#888", fontSize: "0.82rem", textTransform: "uppercase", letterSpacing: "1px" }}>
+                  <th style={{ padding: "0.7rem 0" }}>Descrizione Voce</th>
+                  <th style={{ padding: "0.7rem 0", textAlign: "right" }}>Importo (Netto IVA)</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((item: any, idx: number) => {
                   const val = item.prezzo_unitario !== undefined ? item.prezzo_unitario : item.prezzo;
                   return (
-                    <tr key={idx} style={{ borderBottom: "1px solid #f5f5f5" }}>
-                      <td style={{ padding: "1.2rem 0", fontSize: "1.05rem", fontWeight: "500", color: "#333" }}>
-                        ✨ {item.descrizione}
+                    <tr key={idx} style={{ borderBottom: "1px solid #f5f2ec" }}>
+                      <td style={{ padding: "1rem 0", fontSize: "1rem", fontWeight: 500, color: "#2b2b2b" }}>
+                        {item.descrizione}
                       </td>
-                      <td style={{ padding: "1.2rem 0", textAlign: "right", fontWeight: "600", color: "#514d48", fontSize: "1.1rem" }}>
-                        € {Number(val).toLocaleString('it-IT')}
+                      <td style={{ padding: "1rem 0", textAlign: "right", fontWeight: 700, color: "#1e1b18", fontSize: "1.02rem", whiteSpace: "nowrap" }}>
+                        € {Number(val || 0).toLocaleString("it-IT", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                       </td>
                     </tr>
                   );
@@ -108,49 +189,81 @@ export default async function PreventivoPublicPage({ params }: { params: Promise
             </table>
           </div>
 
-          {/* Riepilogo Costi */}
-          <div style={{ background: "#faf8f5", padding: "2.5rem", borderRadius: "12px", border: "1px solid #f0eee9" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "1rem", color: "#666", fontSize: "1.1rem" }}>
-              <span>Subtotale Servizi Inclusi</span>
-              <span>€ {totaleServizi.toLocaleString('it-IT')}</span>
+          {/* Riepilogo Costi + Trasparenza IVA 40/60 */}
+          <div style={{ background: "#faf8f5", padding: "1.8rem 2rem", borderRadius: "12px", border: "1px solid #ece7df" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "0.7rem", color: "#666", fontSize: "1rem" }}>
+              <span>Subtotale Voci (Netto IVA)</span>
+              <span>€ {totaleServizi.toLocaleString("it-IT", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
             </div>
-            
-            {Number(quote.sconto_fisso) > 0 && (
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "1rem", color: "#e58c2c", fontSize: "1.1rem", fontWeight: "bold" }}>
-                <span>Vantaggio Riservato alla Coppia (Sconto)</span>
-                <span>- € {Number(quote.sconto_fisso).toLocaleString('it-IT')}</span>
+
+            {sconto > 0 && (
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "0.7rem", color: "#b45f0c", fontSize: "1rem", fontWeight: 700 }}>
+                <span>Vantaggio Riservato (Sconto)</span>
+                <span>- € {sconto.toLocaleString("it-IT", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}</span>
               </div>
             )}
 
-            <div style={{ display: "flex", justifyContent: "space-between", marginTop: "1.5rem", paddingTop: "1.5rem", borderTop: "2px solid #e58c2c", fontSize: "1.8rem", fontWeight: "bold", color: "#514d48" }}>
-              <span>TOTALE PROPOSTA:</span>
-              <span style={{ color: "#e58c2c" }}>€ {Number(quote.totale_calcolato).toLocaleString('it-IT')}</span>
+            <div style={{ display: "flex", justifyContent: "space-between", marginTop: "1rem", paddingTop: "1rem", borderTop: "2px solid #e58c2c", fontSize: "1.55rem", fontWeight: 800, color: "#1e1b18" }}>
+              <span>TOTALE PROPOSTA (Netto IVA):</span>
+              <span style={{ color: "#e58c2c" }}>
+                € {totaleNetto.toLocaleString("it-IT", { minimumFractionDigits: 0, maximumFractionDigits: 2 })} + IVA
+              </span>
+            </div>
+
+            <div style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px dashed #ddd", fontSize: "0.84rem", color: "#555", lineHeight: 1.55 }}>
+              <strong>Nota Fiscale & IVA:</strong> Prezzi espressi al netto dell&apos;IVA di legge — <strong>60%</strong> quota somministrazione a cura di <strong>Iovino Banqueting S.r.l.</strong> (IVA 10%: € {split.iovinoIva.toLocaleString("it-IT")}) e <strong>40%</strong> quota concessione spazi a cura di <strong>Santo Stefano S.r.l.</strong> (IVA 22%: € {split.santoStefanoIva.toLocaleString("it-IT")}). Totale lordo indicativo IVA inclusa: <strong>€ {split.totalGross.toLocaleString("it-IT")}</strong>.
             </div>
           </div>
 
-          {/* Esclusivamente vista Cliente: Solamente pulsante Accetta */}
-          <div style={{ marginTop: "3.5rem", textAlign: "center" }}>
-            {quote.status === 'inviato' || quote.status === 'bozza' ? (
+          {/* Condizioni, Validità & Firma Direzione */}
+          <div style={{ marginTop: "1.8rem", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1.2rem", fontSize: "0.85rem", color: "#555", lineHeight: 1.55 }}>
+            <div style={{ background: "#fcfbf9", padding: "1rem 1.2rem", borderRadius: "10px", border: "1px solid #f0ece4" }}>
+              <div style={{ fontWeight: 700, color: "#1e1b18", marginBottom: "0.35rem" }}>Condizioni della Proposta</div>
+              <div>• Validità commerciale: <strong>{validitaGiorni} giorni</strong> dalla data di emissione.</div>
+              <div>• Opzione di blocco data: <strong>{opzioneGiorni} giorni</strong> (con diritto di revoca contratto entro 7 giorni dalla sottoscrizione).</div>
+              <div>• La conferma definitiva avviene con la sottoscrizione del contratto e il versamento della caparra confirmatoria.</div>
+              {quote.note_pulite && (
+                <div style={{ marginTop: "0.5rem", fontStyle: "italic", color: "#333" }}>
+                  Note: {quote.note_pulite}
+                </div>
+              )}
+            </div>
+
+            <div style={{ background: "#fcfbf9", padding: "1rem 1.2rem", borderRadius: "10px", border: "1px solid #f0ece4", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
               <div>
-                <p style={{ color: "#666", marginBottom: "1.5rem", fontSize: "1.05rem", lineHeight: "1.6" }}>
-                  Se i dettagli della proposta soddisfano le vostre aspettative, potete accettare la proposta qui sotto per procedere.
+                <div style={{ fontWeight: 700, color: "#1e1b18", marginBottom: "0.35rem" }}>Direzione La Terra degli Aranci</div>
+                <div>Predisposto da: <strong>{predispostoDa}</strong></div>
+                <div>Napoli, {format(new Date(quote.created_at || Date.now()), "dd/MM/yyyy")}</div>
+              </div>
+              <div style={{ marginTop: "1.4rem", paddingTop: "0.5rem", borderTop: "1px solid #ccc", fontSize: "0.78rem", color: "#777" }}>
+                Firma Direzione · Santo Stefano S.r.l. & Iovino Banqueting S.r.l.
+              </div>
+            </div>
+          </div>
+
+          {/* Azione Cliente (Nascosta in stampa PDF) */}
+          <div className="no-print" style={{ marginTop: "2.5rem", textAlign: "center" }}>
+            {quote.status === "inviato" || quote.status === "bozza" ? (
+              <div>
+                <p style={{ color: "#666", marginBottom: "1.2rem", fontSize: "1rem", lineHeight: 1.6 }}>
+                  Se i dettagli della proposta rispecchiano i vostri desideri, potete confermarla qui sotto per avviare la preparazione del contratto digitale.
                 </p>
                 <AcceptQuoteButton quoteId={quote.id} />
               </div>
-            ) : quote.status === 'accettato' || quote.status === 'convertito' ? (
-              <div style={{ padding: "2.5rem", background: "#f3f8f2", color: "#2d5a27", borderRadius: "12px", border: "1px solid #d4edda" }}>
-                <h3 style={{ margin: "0 0 0.5rem 0", fontSize: "1.6rem" }}>Proposta Accettata con Successo! 🎉</h3>
-                <p style={{ margin: 0, fontSize: "1.05rem", lineHeight: "1.6" }}>
-                  Grazie per la vostra conferma! La direzione de La Terra degli Aranci ha ricevuto l'accettazione ed invierà a breve il contratto digitale per la firma.
+            ) : quote.status === "accettato" || quote.status === "convertito" ? (
+              <div style={{ padding: "2rem", background: "#f3f8f2", color: "#2d5a27", borderRadius: "12px", border: "1px solid #d4edda" }}>
+                <h3 style={{ margin: "0 0 0.5rem 0", fontSize: "1.45rem" }}>Proposta Accettata con Successo! 🎉</h3>
+                <p style={{ margin: 0, fontSize: "1rem", lineHeight: 1.6 }}>
+                  Grazie per la vostra conferma! La direzione de La Terra degli Aranci ha ricevuto l&apos;accettazione e vi invierà a breve il contratto digitale.
                 </p>
               </div>
             ) : (
-              <p style={{ color: "#666" }}>Stato proposta: {quote.status}</p>
+              <p style={{ color: "#666" }}>Stato proposta: <strong>{quote.status}</strong></p>
             )}
           </div>
         </div>
-        
-        <div style={{ textAlign: "center", marginTop: "2.5rem", color: "#999", fontSize: "0.9rem" }}>
+
+        <div style={{ textAlign: "center", marginTop: "2rem", color: "#888", fontSize: "0.85rem" }}>
           La Terra degli Aranci • Piazzetta S. Stefano, 7, 80127 Napoli NA • Tel: 081 714 8159
         </div>
       </div>

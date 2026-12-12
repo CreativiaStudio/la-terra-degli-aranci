@@ -7,6 +7,8 @@ import { AlertTriangle, Loader2, X } from "lucide-react";
 import ContractLinkShare from "@/components/ContractLinkShare";
 import { createQuickContract } from "@/app/admin/contratti/quickActions";
 import {
+  DEFAULT_SEVERE_ALLERGY_CLAUSE_IT,
+  ELASTIC_EVENT_PRESETS,
   SEMI_ESCLUSIVA_FORMULE,
   SEMI_ESCLUSIVA_PREZZO,
   ESCLUSIVA_TARIFFA_100_PLUS,
@@ -303,7 +305,17 @@ export default function QuickContractPanel({
     );
   }, [searchParams]);
 
-  const [tipoEvento, setTipoEvento] = useState<TipoEvento>("wedding");
+  const [tipoEvento, setTipoEvento] = useState<TipoEvento>(() =>
+    searchParams.get("tipo_evento") === "eventi" ? "eventi" : "wedding"
+  );
+  const [sottoTipoEvento, setSottoTipoEvento] = useState<string>("Comunione");
+  const [orarioInizio, setOrarioInizio] = useState<string>("13:00");
+  const [orarioFine, setOrarioFine] = useState<string>("19:00");
+  const [elasticPricingMode, setElasticPricingMode] = useState<"corpo" | "persona">("corpo");
+  const [elasticUnitPrice, setElasticUnitPrice] = useState<string>("");
+  const [clausolePersonalizzate, setClausolePersonalizzate] = useState<string>("");
+  const [includeAllergyClause, setIncludeAllergyClause] = useState<boolean>(true);
+  const [clausolaAllergie, setClausolaAllergie] = useState<string>(DEFAULT_SEVERE_ALLERGY_CLAUSE_IT);
   const [tipoCliente, setTipoCliente] = useState<TipoCliente>("privato");
   const [nome, setNome] = useState(() => parsedSposi.nome);
   const [cognome, setCognome] = useState(() => searchParams.get("cognome") ?? parsedSposi.cognome);
@@ -325,11 +337,13 @@ export default function QuickContractPanel({
   );
   const [semiFormula, setSemiFormula] = useState<SemiFormulaKey | "">(() => {
     const f = searchParams.get("formula");
-    return f === "sala_bianca" || f === "sala_tufo" ? f : "";
+    return f === "sala_bianca" || f === "sala_tufo" || f === "evento_in_giardino" ? f : "";
   });
   const [esclusivaTier, setEsclusivaTier] = useState<EsclusivaTier>("");
   const [ospitiInput, setOspitiInput] = useState("");
   const [prezzoInput, setPrezzoInput] = useState(() => {
+    const pParam = searchParams.get("prezzo");
+    if (pParam && Number(pParam) > 0) return pParam;
     const f = searchParams.get("formula");
     return f === "sala_bianca" || f === "sala_tufo" ? String(SEMI_ESCLUSIVA_PREZZO) : "";
   });
@@ -463,7 +477,9 @@ export default function QuickContractPanel({
 
   const selectSemiFormula = (key: SemiFormulaKey) => {
     setSemiFormula(key);
-    setPrezzoInput(String(SEMI_ESCLUSIVA_PREZZO));
+    if (key !== "evento_in_giardino" && isWedding) {
+      setPrezzoInput(String(SEMI_ESCLUSIVA_PREZZO));
+    }
   };
 
   const chooseEsclusiva = () => {
@@ -667,11 +683,17 @@ export default function QuickContractPanel({
         partnerNome: isWedding && !isAzienda ? partnerNome.trim() : undefined,
         partnerCognome: isWedding && !isAzienda ? partnerCognome.trim() : undefined,
         tipoEvento,
+        sottoTipoEvento: !isWedding ? sottoTipoEvento.trim() || "Evento Privato" : "Matrimonio",
         dataEvento,
         turno,
+        orarioInizio: !isWedding ? orarioInizio : undefined,
+        orarioFine: !isWedding ? orarioFine : undefined,
+        numeroOspiti: Number(ospitiInput) || undefined,
         tipoEsclusiva,
         spaziRiservati: tipoEsclusiva === "semi_esclusiva" ? spazi : [],
         prezzo: prezzo > 0 ? prezzo : 0,
+        clausolePersonalizzate: !isWedding ? clausolePersonalizzate.trim() : undefined,
+        clausolaAllergie: includeAllergyClause ? clausolaAllergie.trim() : undefined,
         tipoCliente,
         ragioneSociale: isAzienda && ragioneSociale.trim() ? ragioneSociale.trim() : undefined,
         partitaIva: isAzienda && partitaIva.trim() ? partitaIva.trim() : undefined,
@@ -1103,22 +1125,152 @@ export default function QuickContractPanel({
 
           {tipoEsclusiva === "semi_esclusiva" && (
             <div style={{ marginTop: "1rem" }}>
-              <div style={{ fontSize: "0.9rem", fontWeight: 500, marginBottom: "0.5rem" }}>Formula ufficiale *</div>
+              <div style={{ fontSize: "0.9rem", fontWeight: 500, marginBottom: "0.5rem" }}>Formula spazi *</div>
               <div style={{ display: "flex", gap: "0.8rem", flexWrap: "wrap" }}>
                 <SegmentedButton
                   active={semiFormula === "sala_bianca"}
                   onClick={() => selectSemiFormula("sala_bianca")}
-                  hint={`${SEMI_ESCLUSIVA_FORMULE.sala_bianca.giardino} · € 7.000 fisse`}
+                  hint={`${SEMI_ESCLUSIVA_FORMULE.sala_bianca.giardino}${isWedding ? " · € 7.000 fisse" : " · tariffa libera"}`}
                 >
                   🏛️ Sala Bianca e relativi giardini
                 </SegmentedButton>
                 <SegmentedButton
                   active={semiFormula === "sala_tufo"}
                   onClick={() => selectSemiFormula("sala_tufo")}
-                  hint={`${SEMI_ESCLUSIVA_FORMULE.sala_tufo.giardino} · € 7.000 fisse`}
+                  hint={`${SEMI_ESCLUSIVA_FORMULE.sala_tufo.giardino}${isWedding ? " · € 7.000 fisse" : " · tariffa libera"}`}
                 >
                   🏛️ Sala Tufo e relativi giardini
                 </SegmentedButton>
+                {!isWedding && (
+                  <SegmentedButton
+                    active={semiFormula === "evento_in_giardino"}
+                    onClick={() => selectSemiFormula("evento_in_giardino")}
+                    hint="Non esclusivo · fino a 3 eventi nei giardini"
+                  >
+                    🌿 Evento in giardino
+                  </SegmentedButton>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Modalità Contratto Eventi Elastico (Comunioni, Battesimi, Lauree, Aziendali) */}
+          {!isWedding && (
+            <div
+              style={{
+                marginTop: "1.1rem",
+                padding: "1.1rem 1.25rem",
+                borderRadius: "12px",
+                background: "#fffbeb",
+                border: "1.5px solid #fcd34d",
+              }}
+            >
+              <div style={{ fontSize: "0.8rem", fontWeight: 800, color: "#92400e", letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: "0.75rem" }}>
+                ✨ Modalità Contratto Eventi Elastico (modificabile al volo)
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.8rem" }}>
+                {ELASTIC_EVENT_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setSottoTipoEvento(preset)}
+                    style={{
+                      padding: "0.3rem 0.7rem",
+                      borderRadius: "999px",
+                      border: `1px solid ${sottoTipoEvento === preset ? AMBER : BORDER}`,
+                      background: sottoTipoEvento === preset ? AMBER : "#fff",
+                      color: sottoTipoEvento === preset ? "#fff" : ANTHRACITE,
+                      fontSize: "0.78rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              <div style={fieldGrid}>
+                <div className="form-group">
+                  <label htmlFor="qc-sottotipo">Titolo / Occasione Evento *</label>
+                  <input
+                    id="qc-sottotipo"
+                    type="text"
+                    value={sottoTipoEvento}
+                    onChange={(e) => setSottoTipoEvento(e.target.value)}
+                    placeholder="Es. Comunione, Battesimo, Cena Aziendale..."
+                  />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="qc-ora-inizio">Orario inizio</label>
+                  <input id="qc-ora-inizio" type="time" value={orarioInizio} onChange={(e) => setOrarioInizio(e.target.value)} />
+                </div>
+                <div className="form-group">
+                  <label htmlFor="qc-ora-fine">Orario fine</label>
+                  <input id="qc-ora-fine" type="time" value={orarioFine} onChange={(e) => setOrarioFine(e.target.value)} />
+                </div>
+              </div>
+
+              <div style={{ ...fieldGrid, marginTop: "0.6rem" }}>
+                <div className="form-group">
+                  <label>Calcolo prezzo elastico</label>
+                  <div style={{ display: "flex", gap: "0.5rem" }}>
+                    <SegmentedButton active={elasticPricingMode === "corpo"} onClick={() => setElasticPricingMode("corpo")}>
+                      A corpo
+                    </SegmentedButton>
+                    <SegmentedButton active={elasticPricingMode === "persona"} onClick={() => setElasticPricingMode("persona")}>
+                      A persona
+                    </SegmentedButton>
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label htmlFor="qc-elastic-ospiti">Numero ospiti indicativo</label>
+                  <input
+                    id="qc-elastic-ospiti"
+                    type="number"
+                    min={1}
+                    value={ospitiInput}
+                    placeholder="Es. 60"
+                    onChange={(e) => {
+                      setOspitiInput(e.target.value);
+                      if (elasticPricingMode === "persona") {
+                        const tot = (Number(e.target.value) || 0) * (Number(elasticUnitPrice) || 0);
+                        if (tot > 0) setPrezzoInput(String(tot));
+                      }
+                    }}
+                  />
+                </div>
+                {elasticPricingMode === "persona" && (
+                  <div className="form-group">
+                    <label htmlFor="qc-elastic-unit">Quota per persona (€)</label>
+                    <input
+                      id="qc-elastic-unit"
+                      type="number"
+                      min={0}
+                      value={elasticUnitPrice}
+                      placeholder="Es. 85"
+                      onChange={(e) => {
+                        setElasticUnitPrice(e.target.value);
+                        const tot = (Number(ospitiInput) || 0) * (Number(e.target.value) || 0);
+                        if (tot > 0) setPrezzoInput(String(tot));
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="form-group" style={{ marginTop: "0.7rem" }}>
+                <label htmlFor="qc-clausole-custom">Note / Clausole Particolari Concordate (inserite nel contratto & PDF)</label>
+                <textarea
+                  id="qc-clausole-custom"
+                  rows={2}
+                  value={clausolePersonalizzate}
+                  onChange={(e) => setClausolePersonalizzate(e.target.value)}
+                  placeholder="Es. Buffet in giardino fino alle 23:00, torta esterna a carico cliente, open bar incluso..."
+                  style={{ width: "100%", padding: "0.65rem", borderRadius: "8px", border: `1px solid ${BORDER}`, fontFamily: "inherit" }}
+                />
               </div>
             </div>
           )}
@@ -1262,6 +1414,50 @@ export default function QuickContractPanel({
             <div style={{ marginTop: "0.8rem", paddingTop: "0.6rem", borderTop: `1px solid ${BORDER}`, fontSize: "0.78rem", color: "#6a6764", lineHeight: 1.4 }}>
               💡 <strong>Nota per Roberto:</strong> La caparra e il saldo location vanno al <strong>100% a Santo Stefano S.r.l.</strong>; il 2° acconto a -6 mesi è destinato a <strong>Iovino Banqueting S.r.l.</strong>
             </div>
+          </div>
+
+          {/* Box Clausola Allergie Alimentari Gravi (Art. 4-ter — editabile da Direzione) */}
+          <div
+            style={{
+              marginTop: "1.1rem",
+              background: "#fef2f2",
+              border: "1px solid #fecaca",
+              borderRadius: "12px",
+              padding: "1rem 1.2rem",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.55rem" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontWeight: 700, fontSize: "0.88rem", color: "#991b1b", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={includeAllergyClause}
+                  onChange={(e) => setIncludeAllergyClause(e.target.checked)}
+                />
+                🛡️ Includi Art. 4-ter — Clausola Esclusione Allergie Alimentari Gravi & Contaminazioni
+              </label>
+              <span style={{ fontSize: "0.72rem", fontWeight: 700, background: "#fee2e2", color: "#991b1b", padding: "2px 8px", borderRadius: "999px" }}>
+                Modificabile · Bozza Direzione
+              </span>
+            </div>
+            {includeAllergyClause && (
+              <textarea
+                rows={3}
+                value={clausolaAllergie}
+                onChange={(e) => setClausolaAllergie(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "0.65rem 0.8rem",
+                  borderRadius: "8px",
+                  border: "1px solid #fca5a5",
+                  fontSize: "0.82rem",
+                  lineHeight: 1.45,
+                  color: "#450a0a",
+                  background: "#fff",
+                  fontFamily: "inherit",
+                  boxSizing: "border-box",
+                }}
+              />
+            )}
           </div>
         </section>
 

@@ -11,6 +11,10 @@ import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { checkVenueConflict } from '@/lib/eventStage';
 import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
 import { invalidateDataCache } from '@/lib/dataHelper';
+import {
+  readMetaPayloadFromSupabase,
+  writeMetaPayloadToSupabase,
+} from '@/lib/supabaseDb';
 
 export interface RescheduleEventInput {
   quoteId: string;
@@ -125,5 +129,67 @@ export async function updateServiceTicketStatusAction(
   } catch (err: unknown) {
     console.error('Errore in updateServiceTicketStatusAction:', err);
     return { success: false, error: err instanceof Error ? err.message : 'Errore inatteso' };
+  }
+}
+
+export type CoccolaTemplateKey =
+  | 'conferma_visita'
+  | 'promemoria_30gg'
+  | 'promemoria_10gg'
+  | 'ringraziamento_post';
+
+export interface CoccolaLogEntry {
+  id: string;
+  quoteId: string;
+  templateKey: CoccolaTemplateKey;
+  channel: 'whatsapp' | 'email' | 'copiato';
+  sentAt: string;
+  sentBy: string;
+}
+
+export type CoccolaLogsMap = Record<string, CoccolaLogEntry[]>;
+
+/** Legge lo storico invii delle Automazioni Coccola per un evento da Supabase EU. */
+export async function getCoccolaLogsForQuoteServer(quoteId: string): Promise<CoccolaLogEntry[]> {
+  const id = String(quoteId || '').trim();
+  if (!id) return [];
+  const sbMap = await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null);
+  return Array.isArray(sbMap?.[id]) ? sbMap![id] : [];
+}
+
+/** Registra su Supabase EU l'invio di un'automazione "Coccola Cliente" (WhatsApp / Email). */
+export async function logCoccolaSentAction(input: {
+  quoteId: string;
+  templateKey: CoccolaTemplateKey;
+  channel: 'whatsapp' | 'email' | 'copiato';
+}): Promise<{ success: boolean; entry?: CoccolaLogEntry; error?: string }> {
+  try {
+    const quoteId = String(input?.quoteId || '').trim();
+    if (!quoteId) return { success: false, error: 'Evento non specificato.' };
+
+    const currentMap = (await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null)) || {};
+    const entry: CoccolaLogEntry = {
+      id: `coc-${Date.now()}`,
+      quoteId,
+      templateKey: input.templateKey,
+      channel: input.channel,
+      sentAt: new Date().toISOString(),
+      sentBy: 'Direzione TDA',
+    };
+    const prevList = Array.isArray(currentMap[quoteId]) ? currentMap[quoteId] : [];
+    const nextMap: CoccolaLogsMap = {
+      ...currentMap,
+      [quoteId]: [entry, ...prevList].slice(0, 30),
+    };
+
+    const res = await writeMetaPayloadToSupabase('coccola_logs', nextMap);
+    if (!res.ok) {
+      console.warn('[eventi/actions] Avviso salvataggio coccola_logs su Supabase:', res.error);
+    }
+
+    revalidatePath(`/admin/eventi/${quoteId}`);
+    return { success: true, entry };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Errore tracciamento coccola.' };
   }
 }

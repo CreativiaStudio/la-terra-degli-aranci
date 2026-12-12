@@ -106,14 +106,19 @@ export default function PlannerLayout({
               alignItems: "center",
               gap: "0.6rem",
               background: "#f5f2eb",
-              padding: "0.35rem 0.8rem",
+              padding: "0.35rem 0.9rem",
               borderRadius: "20px",
-              fontSize: "0.85rem",
+              fontSize: "0.84rem",
               color: "#44403c",
             }}
           >
             <span style={{ fontSize: "1rem" }}>👩‍💼</span>
-            <span style={{ fontWeight: 600 }}>Elena (Planner TDA)</span>
+            <span>
+              <strong>Ilaria Pellegrino</strong> · Wedding Planner
+            </span>
+            <span style={{ fontSize: "0.74rem", color: "#78716c", borderLeft: "1px solid #d6d3d1", paddingLeft: "0.55rem" }}>
+              Coord. struttura: Rosaria (Wedding Coordinator)
+            </span>
           </div>
 
           <button

@@ -7,9 +7,16 @@ import { checkSlotAvailability, normalizeEventDate } from "@/lib/slotAvailabilit
 import { saveAdminQuickQuoteLocal, markQuickOptionConvertedLocal } from "@/lib/localDb";
 import { saveContractToVault } from "@/lib/contractVault";
 import { isoToItalian } from "@/lib/dateInput";
-import { detectSemiFormula, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
+import {
+  DEFAULT_SEVERE_ALLERGY_CLAUSE_IT,
+  detectSemiFormula,
+  SEMI_ESCLUSIVA_FORMULE,
+} from "@/lib/contractMeta";
 import { logActivity, logError } from "@/lib/blackbox";
 import { pushContractToGCal } from "@/lib/calendarSyncEngine";
+import { upsertClientsToSupabase, upsertQuotesToSupabase } from "@/lib/supabaseDb";
+import { persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { invalidateDataCache } from "@/lib/dataHelper";
 
 interface QuickContractInput {
   nome: string;
@@ -19,12 +26,21 @@ interface QuickContractInput {
   partnerNome?: string;
   partnerCognome?: string;
   tipoEvento: "wedding" | "eventi";
+  /** Sottotipo libero per Contratto Eventi Elastico (Comunione, Battesimo, Aziendale, ecc.). */
+  sottoTipoEvento?: string;
   dataEvento: string;
   turno: "pranzo" | "cena";
+  orarioInizio?: string;
+  orarioFine?: string;
+  numeroOspiti?: number;
   tipoEsclusiva: "esclusiva" | "semi_esclusiva";
   spaziRiservati?: string[];
   prezzo: number;
   note?: string;
+  /** Clausole particolari concordate per Contratto Eventi Elastico. */
+  clausolePersonalizzate?: string;
+  /** Testo editabile della clausola allergie alimentari gravi (Art. 4-ter). */
+  clausolaAllergie?: string;
   tipoCliente?: "privato" | "azienda";
   ragioneSociale?: string;
   partitaIva?: string;
@@ -205,6 +221,22 @@ export async function createQuickContract(data: QuickContractInput) {
     ];
 
     const normalizedDate = normalizeEventDate(data.dataEvento) || data.dataEvento;
+    const clausolaAllergieFinal =
+      String(data.clausolaAllergie ?? "").trim() || DEFAULT_SEVERE_ALLERGY_CLAUSE_IT;
+    const clausolePersonalizzateFinal = String(data.clausolePersonalizzate ?? "").trim();
+    const sottoTipoFinal =
+      String(data.sottoTipoEvento || "").trim() ||
+      (data.tipoEvento === "wedding" ? "Matrimonio" : "Evento Privato");
+
+    const noteComposte = [
+      data.note || "",
+      data.orarioInizio || data.orarioFine
+        ? `Orario concordato: ${data.orarioInizio || "—"} – ${data.orarioFine || "—"}`
+        : "",
+      clausolePersonalizzateFinal ? `Clausole particolari: ${clausolePersonalizzateFinal}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
 
     // 2. Cliente + preventivo formale
     const { quoteId, quote, client } = saveAdminQuickQuoteLocal({
@@ -232,11 +264,33 @@ export async function createQuickContract(data: QuickContractInput) {
       fase_contratto: "accordo_diretto",
       prezzo,
       items,
-      note: data.note,
+      note: noteComposte,
       opzione,
       importo_caparra: caparra,
       importo_secondo_acconto: secondoAcconto,
     });
+
+    // Arricchisce l'oggetto quote salvato con i campi elastici e la clausola allergie
+    Object.assign(quote as any, {
+      sotto_tipo_evento: sottoTipoFinal,
+      orario_inizio: data.orarioInizio || "",
+      orario_fine: data.orarioFine || "",
+      numero_ospiti: Number(data.numeroOspiti) || 0,
+      clausole_personalizzate: clausolePersonalizzateFinal,
+      clausola_allergie: clausolaAllergieFinal,
+      note_pulite: clausolePersonalizzateFinal || data.note || "",
+      note_visita_segreteria: noteComposte,
+    });
+
+    // Scrittura primaria ACID su Supabase EU (clients -> quotes) + backup cifrato R2
+    try {
+      await upsertClientsToSupabase([client]);
+      await upsertQuotesToSupabase([quote]);
+      await persistStoreToCloud();
+      invalidateDataCache();
+    } catch (sbErr: any) {
+      console.warn("Avviso persistenza Supabase quickContract:", sbErr?.message || sbErr);
+    }
 
     // Se il contratto formalizza un'opzione rapida da calendario, la chiude collegandola al nuovo preventivo.
     if (data.opzioneDaConvertireId) {

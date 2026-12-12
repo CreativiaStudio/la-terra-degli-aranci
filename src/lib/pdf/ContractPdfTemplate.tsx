@@ -1,7 +1,7 @@
 import React from 'react';
 import { Document, Page, Text, View, StyleSheet, Image, Font } from '@react-pdf/renderer';
 import { isoToItalian } from '@/lib/dateInput';
-import { formatFormulaConcessione } from '@/lib/contractMeta';
+import { formatFormulaConcessione, DEFAULT_SEVERE_ALLERGY_CLAUSE_IT, DEFAULT_SEVERE_ALLERGY_CLAUSE_EN } from '@/lib/contractMeta';
 import { SERVICES_CATALOG } from '@/lib/servicesCatalog';
 import { formatEuro, paymentMethodLabel } from '@/lib/contractPayments';
 
@@ -440,6 +440,31 @@ export const ContractPdfTemplate = ({
             </Text>
           </View>
         ) : <View />}
+
+        {/* Art. 4-ter: Clausola Allergie Alimentari Gravi & Esclusione Contaminazioni */}
+        <View style={{ marginTop: 10 }} wrap={false}>
+          <Text style={[styles.bold, { textAlign: 'center', marginBottom: 4, fontSize: 10 }]}>
+            {isEn
+              ? "Art. 4-ter — Food Intolerances & Severe Allergies Exclusion"
+              : "Art. 4-ter — Intolleranze Alimentari ed Esclusione Allergie Gravi"}
+          </Text>
+          <Text style={[styles.paragraph, { fontSize: 9.5 }]}>
+            {String(data.clausola_allergie || "").trim() ||
+              (isEn ? DEFAULT_SEVERE_ALLERGY_CLAUSE_EN : DEFAULT_SEVERE_ALLERGY_CLAUSE_IT)}
+          </Text>
+        </View>
+
+        {/* Clausole Particolari Concordate (Contratto Eventi Elastico) */}
+        {String(data.clausole_personalizzate || "").trim() ? (
+          <View style={{ marginTop: 8 }} wrap={false}>
+            <Text style={[styles.bold, { textAlign: 'center', marginBottom: 4, fontSize: 10 }]}>
+              {isEn ? "Special Agreed Terms" : "Condizioni e Clausole Particolari Concordate"}
+            </Text>
+            <Text style={[styles.paragraph, { fontSize: 9.5 }]}>
+              {String(data.clausole_personalizzate).trim()}
+            </Text>
+          </View>
+        ) : null}
 
         <View wrap={false}>
           <Text style={{ marginTop: 15, fontSize: 10 }}>{isEn ? "Date and place, Naples," : "Data e luogo, Napoli,"} {todayDate}</Text>

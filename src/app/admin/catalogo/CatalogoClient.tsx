@@ -8,7 +8,7 @@ import {
   calculateServiceSplit,
   calculateVillaMargin
 } from "@/lib/servicesCatalog";
-import { saveServiceItemAction, resetCatalogAction } from "./actions";
+import { saveServiceItemAction, saveBulkCatalogAction, resetCatalogAction } from "./actions";
 import { Check, Eye, Sparkles } from "lucide-react";
 
 interface WPMediaItem {
@@ -37,6 +37,12 @@ export default function CatalogoClient() {
   const [previewItem, setPreviewItem] = useState<ServiceCatalogItem | null>(null);
   const [isNew, setIsNew] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [excelImportPreview, setExcelImportPreview] = useState<{
+    updated: number;
+    added: number;
+    nextCatalog: ServiceCatalogItem[];
+    fileName: string;
+  } | null>(null);
 
   // Inline Price Editing State
   const [inlineEditingId, setInlineEditingId] = useState<string | null>(null);
@@ -95,6 +101,197 @@ export default function CatalogoClient() {
       setNotice("🔄 Listino ripristinato con successo ai 129 servizi ufficiali dall'Excel!");
       setTimeout(() => setNotice(null), 3000);
     }
+  };
+
+  /** Esporta l'intero listino servizi in formato CSV UTF-8 BOM compatibile nativamente con Microsoft Excel (colonne separate da `;`). */
+  const handleExportExcel = () => {
+    const csvEscape = (v: unknown) => {
+      const s = String(v ?? "").replace(/\r?\n/g, " ").trim();
+      return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = [
+      "Codice",
+      "Categoria",
+      "Nome",
+      "Fase",
+      "Unita",
+      "Prezzo_Cliente_EUR",
+      "Costo_Fornitore_EUR",
+      "Margine_Netto_EUR",
+      "Margine_Perc",
+      "Split_Key",
+      "Ripartizione",
+      "Descrizione",
+    ];
+    const rows = catalog.map((item) => {
+      const m = calculateVillaMargin(item.prezzo_unitario, item.costo_fornitore || 0);
+      const marginePerc = item.prezzo_unitario > 0 ? Math.round((m.margineNetto / item.prezzo_unitario) * 100) : 0;
+      return [
+        item.code,
+        item.categoria,
+        item.nome,
+        item.fase_evento || "generale",
+        item.unitaLabel || item.unita_misura || "corpo",
+        String(item.prezzo_unitario ?? 0).replace(".", ","),
+        String(item.costo_fornitore ?? 0).replace(".", ","),
+        String(m.margineNetto).replace(".", ","),
+        `${marginePerc}%`,
+        item.splitKey || "40_60",
+        item.splitLabel || "40% Santo Stefano S.r.l. / 60% Iovino Banqueting S.r.l.",
+        item.descrizione || "",
+      ]
+        .map(csvEscape)
+        .join(";");
+    });
+    const bom = "\uFEFF";
+    const blob = new Blob([bom + [headers.join(";"), ...rows].join("\r\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `Listino_Servizi_TDA_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setNotice(`📊 Esportati ${catalog.length} servizi in Excel CSV (apribile direttamente con Microsoft Excel)!`);
+    setTimeout(() => setNotice(null), 3500);
+  };
+
+  /** Parsa un file Excel CSV esportato/modificato da Roberto e prepara l'anteprima prima di salvare. */
+  const handleImportExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = (await file.text()).replace(/^\uFEFF/, "");
+      const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+      if (lines.length < 2) {
+        setNotice("⚠️ Il file CSV selezionato non contiene righe dati valide.");
+        return;
+      }
+      const sep = lines[0].includes(";") ? ";" : ",";
+      const splitLine = (line: string): string[] => {
+        const out: string[] = [];
+        let cur = "";
+        let inQ = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            if (inQ && line[i + 1] === '"') {
+              cur += '"';
+              i++;
+            } else {
+              inQ = !inQ;
+            }
+          } else if (ch === sep && !inQ) {
+            out.push(cur.trim());
+            cur = "";
+          } else {
+            cur += ch;
+          }
+        }
+        out.push(cur.trim());
+        return out;
+      };
+
+      const headers = splitLine(lines[0]).map((h) => h.toLowerCase().replace(/[^a-z0-9_]/g, ""));
+      const col = (names: string[]) => headers.findIndex((h) => names.some((n) => h.includes(n)));
+      const idxCode = col(["codice", "code"]);
+      const idxCat = col(["categoria", "category"]);
+      const idxName = col(["nome", "name", "servizio"]);
+      const idxPrice = col(["prezzo", "price"]);
+      const idxCost = col(["costo", "fornitore", "cost"]);
+      const idxSplitKey = col(["splitkey", "split_key"]);
+      const idxSplitLabel = col(["ripartizione", "splitlabel"]);
+      const idxDesc = col(["descrizione", "desc"]);
+
+      if (idxName === -1 && idxCode === -1) {
+        setNotice("⚠️ Intestazioni non riconosciute: esporta prima il file Excel dal tasto 'Esporta Excel' come modello.");
+        return;
+      }
+
+      const parseNum = (raw?: string): number | undefined => {
+        if (!raw) return undefined;
+        const cleaned = raw.replace(/[€\s]/g, "").replace(/\.(?=\d{3})/g, "").replace(",", ".");
+        const n = Number(cleaned);
+        return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : undefined;
+      };
+
+      const nextList = [...catalog];
+      let updated = 0;
+      let added = 0;
+
+      for (let i = 1; i < lines.length; i++) {
+        const cells = splitLine(lines[i]);
+        const code = idxCode >= 0 ? cells[idxCode] : "";
+        const nome = idxName >= 0 ? cells[idxName] : "";
+        if (!code && !nome) continue;
+
+        const price = idxPrice >= 0 ? parseNum(cells[idxPrice]) : undefined;
+        const cost = idxCost >= 0 ? parseNum(cells[idxCost]) : undefined;
+        const splitKey = idxSplitKey >= 0 && cells[idxSplitKey] ? cells[idxSplitKey] : undefined;
+        const splitLabel = idxSplitLabel >= 0 && cells[idxSplitLabel] ? cells[idxSplitLabel] : undefined;
+        const categoria = idxCat >= 0 && cells[idxCat] ? cells[idxCat] : undefined;
+        const descrizione = idxDesc >= 0 && cells[idxDesc] ? cells[idxDesc] : undefined;
+
+        const matchIdx = nextList.findIndex(
+          (it) =>
+            (code && it.code.toLowerCase() === code.toLowerCase()) ||
+            (nome && it.nome.toLowerCase() === nome.toLowerCase())
+        );
+
+        if (matchIdx >= 0) {
+          const prev = nextList[matchIdx];
+          nextList[matchIdx] = {
+            ...prev,
+            ...(price !== undefined ? { prezzo_unitario: price } : {}),
+            ...(cost !== undefined ? { costo_fornitore: cost } : {}),
+            ...(splitKey ? { splitKey } : {}),
+            ...(splitLabel ? { splitLabel } : {}),
+            ...(categoria ? { categoria } : {}),
+            ...(descrizione !== undefined && descrizione !== "" ? { descrizione } : {}),
+          };
+          updated++;
+        } else if (nome) {
+          nextList.push({
+            id: `svc-xlsx-${Date.now()}-${i}`,
+            code: code || `EXT${String(nextList.length + 1).padStart(3, "0")}`,
+            categoria: categoria || "Servizi ulteriori",
+            nome,
+            descrizione: descrizione || "",
+            prezzo_unitario: price ?? 0,
+            costo_fornitore: cost ?? 0,
+            fase_evento: "generale",
+            unita_misura: "corpo",
+            unitaLabel: "a corpo",
+            splitKey: splitKey || "40_60",
+            splitLabel: splitLabel || "40% Santo Stefano S.r.l. / 60% Iovino Banqueting S.r.l.",
+            immagine: "",
+          });
+          added++;
+        }
+      }
+
+      setExcelImportPreview({ updated, added, nextCatalog: nextList, fileName: file.name });
+    } catch (err) {
+      console.error("Errore import Excel CSV:", err);
+      setNotice("⚠️ Errore durante la lettura del file Excel/CSV.");
+    }
+  };
+
+  const handleConfirmExcelImport = async () => {
+    if (!excelImportPreview) return;
+    saveCatalogState(excelImportPreview.nextCatalog);
+    try {
+      await saveBulkCatalogAction(excelImportPreview.nextCatalog);
+    } catch (err) {
+      console.warn("Bulk import fallback warning:", err);
+    }
+    setNotice(
+      `✅ Import Excel completato da "${excelImportPreview.fileName}": ${excelImportPreview.updated} aggiornati, ${excelImportPreview.added} aggiunti!`
+    );
+    setExcelImportPreview(null);
+    setTimeout(() => setNotice(null), 4000);
   };
 
   // Inline Price Save Handler
@@ -282,7 +479,48 @@ export default function CatalogoClient() {
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
+        <div style={{ display: "flex", gap: "0.55rem", alignItems: "center", flexWrap: "wrap" }}>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            style={{
+              padding: "0.55rem 0.95rem",
+              background: "#ecfdf5",
+              color: "#065f46",
+              border: "1.5px solid #a7f3d0",
+              borderRadius: "12px",
+              fontWeight: 700,
+              fontSize: "0.82rem",
+              cursor: "pointer"
+            }}
+          >
+            📊 Esporta Excel (.csv)
+          </button>
+
+          <label
+            style={{
+              padding: "0.55rem 0.95rem",
+              background: "#eff6ff",
+              color: "#1e40af",
+              border: "1.5px solid #bfdbfe",
+              borderRadius: "12px",
+              fontWeight: 700,
+              fontSize: "0.82rem",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.3rem",
+            }}
+          >
+            📥 Importa Excel (.csv)
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={handleImportExcelFile}
+              style={{ display: "none" }}
+            />
+          </label>
+
           <button
             type="button"
             onClick={handleResetCatalog}
@@ -297,7 +535,7 @@ export default function CatalogoClient() {
               cursor: "pointer"
             }}
           >
-            🔄 Ripristina Dati Excel
+            🔄 Ripristina Listino Base
           </button>
 
           <button
@@ -319,6 +557,45 @@ export default function CatalogoClient() {
           </button>
         </div>
       </div>
+
+      {excelImportPreview && (
+        <div
+          style={{
+            background: "#eff6ff",
+            border: "1.5px solid #93c5fd",
+            borderRadius: "14px",
+            padding: "1rem 1.25rem",
+            marginBottom: "1.2rem",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "0.8rem",
+          }}
+        >
+          <div style={{ color: "#1e3a8a", fontSize: "0.9rem" }}>
+            <strong>📥 Anteprima Import Excel ({excelImportPreview.fileName}):</strong>{" "}
+            <strong>{excelImportPreview.updated}</strong> servizi da aggiornare ·{" "}
+            <strong>{excelImportPreview.added}</strong> nuovi servizi da aggiungere.
+          </div>
+          <div style={{ display: "flex", gap: "0.5rem" }}>
+            <button
+              type="button"
+              onClick={handleConfirmExcelImport}
+              style={{ padding: "0.45rem 1rem", background: "#1d4ed8", color: "#fff", border: "none", borderRadius: "8px", fontWeight: 700, cursor: "pointer" }}
+            >
+              ✅ Conferma & Salva
+            </button>
+            <button
+              type="button"
+              onClick={() => setExcelImportPreview(null)}
+              style={{ padding: "0.45rem 0.85rem", background: "#fff", color: "#334155", border: "1px solid #cbd5e1", borderRadius: "8px", fontWeight: 600, cursor: "pointer" }}
+            >
+              Annulla
+            </button>
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div style={{ background: "#f0fdf4", color: "#166534", border: "1px solid #bbf7d0", padding: "0.8rem 1.2rem", borderRadius: "12px", marginBottom: "1.2rem", fontWeight: 700, fontSize: "0.9rem" }}>

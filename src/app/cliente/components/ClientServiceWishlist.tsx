@@ -337,6 +337,25 @@ export default function ClientServiceWishlist({
             : "In questa sezione potete richiedere l'aggiunta o l'eliminazione di un servizio. Prima lo comunicate, meglio è: la nostra Direzione verificherà la fattibilità tecnica con cucina e fornitori prima della chiusura definitiva a 10 giorni dall'evento."}
         </p>
 
+        {/* Formula di cortesia concordata: servizi extra -> Allegato B definitivo a -10gg */}
+        <div
+          style={{
+            marginTop: "0.95rem",
+            padding: "0.85rem 1.05rem",
+            borderRadius: "10px",
+            background: "rgba(255, 255, 255, 0.78)",
+            border: "1px solid #ead4b2",
+            fontSize: "0.88rem",
+            color: "#6b4c23",
+            lineHeight: 1.55,
+          }}
+        >
+          <strong>ℹ️ {isEng ? "Courtesy Note on Additional Services:" : "Nota di Cortesia sui Servizi Extra:"}</strong>{" "}
+          {isEng
+            ? "All supplementary services selected here or agreed directly with our Management during your meetings will be confirmed and formalized exclusively inside the final Service Confirmation Form (Annex B), signed 10 days before the event, with full transparency on the final balance."
+            : "Eventuali servizi extra richiesti qui o concordati a voce con la Direzione durante gli incontri organizzativi verranno riepilogati e formalizzati nell'Allegato B definitivo (Scheda di Conferma dei Servizi) entro 10 giorni dall'evento, garantendo massima chiarezza prima del saldo finale."}
+        </div>
+
         {contractItems.length > 0 && (
           <div
             style={{

@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import type { Appointment } from "@/lib/localDb";
+import { savePlannerNoteAction, type PlannerNotesMap } from "./actions";
 
 interface PlannerTicketItem {
   id?: string;
@@ -65,6 +66,7 @@ interface PlannerClientProps {
   quotes?: any[];
   clients?: any[];
   tickets?: any[];
+  initialPlannerNotes?: PlannerNotesMap;
 }
 
 /** Normalizza per confronti (minuscole, senza accenti). */
@@ -316,7 +318,13 @@ function buildServiziContratto(quote: any): string[] {
  * firmati e opzioni attive) con i rispettivi clienti, i Wedding Diary e i
  * Ticket Richiesta Servizi inviati dalla coppia.
  */
-function buildRealEvents(quotes: any[], diaries: any[], clients: any[], tickets: any[]): PlannerEvent[] {
+function buildRealEvents(
+  quotes: any[],
+  diaries: any[],
+  clients: any[],
+  tickets: any[],
+  initialPlannerNotes: PlannerNotesMap = {}
+): PlannerEvent[] {
   const clientById = new Map<string, any>();
   clients.forEach((c) => {
     if (c?.id) clientById.set(String(c.id), c);
@@ -386,7 +394,7 @@ function buildRealEvents(quotes: any[], diaries: any[], clients: any[], tickets:
         fornitori: [],
         serviziContratto: buildServiziContratto(quote),
         noteSposiGenerali,
-        notePlanner: readPlannerNoteLocal(quoteId),
+        notePlanner: initialPlannerNotes[quoteId]?.note || readPlannerNoteLocal(quoteId),
       },
     });
   });
@@ -597,12 +605,13 @@ export default function PlannerClient({
   quotes = [],
   clients = [],
   tickets = [],
+  initialPlannerNotes = {},
 }: PlannerClientProps) {
   // Eventi REALI: contratti firmati/convertiti e opzioni attive, arricchiti con
-  // clienti, Wedding Diary e Ticket Richiesta Servizi della coppia.
+  // clienti, Wedding Diary, Ticket Richiesta Servizi e Note Supabase condivise.
   const realEvents = useMemo(
-    () => buildRealEvents(quotes, diaries, clients, tickets),
-    [quotes, diaries, clients, tickets]
+    () => buildRealEvents(quotes, diaries, clients, tickets, initialPlannerNotes),
+    [quotes, diaries, clients, tickets, initialPlannerNotes]
   );
   const [events, setEvents] = useState<PlannerEvent[]>(
     realEvents.length > 0 ? realEvents : INITIAL_EVENTS
@@ -610,6 +619,7 @@ export default function PlannerClient({
   const [activeFilter, setActiveFilter] = useState<"tutti" | "meno6mesi" | "wedding" | "privato">("tutti");
   const [selectedEventForDossier, setSelectedEventForDossier] = useState<PlannerEvent | null>(null);
   const [editingNotes, setEditingNotes] = useState("");
+  const [notesSaving, setNotesSaving] = useState(false);
   const [notesSavedBanner, setNotesSavedBanner] = useState(false);
 
   // Calcolo giorni all'evento
@@ -626,10 +636,22 @@ export default function PlannerClient({
     setNotesSavedBanner(false);
   };
 
-  const saveNotes = () => {
-    if (!selectedEventForDossier) return;
-    // Persistenza per-evento: la Planner ritrova le sue note al rientro.
+  const saveNotes = async () => {
+    if (!selectedEventForDossier || notesSaving) return;
+    setNotesSaving(true);
+    // Cache locale immediata + persistenza primaria su Supabase EU condivisa con Direzione
     writePlannerNoteLocal(selectedEventForDossier.id, editingNotes);
+    try {
+      await savePlannerNoteAction({
+        quoteId: selectedEventForDossier.id,
+        note: editingNotes,
+        author: "Ilaria Pellegrino (Wedding Planner)",
+      });
+    } catch (err) {
+      console.warn("Avviso salvataggio server nota planner:", err);
+    } finally {
+      setNotesSaving(false);
+    }
     setEvents((prev) =>
       prev.map((e) =>
         e.id === selectedEventForDossier.id
@@ -641,7 +663,7 @@ export default function PlannerClient({
       prev ? { ...prev, dossier: { ...prev.dossier, notePlanner: editingNotes } } : null
     );
     setNotesSavedBanner(true);
-    setTimeout(() => setNotesSavedBanner(false), 3000);
+    setTimeout(() => setNotesSavedBanner(false), 3500);
   };
 
   const filteredEvents = events.filter((evt) => {
@@ -1103,7 +1125,7 @@ export default function PlannerClient({
                       </div>
                     )}
                     <div>
-                      <strong style={{ color: "#b91c1c" }}>🍽️ Note alimentari / celiaci:</strong>{" "}
+                      <strong style={{ color: "#92400e" }}>🍽️ Preferenze & intolleranze lievi:</strong>{" "}
                       <span
                         style={{
                           color: hasDiet ? "#991b1b" : "#166534",
@@ -1728,8 +1750,8 @@ export default function PlannerClient({
                     lineHeight: 1.5,
                   }}
                 >
-                  💡 <strong>Insight per Elena (Wedding Planner):</strong> Conoscere i dubbi e le richieste
-                  pregresse della coppia (anche se rifiutate o variate dalla direzione) ti permette di
+                  💡 <strong>Insight per Ilaria Pellegrino (Wedding Planner):</strong> Conoscere i dubbi e le richieste
+                  pregresse della coppia (anche se rifiutate o variate dalla Direzione o dalla Wedding Coordinator Rosaria) ti permette di
                   anticipare le loro esigenze e curare l&apos;esperienza dell&apos;evento al millimetro.
                 </div>
               </div>
@@ -1890,23 +1912,23 @@ export default function PlannerClient({
                 </div>
               </div>
 
-              {/* Sezione 2: Intolleranze & Celiaci */}
+              {/* Sezione 2: Preferenze Alimentari & Intolleranze Lievi */}
               <div>
-                <h3 style={{ fontSize: "1.15rem", color: "#b91c1c", margin: "0 0 0.8rem 0", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                <h3 style={{ fontSize: "1.15rem", color: "#92400e", margin: "0 0 0.8rem 0", display: "flex", alignItems: "center", gap: "0.5rem" }}>
                   <span>🥗</span>
-                  <span>Allergie, Intolleranze & Regime Celiaci (Iovino Banqueting)</span>
+                  <span>Preferenze Alimentari & Intolleranze Lievi (Iovino Banqueting)</span>
                 </h3>
-                <div style={{ background: "#fef2f2", padding: "1.2rem", borderRadius: "12px", border: "1px solid #fecaca" }}>
-                  <div style={{ display: "flex", gap: "1.5rem", marginBottom: "0.6rem" }}>
-                    <div style={{ color: "#991b1b", fontWeight: 700, fontSize: "0.95rem" }}>
-                      🌾 Celiaci Certificati: <strong>{selectedEventForDossier.dossier.intolleranze.celiaci} ospiti</strong>
-                    </div>
-                    <div style={{ color: "#991b1b", fontWeight: 700, fontSize: "0.95rem" }}>
+                <div style={{ background: "#fffbeb", padding: "1.2rem", borderRadius: "12px", border: "1px solid #fde68a" }}>
+                  <div style={{ display: "flex", gap: "1.5rem", marginBottom: "0.6rem", flexWrap: "wrap" }}>
+                    <div style={{ color: "#78350f", fontWeight: 700, fontSize: "0.95rem" }}>
                       🥦 Vegetariani / Vegani: <strong>{selectedEventForDossier.dossier.intolleranze.vegetariani} ospiti</strong>
                     </div>
                   </div>
-                  <div style={{ color: "#7f1d1d", fontSize: "0.92rem", lineHeight: 1.5 }}>
+                  <div style={{ color: "#78350f", fontSize: "0.92rem", lineHeight: 1.5 }}>
                     <strong>Note Operative Cucina:</strong> {selectedEventForDossier.dossier.intolleranze.allergieNote}
+                  </div>
+                  <div style={{ marginTop: "0.55rem", fontSize: "0.78rem", color: "#991b1b", fontWeight: 600 }}>
+                    ⚠️ Nota strutturale: la struttura non dispone di cucina separata per allergie alimentari gravi o contaminazioni crociate.
                   </div>
                 </div>
               </div>
@@ -2005,7 +2027,7 @@ export default function PlannerClient({
               <div>
                 <h3 style={{ fontSize: "1.15rem", color: "#8b5cf6", margin: "0 0 0.8rem 0", display: "flex", alignItems: "center", gap: "0.5rem" }}>
                   <span>📝</span>
-                  <span>Note di Regia Elena (Wedding Planner)</span>
+                  <span>Note di Regia — Ilaria Pellegrino (Wedding Planner · Condivise su Supabase con Direzione)</span>
                 </h3>
                 <textarea
                   rows={4}
@@ -2028,6 +2050,7 @@ export default function PlannerClient({
                   <button
                     type="button"
                     onClick={saveNotes}
+                    disabled={notesSaving}
                     style={{
                       minHeight: "44px",
                       padding: "0 1.4rem",
@@ -2037,10 +2060,11 @@ export default function PlannerClient({
                       color: "#ffffff",
                       fontWeight: 700,
                       fontSize: "0.9rem",
-                      cursor: "pointer",
+                      cursor: notesSaving ? "not-allowed" : "pointer",
+                      opacity: notesSaving ? 0.7 : 1,
                     }}
                   >
-                    Salva Note Dossier
+                    {notesSaving ? "Salvataggio su Supabase..." : "💾 Salva Note Dossier (Sync Direzione)"}
                   </button>
                   {notesSavedBanner && (
                     <span style={{ color: "#059669", fontWeight: 600, fontSize: "0.85rem" }}>

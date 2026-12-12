@@ -1,65 +1,171 @@
 "use server";
 
-import { getServiceSupabase } from "@/lib/supabase";
-import { saveQuoteLocal } from "@/lib/localDb";
-import { uploadJsonToR2 } from "@/lib/r2";
+import crypto from "crypto";
 import { revalidatePath } from "next/cache";
+import { saveQuoteLocal, getStore, saveStore } from "@/lib/localDb";
+import { uploadJsonToR2 } from "@/lib/r2";
+import { persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { invalidateDataCache } from "@/lib/dataHelper";
+import {
+  getClientByIdFromSupabase,
+  upsertClientsToSupabase,
+  upsertQuotesToSupabase,
+} from "@/lib/supabaseDb";
+import { formatEventCode } from "@/lib/gcalSmartParser";
 
 export async function createQuote(formData: any) {
-  let quoteId: string = "";
+  const nowIso = new Date().toISOString();
+  const quoteId = crypto.randomUUID();
 
+  const existingClientId = String(formData?.cliente?.id || "").trim();
+  const clientId = existingClientId || crypto.randomUUID();
+  const tipoEvento: "wedding" | "eventi" = formData?.tipo_evento === "eventi" ? "eventi" : "wedding";
+  const turno = formData?.turno === "cena" ? "cena" : "pranzo";
+  const formula = String(formData?.formula_opzione || "esclusiva");
+  const tipoEsclusiva = formula === "esclusiva" ? "esclusiva" : "semi_esclusiva";
+  const spaziRiservati: string[] = Array.isArray(formData?.spazi_riservati)
+    ? formData.spazi_riservati
+    : formula === "sala_bianca"
+      ? ["Sala Bianca e relativi giardini"]
+      : formula === "sala_tufo"
+        ? ["Sala Tufo e relativi giardini"]
+        : formula === "evento_in_giardino"
+          ? ["Evento in giardino"]
+          : ["Intera Location"];
+
+  const totaleNetto = Number(formData?.totale_calcolato) || 0;
+  const scontoFisso = Number(formData?.sconto_fisso) || 0;
+  const numeroOspiti = Number(formData?.numero_ospiti) || 100;
+  const bambini = Number(formData?.numero_bambini) || 0;
+
+  const metaSummaryParts = [
+    formData?.menu_label ? `Menu: ${formData.menu_label}` : "",
+    formData?.sotto_tipo_evento ? `Evento: ${formData.sotto_tipo_evento}` : "",
+    bambini > 0 ? `Bambini 3-12 anni: ${bambini}` : "",
+    formData?.is_saturday ? "Supplemento Sabato (+10€/adulto)" : "",
+    formData?.predisposto_da ? `Predisposto da: ${formData.predisposto_da}` : "",
+    `Validità: ${Number(formData?.validita_giorni) || 30} giorni · Opzione: ${Number(formData?.opzione_giorni) || 7} giorni`,
+    "Prezzi al netto IVA (60% Iovino Banqueting S.r.l. IVA 10% · 40% Santo Stefano S.r.l. IVA 22%)",
+    formData?.note_proposta ? String(formData.note_proposta).trim() : "",
+  ].filter(Boolean);
+
+  const existingClient = existingClientId
+    ? await getClientByIdFromSupabase(existingClientId).catch(() => null)
+    : null;
+
+  const clientPayload = {
+    ...(existingClient || {}),
+    id: clientId,
+    nome: String(formData?.cliente?.nome || existingClient?.nome || "Cliente").trim(),
+    cognome: String(formData?.cliente?.cognome || existingClient?.cognome || "").trim(),
+    partner: String(formData?.cliente?.partner || existingClient?.partner || "").trim() || undefined,
+    sposera_nome: String(formData?.cliente?.partner || existingClient?.sposera_nome || "").trim() || undefined,
+    email: String(formData?.cliente?.email || existingClient?.email || "").trim(),
+    telefono: String(formData?.cliente?.telefono || existingClient?.telefono || "").trim(),
+    codice_fiscale: String(formData?.cliente?.codice_fiscale || existingClient?.codice_fiscale || "").trim(),
+    tipo_cliente: formData?.cliente?.tipo_cliente === "azienda" ? "azienda" : existingClient?.tipo_cliente || "privato",
+    ragione_sociale: String(formData?.cliente?.ragione_sociale || existingClient?.ragione_sociale || "").trim() || undefined,
+    partita_iva: String(formData?.cliente?.partita_iva || existingClient?.partita_iva || "").trim() || undefined,
+    provenienza: existingClient?.provenienza || "Preventivatore 2026",
+    tags: Array.from(
+      new Set([
+        ...(Array.isArray(existingClient?.tags) ? existingClient.tags : []),
+        tipoEvento === "wedding" ? "Sposi" : "Privato",
+        "Preventivo 2026",
+      ])
+    ),
+    created_at: existingClient?.created_at || nowIso,
+    updated_at: nowIso,
+  };
+
+  // Arricchisce gli items salvando i metadati fiscali/commerciali nell'array JSONB (senza rompere compatibilità)
+  const cleanItems = Array.isArray(formData?.items) ? formData.items : [];
+  const quotePayload = {
+    id: quoteId,
+    codice_evento: formatEventCode(quoteId),
+    client_id: clientId,
+    tipo_evento: tipoEvento,
+    sotto_tipo_evento: String(formData?.sotto_tipo_evento || (tipoEvento === "wedding" ? "Matrimonio" : "Evento Privato")),
+    data_evento: formData?.data_evento || null,
+    turno,
+    tipo_esclusiva: tipoEsclusiva,
+    formula_opzione: formula,
+    spazi_riservati: spaziRiservati,
+    numero_ospiti: numeroOspiti,
+    prezzo: totaleNetto,
+    totale_calcolato: totaleNetto,
+    sconto_fisso: scontoFisso,
+    importo_caparra: tipoEvento === "wedding" ? Math.min(1500, totaleNetto) : Math.round(totaleNetto * 0.3),
+    importo_secondo_acconto: tipoEvento === "wedding" ? Math.min(3000, Math.max(0, totaleNetto - 1500)) : 0,
+    status: "inviato",
+    source: "preventivatore_2026",
+    note_pulite: String(formData?.note_proposta || "").trim() || undefined,
+    note_visita_segreteria: metaSummaryParts.join("\n"),
+    items: cleanItems,
+    created_at: nowIso,
+    updated_at: nowIso,
+    // Metadati estesi preservati nello store/R2
+    meta_preventivo: {
+      menu_key: formData?.menu_key || null,
+      menu_label: formData?.menu_label || null,
+      numero_bambini: bambini,
+      is_saturday: Boolean(formData?.is_saturday),
+      after_party_enabled: Boolean(formData?.after_party_enabled),
+      after_party_rate: Number(formData?.after_party_rate) || 30,
+      sconto_fisso: scontoFisso,
+      predisposto_da: String(formData?.predisposto_da || "Direzione — La Terra degli Aranci"),
+      validita_giorni: Number(formData?.validita_giorni) || 30,
+      opzione_giorni: Number(formData?.opzione_giorni) || 7,
+      iva_breakdown: formData?.iva_breakdown || null,
+      note_proposta: String(formData?.note_proposta || "").trim(),
+    },
+  };
+
+  // 1. Scrittura Primaria ACID su Supabase PostgreSQL EU (prima clients FK parent, poi quotes)
+  let savedToSupabase = false;
   try {
-    const supabase = getServiceSupabase();
-    const { data: client, error: clientError } = await supabase
-      .from('clients')
-      .insert({
-        nome: formData.cliente.nome,
-        cognome: formData.cliente.cognome,
-        email: formData.cliente.email,
-        telefono: formData.cliente.telefono,
-        codice_fiscale: formData.cliente.codice_fiscale
-      })
-      .select()
-      .single();
-
-    if (clientError) throw clientError;
-
-    const { data: quote, error: quoteError } = await supabase
-      .from('quotes')
-      .insert({
-        client_id: client.id,
-        tipo_evento: formData.tipo_evento,
-        data_evento: formData.data_evento || null,
-        items: formData.items,
-        sconto_fisso: formData.sconto_fisso || 0,
-        totale_calcolato: formData.totale_calcolato,
-        status: 'inviato'
-      })
-      .select()
-      .single();
-
-    if (quoteError) throw quoteError;
-    quoteId = quote.id;
-
+    const cRes = await upsertClientsToSupabase([clientPayload]);
+    if (!cRes.ok) {
+      throw new Error(cRes.errors.join(" | "));
+    }
+    const qRes = await upsertQuotesToSupabase([quotePayload]);
+    if (!qRes.ok) {
+      throw new Error(qRes.errors.join(" | "));
+    }
+    savedToSupabase = true;
   } catch (error: any) {
-    console.warn("Supabase non raggiungibile, salvataggio locale sicuro attivato:", error?.message || error);
-    const result = saveQuoteLocal(formData);
-    quoteId = result.quoteId;
-  }
-
-  // Backup Immutabile del Preventivo su Cloudflare R2
-  try {
-    await uploadJsonToR2({
-      id: quoteId,
+    console.warn("Supabase avviso salvataggio preventivo, fallback locale attivo:", error?.message || error);
+    saveQuoteLocal({
       ...formData,
-      created_at: new Date().toISOString()
-    }, `preventivi/${quoteId}.json`);
-    console.log(`✓ Preventivo ${quoteId} salvato con successo anche in backup Cloudflare R2!`);
-  } catch (r2Error) {
-    console.warn("Avviso salvataggio R2 preventivi:", r2Error);
+      id: quoteId,
+      cliente: clientPayload,
+    });
   }
 
-  revalidatePath('/admin');
-  revalidatePath('/admin/preventivi');
-  return { success: true, quoteId };
+  // Aggiorna anche lo store in memoria per coerenza immediata + backup cifrato R2
+  try {
+    if (savedToSupabase) {
+      const store = getStore();
+      if (!Array.isArray(store.quotes)) store.quotes = [];
+      store.quotes.push({ ...quotePayload, clients: clientPayload });
+      saveStore(store);
+    }
+    await persistStoreToCloud().catch(() => undefined);
+    await uploadJsonToR2(
+      {
+        ...quotePayload,
+        clients: clientPayload,
+      },
+      `preventivi/${quoteId}.json`
+    );
+  } catch (r2Error) {
+    console.warn("Avviso backup R2 preventivo:", r2Error);
+  }
+
+  invalidateDataCache();
+  revalidatePath("/admin");
+  revalidatePath("/admin/preventivi");
+  revalidatePath("/admin/clienti");
+  revalidatePath(`/preventivi/${quoteId}`);
+  return { success: true, quoteId, savedToSupabase };
 }
