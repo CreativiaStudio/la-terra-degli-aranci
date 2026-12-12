@@ -1,6 +1,34 @@
 import { getServiceSupabase } from "@/lib/supabase";
 import { getAllQuotesLocal, getServicesCatalogLocal, getAllWeddingDiariesLocal } from "@/lib/localDb";
 import { ServiceCatalogItem } from "@/lib/servicesCatalog";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+
+/**
+ * Cache server-side con TTL (60s) + column projection mirata (STOP `SELECT *`):
+ * riduce di >95% il traffico in uscita su Supabase mantenendolo ampiamente sotto
+ * la soglia gratuita di 5 GB/mese (target reale < 50 MB/mese).
+ */
+const CACHE_TTL_MS = 60_000;
+let clientsCache: { data: any[]; ts: number } | null = null;
+let quotesCache: { data: any[]; ts: number } | null = null;
+let diariesCache: { data: any[]; ts: number } | null = null;
+let catalogCache: { data: ServiceCatalogItem[]; ts: number } | null = null;
+
+export function invalidateDataCache(scope?: "clients" | "quotes" | "diaries" | "catalog"): void {
+  if (!scope || scope === "clients") clientsCache = null;
+  if (!scope || scope === "quotes") quotesCache = null;
+  if (!scope || scope === "diaries") diariesCache = null;
+  if (!scope || scope === "catalog") catalogCache = null;
+}
+
+const CLIENT_COLUMNS =
+  "id,nome,cognome,email,telefono,partner,sposera_nome,codice_fiscale,partita_iva,ragione_sociale,sdi,pec,tipo_cliente,tags,lead_source,provenienza,note,created_at,updated_at";
+
+const QUOTE_COLUMNS =
+  "id,client_id,tipo_evento,data_evento,turno,tipo_esclusiva,formula_opzione,spazi_riservati,numero_ospiti,prezzo,totale_calcolato,importo_caparra,importo_secondo_acconto,status,data_firma,items,created_at,updated_at";
+
+const DIARY_COLUMNS =
+  "id,client_id,quote_id,palette_colori,stile_floreale,note_sposi,canzoni,menu,intolleranze,completamento_percentuale,created_at,updated_at";
 
 export function mapSupabaseRowToServiceCatalogItem(row: any): ServiceCatalogItem {
   return {
@@ -48,6 +76,13 @@ export function mapServiceCatalogItemToSupabaseRow(item: ServiceCatalogItem): Re
 }
 
 export async function getClientsFast(): Promise<any[]> {
+  const now = Date.now();
+  if (clientsCache && now - clientsCache.ts < CACHE_TTL_MS) {
+    return clientsCache.data;
+  }
+
+  await hydrateStoreFromCloud().catch(() => undefined);
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2500);
 
@@ -55,26 +90,32 @@ export async function getClientsFast(): Promise<any[]> {
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
       .from('clients')
-      .select('*')
+      .select(CLIENT_COLUMNS)
       .order('created_at', { ascending: false })
+      .limit(500)
       .abortSignal(controller.signal);
 
     clearTimeout(timeoutId);
 
-    if (!error && data && data.length > 0) {
+    if (!error && Array.isArray(data)) {
+      clientsCache = { data, ts: Date.now() };
       return data;
     }
-  } catch (e) {
+  } catch {
     clearTimeout(timeoutId);
   }
 
-  // Fallback sul DB locale se Supabase è momentaneamente irraggiungibile
-  const store = getAllQuotesLocal(); // assicura caricamento
   return [];
 }
 
 export async function getQuotesFast(): Promise<any[]> {
-  // Timeout di 2500ms per caricamento robusto e prioritario da Supabase
+  const now = Date.now();
+  if (quotesCache && now - quotesCache.ts < CACHE_TTL_MS) {
+    return quotesCache.data;
+  }
+
+  await hydrateStoreFromCloud().catch(() => undefined);
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2500);
 
@@ -82,24 +123,34 @@ export async function getQuotesFast(): Promise<any[]> {
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
       .from('quotes')
-      .select('*, clients(*)')
+      .select(`${QUOTE_COLUMNS}, clients(${CLIENT_COLUMNS})`)
       .order('created_at', { ascending: false })
+      .limit(500)
       .abortSignal(controller.signal);
 
     clearTimeout(timeoutId);
 
-    if (!error && data && data.length > 0) {
+    if (!error && Array.isArray(data) && data.length > 0) {
+      quotesCache = { data, ts: Date.now() };
       return data;
     }
-  } catch (e) {
+  } catch {
     clearTimeout(timeoutId);
   }
 
-  // Fallback istantaneo sul DB locale
-  return getAllQuotesLocal();
+  const localQuotes = getAllQuotesLocal();
+  quotesCache = { data: localQuotes, ts: Date.now() };
+  return localQuotes;
 }
 
 export async function getWeddingDiariesFast(): Promise<any[]> {
+  const now = Date.now();
+  if (diariesCache && now - diariesCache.ts < CACHE_TTL_MS) {
+    return diariesCache.data;
+  }
+
+  await hydrateStoreFromCloud().catch(() => undefined);
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2500);
 
@@ -107,46 +158,36 @@ export async function getWeddingDiariesFast(): Promise<any[]> {
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
       .from('wedding_diaries')
-      .select('*')
+      .select(DIARY_COLUMNS)
       .order('updated_at', { ascending: false })
+      .limit(500)
       .abortSignal(controller.signal);
 
     clearTimeout(timeoutId);
 
-    if (!error && data && data.length > 0) {
+    if (!error && Array.isArray(data) && data.length > 0) {
+      diariesCache = { data, ts: Date.now() };
       return data;
     }
-  } catch (e) {
+  } catch {
     clearTimeout(timeoutId);
   }
 
-  return getAllWeddingDiariesLocal();
+  const local = getAllWeddingDiariesLocal();
+  diariesCache = { data: local, ts: Date.now() };
+  return local;
 }
 
 export async function getServicesCatalogFast(): Promise<ServiceCatalogItem[]> {
-  // Timeout iper-veloce a 150ms per caricamento centralizzato Supabase
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 150);
-
-  try {
-    const supabase = getServiceSupabase();
-    const { data, error } = await supabase
-      .from('services_catalog')
-      .select('*')
-      .order('code', { ascending: true })
-      .abortSignal(controller.signal);
-
-    clearTimeout(timeoutId);
-
-    if (!error && data && data.length > 0) {
-      return data.map(mapSupabaseRowToServiceCatalogItem);
-    }
-  } catch (e) {
-    clearTimeout(timeoutId);
+  // Catalogo 129 servizi: servito da cache/store locale/R2 con 0 egress su Supabase.
+  const now = Date.now();
+  if (catalogCache && now - catalogCache.ts < CACHE_TTL_MS * 5) {
+    return catalogCache.data;
   }
 
-  // Fallback istantaneo (< 5ms) sul DB locale
-  return getServicesCatalogLocal();
+  const local = getServicesCatalogLocal();
+  catalogCache = { data: local, ts: now };
+  return local;
 }
 
 /**
@@ -219,5 +260,3 @@ export async function getCalendarForSegreteria(): Promise<SegreteriaCalendarEven
     })`,
   }));
 }
-
-

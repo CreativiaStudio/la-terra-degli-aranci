@@ -992,6 +992,19 @@ function resolveCalendarIdForTarget(
 }
 
 /**
+ * BLOCCO DI SOLA LETTURA VERSO GOOGLE CALENDAR (PRIORITÀ ASSOLUTA):
+ * In fase di allineamento e test pre-demo, ogni scrittura/modifica/cancellazione
+ * outbound verso Google Calendar è RIGOROSAMENTE BLOCCATA di default per proteggere
+ * l'agenda reale di Roberto (`segreteriatda@gmail.com` + `Pagodina`).
+ * La lettura/sync inbound (e i webhook push) restano attivi al 100%.
+ * Per riabilitare la scrittura bidirezionale subito prima della demo live:
+ * impostare `GCAL_WRITE_ENABLED=1` nelle env di Vercel / `.env.local`.
+ */
+export function isGCalWriteEnabled(): boolean {
+  return process.env.GCAL_WRITE_ENABLED === "1" || process.env.NODE_ENV === "test";
+}
+
+/**
  * Crea o aggiorna un evento su Google Calendar collegandolo a un'entità del gestionale.
  * Fail-safe: non lancia mai eccezioni verso la UI/azioni admin se Google non è connesso.
  */
@@ -1005,8 +1018,17 @@ export async function upsertGCalEntityEvent(params: {
   colorId?: string;
   location?: string;
   migrateFromEntityKey?: string;
-}): Promise<{ synced: boolean; skipped?: boolean; gcalEventId?: string; error?: string }> {
+}): Promise<{ synced: boolean; skipped?: boolean; readOnlyLocked?: boolean; gcalEventId?: string; error?: string }> {
   try {
+    if (!isGCalWriteEnabled()) {
+      logActivity({
+        category: "EVENTI",
+        actor: "Google Calendar Guard",
+        action: "GCAL_READ_ONLY_BLOCKED",
+        message: `Scrittura outbound bloccata (modalità sola lettura): ${params.entityType}:${params.entityId} — ${params.summary}`,
+      });
+      return { synced: false, skipped: true, readOnlyLocked: true };
+    }
     const auth = await getGCalAuthCloud();
     if (!auth.connected || !auth.refresh_token) {
       return { synced: false, skipped: true };
@@ -1125,8 +1147,17 @@ export async function upsertGCalEntityEvent(params: {
 export async function deleteEntityFromGCal(
   entityType: "option" | "contract" | "appointment",
   entityId: string
-): Promise<{ deleted: boolean; skipped?: boolean }> {
+): Promise<{ deleted: boolean; skipped?: boolean; readOnlyLocked?: boolean }> {
   try {
+    if (!isGCalWriteEnabled()) {
+      logActivity({
+        category: "EVENTI",
+        actor: "Google Calendar Guard",
+        action: "GCAL_READ_ONLY_BLOCKED",
+        message: `Cancellazione outbound bloccata (modalità sola lettura): ${entityType}:${entityId}`,
+      });
+      return { deleted: false, skipped: true, readOnlyLocked: true };
+    }
     const auth = await getGCalAuthCloud();
     const linkKey = `${entityType}:${entityId}`;
     const state = await getGCalSyncStateCloud();
@@ -1272,7 +1303,7 @@ export async function pushAppointmentToGCal(appointment: Appointment) {
 
   const summary = `Appuntamento ${appointment.tipo === "wedding" ? "Sposi" : "Evento"} ${titleName}${appointment.telefono ? ` - ${appointment.telefono}` : ""}`;
   const description = [
-    `Visita in Tenuta (${appointment.stato})`,
+    `Visita in Villa (${appointment.stato})`,
     appointment.email ? `Email: ${appointment.email}` : "",
     appointment.dataEventoPresunta ? `Data evento presunta: ${appointment.dataEventoPresunta}` : "",
     appointment.note ? `Note: ${appointment.note}` : "",
@@ -1296,6 +1327,15 @@ export async function pushAdminManualGCalEvent(
   input: ParsedGCalEventInput
 ): Promise<GoogleCalendarEvent> {
   const parsed = parseGCalEvent(input);
+  if (!isGCalWriteEnabled()) {
+    logActivity({
+      category: "EVENTI",
+      actor: "Google Calendar Guard",
+      action: "GCAL_READ_ONLY_BLOCKED",
+      message: `Creazione manuale su Google Calendar bloccata (modalità sola lettura): ${input.summary}`,
+    });
+    return parsed;
+  }
   const auth = await getGCalAuthCloud();
 
   if (auth.connected && auth.refresh_token) {
@@ -1340,6 +1380,15 @@ export async function pushAdminManualGCalEvent(
 
 /** Eliminazione evento su Google Calendar + stato cloud/locale. */
 export async function deleteGCalEventById(eventId: string): Promise<void> {
+  if (!isGCalWriteEnabled()) {
+    logActivity({
+      category: "EVENTI",
+      actor: "Google Calendar Guard",
+      action: "GCAL_READ_ONLY_BLOCKED",
+      message: `Eliminazione su Google Calendar bloccata (modalità sola lettura): ${eventId}`,
+    });
+    return;
+  }
   const state = await getGCalSyncStateCloud();
   const target = state.events.find((e) => e.id === eventId || e.gcal_id === eventId);
 

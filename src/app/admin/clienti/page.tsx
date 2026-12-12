@@ -1,7 +1,8 @@
 import { getStore } from "@/lib/localDb";
 import { getQuotesFast, getClientsFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
-import { getGCalSyncStateCloud } from "@/lib/gcalCloudStore";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { getGCalClientsMap } from "@/lib/gcalProjection";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import ClientiClient, { type ClienteRow, type ClienteEventoRow } from "./ClientiClient";
@@ -77,12 +78,13 @@ function matchesSignedContract(record: any, quote: any): boolean {
 }
 
 export default async function ClientiPage() {
-  const [store, quotes, openDayData, supabaseClients, gcalCloudState] = await Promise.all([
+  await hydrateStoreFromCloud();
+  const [store, quotes, openDayData, supabaseClients, gcalClientsData] = await Promise.all([
     Promise.resolve(getStore()),
     getQuotesFast(),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
     getClientsFast().catch(() => []),
-    getGCalSyncStateCloud().catch(() => null),
+    getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
   ]);
   const today = new Date().toISOString().slice(0, 10);
 
@@ -110,7 +112,7 @@ export default async function ClientiPage() {
   for (const sc of supabaseClients || []) {
     if (sc && sc.id) clientMap.set(String(sc.id), sc);
   }
-  for (const c of [...(store.clients || []), ...(gcalCloudState?.clients || [])]) {
+  for (const c of [...(store.clients || []), ...(gcalClientsData?.clients || [])]) {
     if (!c || !c.id) continue;
     const cid = String(c.id);
     const existing = clientMap.get(cid);
@@ -154,7 +156,17 @@ export default async function ClientiPage() {
   /* Indicizza gli eventi Google Calendar già associati a un cliente del CRM. */
   const gcalEventsByClient = new Map<string, any[]>();
   const seenGcalKeys = new Set<string>();
-  for (const g of [...(gcalCloudState?.events || []), ...(store.google_calendar_events || [])]) {
+  for (const [cid, list] of gcalClientsData.eventsByClient.entries()) {
+    for (const g of list) {
+      const dedupKey = `${cid}:${String(g?.gcal_id || g?.id || "")}`;
+      if (seenGcalKeys.has(dedupKey)) continue;
+      seenGcalKeys.add(dedupKey);
+      const bucket = gcalEventsByClient.get(cid);
+      if (bucket) bucket.push(g);
+      else gcalEventsByClient.set(cid, [g]);
+    }
+  }
+  for (const g of store.google_calendar_events || []) {
     const cid = String(g?.client_id || "").trim();
     if (!cid) continue;
     const dedupKey = `${cid}:${String(g?.gcal_id || g?.id || "")}`;
@@ -244,13 +256,16 @@ export default async function ClientiPage() {
     for (const g of gcalEventsByClient.get(cid) || []) {
       const data = onlyDate(g?.start);
       if (!data) continue;
+      if (data < today) hasPast = true;
 
       const summaryText = `${g?.summary || ""} ${g?.description || ""}`.toLowerCase();
-      const isWedding = /\b(matrimonio|sposi|nozze)\b/.test(summaryText);
+      const isWedding = g?.tipo_evento === "wedding" || /\b(matrimonio|sposi|nozze|wedding)\b/.test(summaryText);
       const isAppointment = g?.event_kind === "appuntamento";
+      if (isWedding) hasWedding = true;
+      else if (!isAppointment) hasPrivato = true;
       const isVerbal = Boolean(g?.is_verbal_confirmation) && !isAppointment;
       const pseudoQuote = {
-        id: g?.id,
+        id: isAppointment ? `gcal-appt-${g?.gcal_id || g?.id}` : `gcal-ev-${g?.gcal_id || g?.id}`,
         status: isAppointment ? "bozza" : isVerbal ? "opzione" : "firmato",
         data_evento: data,
         tipo_evento: isWedding ? "wedding" : "eventi",
@@ -271,7 +286,9 @@ export default async function ClientiPage() {
                 : "Intera Location";
 
       eventi.push({
-        id: String(g?.id || g?.gcal_id || `gcal-${data}`),
+        id: isAppointment
+          ? String(g?.id || g?.gcal_id || `gcal-${data}`)
+          : `gcal-ev-${g?.gcal_id || g?.id}`,
         titolo: isAppointment ? "Visita / Appuntamento" : deriveEventTitle(pseudoQuote),
         data,
         formula,
@@ -287,7 +304,7 @@ export default async function ClientiPage() {
       cQuotes.some((q) => String(q?.status || "").toLowerCase() === "firmato") ||
       eventi.some((e) => SIGNED_CONTRACT_STAGES.has(e.stage));
 
-    const eventiCount = cQuotes.length;
+    const eventiCount = eventi.length;
     let isClub = hasPast || eventiCount > 1;
 
     // Etichette manuali del cliente (se presenti) hanno priorità sul fallback automatico.

@@ -1,5 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { getQuotesFast } from "@/lib/dataHelper";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { findProjectedGCalQuoteById, getMergedRealQuotes } from "@/lib/gcalProjection";
 import {
   getAllQuotesLocal,
   getLocalStore,
@@ -45,6 +47,16 @@ async function findQuote(id: string) {
     // ignore
   }
 
+  // Fallback proiezione diretta Google Calendar (eventi reali di Roberto)
+  try {
+    const gcalProjected = await findProjectedGCalQuoteById(id);
+    if (gcalProjected) {
+      return gcalProjected;
+    }
+  } catch {
+    // ignore
+  }
+
   return null;
 }
 
@@ -55,6 +67,7 @@ export default async function EventRegiaPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ tab?: string }>;
 }) {
+  await hydrateStoreFromCloud();
   const { id } = await params;
   const { tab } = await searchParams;
   const validTabs = ["panoramica", "servizi", "ticket", "cassa", "diario", "ospiti"];
@@ -105,8 +118,9 @@ export default async function EventRegiaPage({
   const stage = deriveEventStage(quote, { today, isSigned });
   const hasPendingOption = pendingChanges.length > 0 || Boolean((quote as any).opzione?.attiva);
 
-  // Proiezione minimale di tutte le quote per la verifica conflitti lato client.
-  const conflictQuotes = getAllQuotesLocal().map((q: any) => ({
+  // Proiezione minimale di tutte le quote (locali + eventi reali GCal) per la verifica conflitti.
+  const allRealQuotes = await getMergedRealQuotes(getAllQuotesLocal());
+  const conflictQuotes = allRealQuotes.map((q: any) => ({
     id: q.id,
     data_evento: q.data_evento,
     turno: q.turno,

@@ -1,6 +1,8 @@
 import React from "react";
 import { getQuotesFast } from "@/lib/dataHelper";
-import { getWeddingDiaryLocal } from "@/lib/localDb";
+import { getWeddingDiaryLocal, getServiceTicketsForQuoteLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { getMergedRealQuotes } from "@/lib/gcalProjection";
 import { listPdfsInR2 } from "@/lib/r2";
 import { generateSignature } from "@/lib/crypto";
 import { getQuoteChangesHistory } from "@/app/preventivi/modifica/actions";
@@ -15,11 +17,12 @@ interface PageProps {
 }
 
 export default async function ClientPortalPage({ searchParams }: PageProps) {
+  await hydrateStoreFromCloud();
   const params = await searchParams;
   const session = await getServerSession();
   const clientSession = await getClientSessionFromCookie();
 
-  const [quotes, signedPdfs] = await Promise.all([
+  const [quotesBase, signedPdfs] = await Promise.all([
     getQuotesFast(),
     Promise.all([
       listPdfsInR2("contratti/wedding/"),
@@ -28,6 +31,7 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
       .then(([w, e]) => [...(w || []), ...(e || [])])
       .catch(() => []),
   ]);
+  const quotes = await getMergedRealQuotes(quotesBase);
 
   // Mappatura parametri e determinazione Modalità Dinamica (Wedding, Privato, Storico)
   let searchId = params.id;
@@ -207,6 +211,7 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
   );
 
   const initialDiary = getWeddingDiaryLocal(clientId);
+  const initialTickets = selectedQuote?.id ? getServiceTicketsForQuoteLocal(selectedQuote.id) : [];
   const serviceChangesHistory = selectedQuote.id
     ? await getQuoteChangesHistory(selectedQuote.id)
     : [];
@@ -262,6 +267,7 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
       clientQuotes={clientQuotes}
       experiences={experiences}
       initialDiary={initialDiary}
+      initialTickets={initialTickets}
       signedPdf={matchedPdf}
       contractUrl={contractUrl}
       serviceChangesHistory={serviceChangesHistory}

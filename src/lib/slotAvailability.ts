@@ -100,7 +100,15 @@ function normalizeSpazi(spazi?: any): string[] {
 
 function turniOverlap(a?: string, b?: string): boolean {
   if (!a || !b) return true; // turno ignoto => prudenzialmente in conflitto
-  return String(a).toLowerCase() === String(b).toLowerCase();
+  const na = String(a).toLowerCase();
+  const nb = String(b).toLowerCase();
+  if (na === "intera_giornata" || nb === "intera_giornata") return true;
+  if (/(giornata|intera|full)/.test(na) || /(giornata|intera|full)/.test(nb)) return true;
+  return na === nb;
+}
+
+function isGardenOnlySpazi(spazi: string[]): boolean {
+  return spazi.length > 0 && spazi.every((s) => s.includes("evento in giardino") || s === "giardino");
 }
 
 function spaziOverlap(a: string[], b: string[]): boolean {
@@ -388,7 +396,22 @@ export function checkSlotAvailability(
   const semiSameTurno = sameDay.filter(
     r => r.tipo === "semi_esclusiva" && turniOverlap(requestedTurno, r.turno)
   );
-  const overlap = semiSameTurno.find(r => spaziOverlap(requestedSpazi, r.spazi));
+
+  // Evento in giardino (non esclusivo): fino a 3 eventi contemporanei nei 3 giardini
+  if (isGardenOnlySpazi(requestedSpazi)) {
+    const gardenSameTurno = semiSameTurno.filter(r => isGardenOnlySpazi(r.spazi));
+    if (gardenSameTurno.length >= 3) {
+      return {
+        available: false,
+        conflictReason: `Tutti e 3 i giardini sono già occupati il ${dataLabel} nel turno selezionato.`,
+      };
+    }
+    return { available: true };
+  }
+
+  const overlap = semiSameTurno.find(
+    r => !isGardenOnlySpazi(r.spazi) && spaziOverlap(requestedSpazi, r.spazi)
+  );
 
   if (overlap) {
     const turnoLabel = requestedTurno ? `turno ${requestedTurno}` : "turno indicato";

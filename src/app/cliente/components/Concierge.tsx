@@ -54,7 +54,7 @@ export default function Concierge({
           sender: "ai",
           text: isEng
             ? `Welcome to your Digital Lounge! I am your TDA Virtual Assistant 🤖. In this first phase, I am here to collect all your preferences, inspiration photos, dietary notes, and music choices. When you reach 6 months before your event, your dedicated Event Planner will step in with a complete 360° profile already prepared!`
-            : `Benvenuti nel vostro Salotto Digitale! Sono l'Assistente Virtuale TDA 🤖. In questa prima fase raccolgo tutte le vostre preferenze, foto di ispirazione, celiaci e gusti musicali. A 6 mesi dal gran giorno subentrerà la vostra Event Planner dedicata con il quadro completo già pronto!`,
+            : `Benvenuti nel vostro Salotto Digitale! Sono l'Assistente Virtuale TDA 🤖. In questa prima fase raccolgo tutte le vostre preferenze, foto di ispirazione, gusti gastronomici e musicali. A 6 mesi dal gran giorno subentrerà la vostra Event Planner dedicata con il quadro completo già pronto!`,
           timestamp: "10:00",
           read: true
         },

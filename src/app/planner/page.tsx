@@ -6,6 +6,12 @@ import {
 } from "@/lib/localDb";
 import { getQuotesFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import {
+  getMergedRealAppointments,
+  getMergedRealQuotes,
+  getGCalClientsMap,
+} from "@/lib/gcalProjection";
 import PlannerClient from "./PlannerClient";
 
 export const dynamic = "force-dynamic";
@@ -13,37 +19,42 @@ export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
 export default async function PlannerPage() {
-  const appointments = getAllAppointmentsLocal();
+  await hydrateStoreFromCloud();
   const diaries = getAllWeddingDiariesLocal();
-  const [quotes, openDayData] = await Promise.all([
+  const [appointments, quotesBase, openDayData, gcalClientsData] = await Promise.all([
+    getMergedRealAppointments(getAllAppointmentsLocal()),
     getQuotesFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
+    getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
   ]);
+  const quotes = await getMergedRealQuotes(quotesBase);
   const tickets = getAllServiceTicketsLocal();
 
-  const clients = (getLocalStore().clients || [])
-    .filter((c: any) => c && c.id)
-    .map((c: any) => ({
-      id: c.id,
-      nome: c.nome || "",
-      cognome: c.cognome || "",
-      email: c.email || "",
-      telefono: c.telefono || "",
-    }));
+  const clientMap = new Map<string, { id: string; nome: string; cognome: string; email: string; telefono: string }>();
+  for (const c of [...(getLocalStore().clients || []), ...(gcalClientsData?.clients || [])]) {
+    if (c && c.id && !clientMap.has(String(c.id))) {
+      clientMap.set(String(c.id), {
+        id: String(c.id),
+        nome: String(c.nome || ""),
+        cognome: String(c.cognome || ""),
+        email: String(c.email || ""),
+        telefono: String(c.telefono || ""),
+      });
+    }
+  }
 
   // Sincronizzazione dinamica dei lead e Wedding Diary registrati all'Open Day (Cloudflare R2)
   const openDayClients = openDayData?.openDayClients || [];
   const allDiaries = [...diaries];
-  const allClients = [...clients];
 
   for (const od of openDayClients) {
-    if (!allClients.some((c) => c.id === od.id)) {
-      allClients.push({
-        id: od.id,
-        nome: od.nome || "",
-        cognome: od.cognome || "",
-        email: od.email || "",
-        telefono: od.telefono || "",
+    if (od?.id && !clientMap.has(String(od.id))) {
+      clientMap.set(String(od.id), {
+        id: String(od.id),
+        nome: String(od.nome || ""),
+        cognome: String(od.cognome || ""),
+        email: String(od.email || ""),
+        telefono: String(od.telefono || ""),
       });
     }
     if (od.diaryAnswers && Object.keys(od.diaryAnswers).length > 0) {
@@ -64,7 +75,7 @@ export default async function PlannerPage() {
       appointments={appointments}
       diaries={allDiaries}
       quotes={quotes}
-      clients={allClients}
+      clients={Array.from(clientMap.values())}
       tickets={tickets}
     />
   );

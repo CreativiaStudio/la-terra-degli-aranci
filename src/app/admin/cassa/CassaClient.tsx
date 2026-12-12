@@ -9,7 +9,7 @@ import { recordPaymentAction } from "./paymentActions";
 /* Tipi condivisi con il Server Component                              */
 /* ------------------------------------------------------------------ */
 
-export type CassaTab = "incassi" | "scadenze" | "societa";
+export type CassaTab = "incassi" | "scadenze" | "societa" | "extra_riservata";
 
 export interface CassaRateRow {
   key: string;
@@ -112,6 +112,7 @@ const TABS: Array<{ id: CassaTab; label: string; icon: string }> = [
   { id: "incassi", label: "Registro Incassi", icon: "💰" },
   { id: "scadenze", label: "Scadenze & Rate", icon: "📅" },
   { id: "societa", label: "Ripartizione Società", icon: "🏛️" },
+  { id: "extra_riservata", label: "Area Extra & Fornitori", icon: "🔒" },
 ];
 
 const COMPANY_LABELS: Record<string, string> = {
@@ -183,11 +184,49 @@ function turnoLabelIt(turno: string): string {
 export default function CassaClient({ initialTab, eventi, payments, summary, eventOptions }: CassaClientProps) {
   const router = useRouter();
   const [tab, setTab] = useState<CassaTab>(initialTab);
+  const [extraUnlocked, setExtraUnlocked] = useState<boolean>(false);
+  const [pinInput, setPinInput] = useState<string>("");
+  const [pinError, setPinError] = useState<string>("");
+  const [pinChecking, setPinChecking] = useState<boolean>(false);
 
   const selectTab = (next: CassaTab) => {
+    if (next !== "extra_riservata") {
+      setExtraUnlocked(false);
+      setPinInput("");
+      setPinError("");
+    }
     setTab(next);
     if (typeof window !== "undefined") {
       window.history.replaceState(null, "", `/admin/cassa?tab=${next}`);
+    }
+  };
+
+  const handleUnlockExtra = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinError("");
+    if (!/^\d{4}$/.test(pinInput.trim())) {
+      setPinError("Inserisci il PIN amministrativo di 4 cifre.");
+      return;
+    }
+    setPinChecking(true);
+    try {
+      const res = await fetch("/api/admin/cassa-pin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pin: pinInput.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setExtraUnlocked(true);
+        setPinInput("");
+      } else {
+        setPinError(data.error || "PIN non corretto.");
+        setPinInput("");
+      }
+    } catch {
+      setPinError("Errore di connessione durante la verifica del PIN.");
+    } finally {
+      setPinChecking(false);
     }
   };
 
@@ -247,7 +286,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
   const eventoPayments = useMemo(
     () =>
       payments
-        .filter((p) => p.quote_id === selectedEvent?.id && p.stato !== "annullato")
+        .filter((p) => p.quote_id === selectedEvent?.id && p.stato !== "annullato" && isOfficialPayment(p))
         .sort((a, b) => String(b.data_incasso).localeCompare(String(a.data_incasso))),
     [payments, selectedEvent]
   );
@@ -476,10 +515,20 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
   const [incassiQuery, setIncassiQuery] = useState("");
   const [incassoOpen, setIncassoOpen] = useState(false);
 
+  const officialPayments = useMemo(
+    () => payments.filter((p) => isOfficialPayment(p)),
+    [payments]
+  );
+
+  const extraPayments = useMemo(
+    () => payments.filter((p) => isExtraPayment(p)),
+    [payments]
+  );
+
   const filteredPayments = useMemo(() => {
     const needle = incassiQuery.trim().toLowerCase();
-    if (!needle) return payments;
-    return payments.filter((p) => {
+    if (!needle) return officialPayments;
+    return officialPayments.filter((p) => {
       const haystack = [
         p.eventoLabel,
         p.data_incasso,
@@ -493,7 +542,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
       ].join(" ").toLowerCase();
       return haystack.includes(needle);
     });
-  }, [payments, incassiQuery]);
+  }, [officialPayments, incassiQuery]);
   const [incQuoteId, setIncQuoteId] = useState(eventOptions[0]?.id || "");
   const [incEventSearch, setIncEventSearch] = useState("");
   const [isChangingEvent, setIsChangingEvent] = useState(false);
@@ -551,14 +600,14 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
     setSollecitoTesto(msg);
   };
 
-  const openIncasso = () => {
+  const openIncasso = (defaultNature: "ufficiale" | "extra" = "ufficiale") => {
     setIncError("");
     setIncData(todayIso());
     setIncImporto("");
-    setIncMetodo("bonifico");
+    setIncMetodo(defaultNature === "extra" ? "contanti" : "bonifico");
     setIncCompany("santo_stefano");
-    setIncNatura("ufficiale");
-    setIncRegistrato("Roberto Sola");
+    setIncNatura(defaultNature);
+    setIncRegistrato("Direzione TDA");
     setIncRif("");
     setIncNote("");
     setIncQuoteId(eventOptions[0]?.id || "");
@@ -707,9 +756,9 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
         <div className="premium-card" style={{ padding: "1.5rem", overflowX: "auto" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.2rem", flexWrap: "wrap", gap: "1rem" }}>
             <div>
-              <h2 style={{ margin: 0, color: "#1e1b18", fontSize: "1.3rem" }}>💰 Registro Cronologico Incassi Reali</h2>
+              <h2 style={{ margin: 0, color: "#1e1b18", fontSize: "1.3rem" }}>💰 Registro Cronologico Incassi Ufficiali</h2>
               <small style={{ color: "#8a847c" }}>
-                {payments.length} movimenti registrati · {payments.filter((p) => p.stato === "valido").length} validi
+                {officialPayments.length} movimenti contrattuali ufficiali · {officialPayments.filter((p) => p.stato === "valido").length} validi
                 {incassiQuery && ` (filtrati: ${filteredPayments.length})`}
               </small>
             </div>
@@ -730,7 +779,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
               />
               <button
                 type="button"
-                onClick={openIncasso}
+                onClick={() => openIncasso("ufficiale")}
                 style={{
                   padding: "0.7rem 1.3rem",
                   background: "linear-gradient(135deg, #e58c2c 0%, #d17a22 100%)",
@@ -1322,14 +1371,13 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                 </div>
               </div>
 
-              {/* BARRA SINTETICA A 3 GRANDI INDICATORI ECONOMICI (UFFICIALE vs EXTRA vs TOTALE) */}
+              {/* INDICATORE ECONOMICO UFFICIALE CONTRATTUALE EVENTO */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem" }}>
-                {/* 1. Totale Ufficiale */}
                 <div style={{ ...cardStyle, borderLeft: "6px solid #2563eb", background: "#f8fafc" }}>
                   <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#2563eb" }}>
-                    🏛️ 1. PARTE UFFICIALE (FATTURATA)
+                    🏛️ CONTABILITÀ CONTRATTUALE UFFICIALE (FATTURATA)
                   </span>
-                  <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
+                  <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
                     {formatEuro(ripartizioneEvento.totOffSp / 100)}
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
@@ -1345,53 +1393,9 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                     </div>
                   </div>
                 </div>
-
-                {/* 2. Totale Extra */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #d97706", background: "#fffbeb" }}>
-                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#d97706" }}>
-                    🌿 2. PARTE &quot;EXTRA&quot; (CONTANTI & FORNITORI)
-                  </span>
-                  <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#78350f", margin: "0.3rem 0 0.8rem" }}>
-                    {formatEuro(ripartizioneEvento.totExtSp / 100)}
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
-                    <div>
-                      <small style={{ color: "#92400e", display: "block" }}>Incassato Contanti</small>
-                      <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.totExtInc / 100)}</strong>
-                    </div>
-                    <div>
-                      <small style={{ color: "#92400e", display: "block" }}>Residuo Extra</small>
-                      <strong style={{ color: ripartizioneEvento.totExtRes > 0 ? "#d97706" : "#16a34a" }}>
-                        {formatEuro(ripartizioneEvento.totExtRes / 100)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Totale Generale Evento */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #e58c2c", background: "#faf8f5" }}>
-                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#c2410c" }}>
-                    💎 3. TOTALE GENERALE EVENTO
-                  </span>
-                  <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#1e1b18", margin: "0.3rem 0 0.8rem" }}>
-                    {formatEuro(ripartizioneEvento.totGlobaleSp / 100)}
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
-                    <div>
-                      <small style={{ color: "#78716c", display: "block" }}>Incassato Reale Totale</small>
-                      <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.totGlobaleInc / 100)}</strong>
-                    </div>
-                    <div>
-                      <small style={{ color: "#78716c", display: "block" }}>Residuo Complessivo</small>
-                      <strong style={{ color: ripartizioneEvento.totGlobaleRes > 0 ? "#dc2626" : "#16a34a" }}>
-                        {formatEuro(ripartizioneEvento.totGlobaleRes / 100)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
               </div>
 
-              {/* CARD DETTAGLIATE DI RIPARTIZIONE SOCIETARIA (SANTO STEFANO vs IOVINO) */}
+              {/* CARD DETTAGLIATE DI RIPARTIZIONE SOCIETARIA UFFICIALE (SANTO STEFANO S.R.L. vs IOVINO BANQUETING S.R.L.) */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem" }}>
                 {/* SANTO STEFANO S.R.L. */}
                 <div style={{ ...cardStyle, borderLeft: "6px solid #ea580c" }}>
@@ -1401,23 +1405,22 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         STRUTTURA & VILLA (IVA 22%)
                       </span>
                       <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Santo Stefano S.r.l. <small style={{ fontSize: "0.8rem", color: "#8a847c" }}>(Roberto)</small>
+                        Santo Stefano S.r.l.
                       </h3>
                     </div>
                     <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#c2410c" }}>
-                      {formatEuro(ripartizioneEvento.ssTotSp / 100)}
+                      {formatEuro(ripartizioneEvento.ssOffSp / 100)}
                     </span>
                   </div>
 
-                  {/* Sezione A: Quota Ufficiale Santo Stefano */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", marginBottom: "0.75rem" }}>
+                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
                       <span>🏛️ Quota Ufficiale (Fitto & Servizi Fatturati)</span>
                       <span>{formatEuro(ripartizioneEvento.ssOffSp / 100)}</span>
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
                       <div>
-                        <span style={{ color: "#64748b" }}>Incassato Bonifico/POS:</span>{" "}
+                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
                         <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.ssOffInc / 100)}</strong>
                       </div>
                       <div>
@@ -1427,36 +1430,6 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         </strong>
                       </div>
                     </div>
-                  </div>
-
-                  {/* Sezione B: Quota Extra Santo Stefano */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", marginBottom: "0.75rem" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#92400e", marginBottom: "0.4rem" }}>
-                      <span>🌿 Quota &quot;Extra&quot; (Contanti & Allestimenti)</span>
-                      <span>{formatEuro(ripartizioneEvento.ssExtSp / 100)}</span>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Incassato Contanti:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.ssExtInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Residuo Extra:</span>{" "}
-                        <strong style={{ color: ripartizioneEvento.ssExtRes > 0 ? "#d97706" : "#16a34a" }}>
-                          {formatEuro(ripartizioneEvento.ssExtRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Riepilogo Totale Santo Stefano */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "2px solid #f0eee9", paddingTop: "0.6rem", fontSize: "0.9rem" }}>
-                    <span style={{ fontWeight: 800, color: "#1e1b18" }}>Totale Spettanza Santo Stefano:</span>
-                    <strong style={{ fontSize: "1.1rem", color: "#1e1b18" }}>{formatEuro(ripartizioneEvento.ssTotSp / 100)}</strong>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", color: "#6a6764", marginTop: "0.2rem" }}>
-                    <span>Incassato Reale Totale: <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.ssTotInc / 100)}</strong></span>
-                    <span>Residuo Totale: <strong style={{ color: ripartizioneEvento.ssTotRes > 0 ? "#c2410c" : "#16a34a" }}>{formatEuro(ripartizioneEvento.ssTotRes / 100)}</strong></span>
                   </div>
                 </div>
 
@@ -1468,23 +1441,22 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         SOMMINISTRAZIONE (IVA 10%)
                       </span>
                       <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Iovino Banqueting S.r.l. <small style={{ fontSize: "0.8rem", color: "#8a847c" }}>(Rosaria)</small>
+                        Iovino Banqueting S.r.l.
                       </h3>
                     </div>
                     <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#15803d" }}>
-                      {formatEuro(ripartizioneEvento.iovTotSp / 100)}
+                      {formatEuro(ripartizioneEvento.iovOffSp / 100)}
                     </span>
                   </div>
 
-                  {/* Sezione A: Quota Ufficiale Iovino */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", marginBottom: "0.75rem" }}>
+                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
                       <span>🏛️ Quota Ufficiale (Ristorazione & Somministrazione)</span>
                       <span>{formatEuro(ripartizioneEvento.iovOffSp / 100)}</span>
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
                       <div>
-                        <span style={{ color: "#64748b" }}>Incassato Bonifico/POS:</span>{" "}
+                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
                         <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.iovOffInc / 100)}</strong>
                       </div>
                       <div>
@@ -1495,156 +1467,69 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                       </div>
                     </div>
                   </div>
-
-                  {/* Sezione B: Quota Extra Iovino */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", marginBottom: "0.75rem" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#92400e", marginBottom: "0.4rem" }}>
-                      <span>🌿 Quota &quot;Extra&quot; (Contanti & Banqueting Extra)</span>
-                      <span>{formatEuro(ripartizioneEvento.iovExtSp / 100)}</span>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Incassato Contanti:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.iovExtInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Residuo Extra:</span>{" "}
-                        <strong style={{ color: ripartizioneEvento.iovExtRes > 0 ? "#d97706" : "#16a34a" }}>
-                          {formatEuro(ripartizioneEvento.iovExtRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Riepilogo Totale Iovino */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "2px solid #f0eee9", paddingTop: "0.6rem", fontSize: "0.9rem" }}>
-                    <span style={{ fontWeight: 800, color: "#1e1b18" }}>Totale Spettanza Iovino Banqueting:</span>
-                    <strong style={{ fontSize: "1.1rem", color: "#1e1b18" }}>{formatEuro(ripartizioneEvento.iovTotSp / 100)}</strong>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", color: "#6a6764", marginTop: "0.2rem" }}>
-                    <span>Incassato Reale Totale: <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.iovTotInc / 100)}</strong></span>
-                    <span>Residuo Totale: <strong style={{ color: ripartizioneEvento.iovTotRes > 0 ? "#15803d" : "#16a34a" }}>{formatEuro(ripartizioneEvento.iovTotRes / 100)}</strong></span>
-                  </div>
                 </div>
               </div>
 
-              {/* CONGUAGLIO A 3 LIVELLI (UFFICIALE, EXTRA E SALDO NETTO FINALE) */}
+              {/* CONGUAGLIO INTER-SOCIETARIO UFFICIALE */}
               <div style={{ ...cardStyle, background: "linear-gradient(135deg, #1e1b18 0%, #3a342e 100%)", color: "#fff", border: "none" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem", marginBottom: "1rem", borderBottom: "1px solid rgba(255,255,255,0.12)", paddingBottom: "0.8rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
                   <div>
                     <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 800 }}>
-                      QUADRO CONGUAGLI INTER-SOCIETARI QUESTO EVENTO
+                      CONGUAGLIO INTER-SOCIETARIO UFFICIALE · QUESTO EVENTO
                     </span>
-                    <h3 style={{ margin: "0.3rem 0 0 0", fontSize: "1.25rem", color: "#fff" }}>
-                      Allineamento Contabile tra Roberto Sola e Rosaria Iovino
+                    <h3 style={{ margin: "0.3rem 0 0.25rem 0", fontSize: "1.25rem", color: "#fff" }}>
+                      Allineamento Contabile tra Santo Stefano S.r.l. e Iovino Banqueting S.r.l.
                     </h3>
+                    <small style={{ color: "#cbd5e1" }}>
+                      {ripartizioneEvento.conguaglioUfficiale
+                        ? `${COMPANY_LABELS[ripartizioneEvento.conguaglioUfficiale.da]} → ${COMPANY_LABELS[ripartizioneEvento.conguaglioUfficiale.a]} · Bonifico inter-societario dovuto`
+                        : "Incassi ufficiali perfettamente allineati alle spettanze contrattuali"}
+                    </small>
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <span style={{ fontSize: "0.72rem", color: "#a59d93", textTransform: "uppercase", display: "block" }}>Saldo Netto Finale</span>
+                    <span style={{ fontSize: "0.72rem", color: "#a59d93", textTransform: "uppercase", display: "block" }}>Bonifico Ufficiale a Saldo</span>
                     <span style={{ fontSize: "1.8rem", fontWeight: 800, color: "#e58c2c" }}>
-                      {ripartizioneEvento.conguaglioNetto ? formatEuro(ripartizioneEvento.conguaglioNetto.importo_cents / 100) : formatEuro(0)}
+                      {ripartizioneEvento.conguaglioUfficiale ? formatEuro(ripartizioneEvento.conguaglioUfficiale.importo_cents / 100) : formatEuro(0)}
                     </span>
-                  </div>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
-                  {/* Conguaglio Ufficiale */}
-                  <div style={{ padding: "0.9rem", borderRadius: "10px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)" }}>
-                    <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1px", color: "#93c5fd", fontWeight: 800, display: "block" }}>
-                      🏛️ 1. Conguaglio Canale Ufficiale
-                    </span>
-                    <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#fff", margin: "0.3rem 0" }}>
-                      {ripartizioneEvento.conguaglioUfficiale
-                        ? `${COMPANY_LABELS[ripartizioneEvento.conguaglioUfficiale.da]} → ${COMPANY_LABELS[ripartizioneEvento.conguaglioUfficiale.a]}`
-                        : "Incassi ufficiali allineati"}
-                    </div>
-                    <small style={{ color: "#94a3b8" }}>
-                      {ripartizioneEvento.conguaglioUfficiale
-                        ? `Bonifico bancario dovuto: ${formatEuro(ripartizioneEvento.conguaglioUfficiale.importo_cents / 100)}`
-                        : "Nessun bonifico inter-societario necessario"}
-                    </small>
-                  </div>
-
-                  {/* Conguaglio Extra */}
-                  <div style={{ padding: "0.9rem", borderRadius: "10px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)" }}>
-                    <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1px", color: "#fcd34d", fontWeight: 800, display: "block" }}>
-                      🌿 2. Conguaglio Canale Extra
-                    </span>
-                    <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#fff", margin: "0.3rem 0" }}>
-                      {ripartizioneEvento.conguaglioExtra
-                        ? `${COMPANY_LABELS[ripartizioneEvento.conguaglioExtra.da]} → ${COMPANY_LABELS[ripartizioneEvento.conguaglioExtra.a]}`
-                        : "Incassi contanti allineati"}
-                    </div>
-                    <small style={{ color: "#94a3b8" }}>
-                      {ripartizioneEvento.conguaglioExtra
-                        ? `Compensazione contanti: ${formatEuro(ripartizioneEvento.conguaglioExtra.importo_cents / 100)}`
-                        : "Cassa contanti pareggiata"}
-                    </small>
-                  </div>
-
-                  {/* Risoluzione Netta */}
-                  <div style={{ padding: "0.9rem", borderRadius: "10px", background: "rgba(229,140,44,0.12)", border: "1px solid rgba(229,140,44,0.3)" }}>
-                    <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1px", color: "#f6c177", fontWeight: 800, display: "block" }}>
-                      ⚖️ 3. Risoluzione Netta Combinata
-                    </span>
-                    <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#fff", margin: "0.3rem 0" }}>
-                      {ripartizioneEvento.conguaglioNetto
-                        ? `${COMPANY_LABELS[ripartizioneEvento.conguaglioNetto.da]} versa a ${COMPANY_LABELS[ripartizioneEvento.conguaglioNetto.a]}`
-                        : "Conti perfettamente pareggiati"}
-                    </div>
-                    <small style={{ color: "#f6c177" }}>
-                      {ripartizioneEvento.conguaglioNetto
-                        ? `Importo netto a saldo: ${formatEuro(ripartizioneEvento.conguaglioNetto.importo_cents / 100)}`
-                        : "Nessun passaggio economico dovuto"}
-                    </small>
                   </div>
                 </div>
               </div>
 
-              {/* Rendicontazione di Chiusura Cassa a 4 Totalizzatori (Call Direzione 23/10) */}
+              {/* Rendicontazione di Chiusura Cassa Ufficiale */}
               {(() => {
-                const eventPayments = payments.filter((p) => p.quote_id === selectedEvent.id && p.stato === "valido");
-                const isOfficial = (p: CassaPaymentRow) => p.natura === "ufficiale" || (!p.natura && p.metodo !== "contanti");
-                const isExtra = (p: CassaPaymentRow) => p.natura === "extra" || (!p.natura && p.metodo === "contanti");
-
+                const eventPayments = payments.filter((p) => p.quote_id === selectedEvent.id && p.stato === "valido" && isOfficialPayment(p));
                 const ssOfficial = eventPayments
-                  .filter((p) => p.incassato_da === "santo_stefano" && isOfficial(p))
+                  .filter((p) => p.incassato_da === "santo_stefano")
                   .reduce((sum, p) => sum + p.importo_cents, 0);
                 const iovinoOfficial = eventPayments
-                  .filter((p) => p.incassato_da === "iovino" && isOfficial(p))
+                  .filter((p) => p.incassato_da === "iovino")
                   .reduce((sum, p) => sum + p.importo_cents, 0);
-                const ssCash = eventPayments
-                  .filter((p) => p.incassato_da === "santo_stefano" && isExtra(p))
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const iovinoCash = eventPayments
-                  .filter((p) => p.incassato_da === "iovino" && isExtra(p))
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const total4 = ssOfficial + iovinoOfficial + ssCash + iovinoCash;
+                const totalOff = ssOfficial + iovinoOfficial;
 
                 return (
                   <div style={{ ...cardStyle, border: "1.5px solid #d4c8b8", background: "#fdfbf7" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
                       <div>
                         <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1.5px", fontWeight: 800, color: "#8a847c" }}>
-                          RENDICONTAZIONE DI CHIUSURA CASSA
+                          RENDICONTAZIONE DI CHIUSURA CASSA UFFICIALE
                         </span>
                         <h3 style={{ margin: "0.2rem 0 0 0", color: "#1e1b18", fontSize: "1.2rem" }}>
-                          🎯 Quadro a 4 Totalizzatori Evento
+                          🎯 Totalizzatori Ufficiali Evento
                         </h3>
                       </div>
                       <div style={{ textAlign: "right" }}>
-                        <span style={{ fontSize: "0.75rem", color: "#8a847c", textTransform: "uppercase", fontWeight: 700 }}>Totale Incassato Reale</span>
-                        <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#1e1b18" }}>{formatEuro(total4 / 100)}</div>
+                        <span style={{ fontSize: "0.75rem", color: "#8a847c", textTransform: "uppercase", fontWeight: 700 }}>Totale Incassato Ufficiale</span>
+                        <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#1e1b18" }}>{formatEuro(totalOff / 100)}</div>
                       </div>
                     </div>
 
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "1rem" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
                       <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
                         <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#2563eb" }}>
                           1. Quota Ufficiale Santo Stefano S.r.l.
                         </div>
                         <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Fattura Location (Bonifico / POS / Assegno)
+                          Fattura Location (IVA 22%)
                         </div>
                         <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
                           {formatEuro(ssOfficial / 100)}
@@ -1652,38 +1537,14 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                       </div>
 
                       <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#7c3aed" }}>
+                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#15803d" }}>
                           2. Quota Ufficiale Iovino Banqueting S.r.l.
                         </div>
                         <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Fattura Banqueting (Bonifico / POS / Assegno)
+                          Fattura Banqueting (IVA 10%)
                         </div>
                         <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
                           {formatEuro(iovinoOfficial / 100)}
-                        </div>
-                      </div>
-
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#d97706" }}>
-                          3. Quota Contanti Santo Stefano S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Extra Location / Fornitori contanti
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(ssCash / 100)}
-                        </div>
-                      </div>
-
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#059669" }}>
-                          4. Quota Contanti Iovino Banqueting S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Extra Banqueting / Fornitori contanti
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(iovinoCash / 100)}
                         </div>
                       </div>
                     </div>
@@ -1702,8 +1563,8 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                       <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Prezzo Unit.</th>
                       <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Totale Lordo</th>
                       <th style={{ padding: "0.7rem 0.6rem" }}>Regola Ripartizione</th>
-                      <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spettanza TDA (Roberto)</th>
-                      <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spettanza Iovino (Rosaria)</th>
+                      <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spettanza Santo Stefano S.r.l.</th>
+                      <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spettanza Iovino Banqueting S.r.l.</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1824,14 +1685,13 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
 
           {societaView === "globale" && ripartizioneGlobale && (
             <>
-              {/* BARRA SINTETICA A 3 GRANDI INDICATORI ECONOMICI AZIENDALI */}
+              {/* INDICATORE ECONOMICO UFFICIALE AZIENDALE */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem" }}>
-                {/* 1. Totale Ufficiale Aziendale */}
                 <div style={{ ...cardStyle, borderLeft: "6px solid #2563eb", background: "#f8fafc" }}>
                   <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#2563eb" }}>
-                    🏛️ 1. TOTALE UFFICIALE AZIENDALE (FATTURATO)
+                    🏛️ TOTALE UFFICIALE AZIENDALE (CONTRATTI FATTURATI)
                   </span>
-                  <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
+                  <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
                     {formatEuro(ripartizioneGlobale.totOffSp / 100)}
                   </div>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
@@ -1847,53 +1707,9 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                     </div>
                   </div>
                 </div>
-
-                {/* 2. Totale Extra Aziendale */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #d97706", background: "#fffbeb" }}>
-                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#d97706" }}>
-                    🌿 2. TOTALE &quot;EXTRA&quot; AZIENDALE (CONTANTI)
-                  </span>
-                  <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#78350f", margin: "0.3rem 0 0.8rem" }}>
-                    {formatEuro(ripartizioneGlobale.totExtSp / 100)}
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
-                    <div>
-                      <small style={{ color: "#92400e", display: "block" }}>Incassato Contanti</small>
-                      <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.totExtInc / 100)}</strong>
-                    </div>
-                    <div>
-                      <small style={{ color: "#92400e", display: "block" }}>Residuo Extra</small>
-                      <strong style={{ color: ripartizioneGlobale.totExtRes > 0 ? "#d97706" : "#16a34a" }}>
-                        {formatEuro(ripartizioneGlobale.totExtRes / 100)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Totale Generale Aziendale */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #e58c2c", background: "#faf8f5" }}>
-                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#c2410c" }}>
-                    💎 3. VOLUME D&apos;AFFARI CONSOLIDATO
-                  </span>
-                  <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#1e1b18", margin: "0.3rem 0 0.8rem" }}>
-                    {formatEuro(ripartizioneGlobale.totGlobaleSp / 100)}
-                  </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
-                    <div>
-                      <small style={{ color: "#78716c", display: "block" }}>Incassi Totali Reali</small>
-                      <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.totGlobaleInc / 100)}</strong>
-                    </div>
-                    <div>
-                      <small style={{ color: "#78716c", display: "block" }}>Residuo Globale</small>
-                      <strong style={{ color: ripartizioneGlobale.totGlobaleRes > 0 ? "#dc2626" : "#16a34a" }}>
-                        {formatEuro(ripartizioneGlobale.totGlobaleRes / 100)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
               </div>
 
-              {/* CARD DETTAGLIATE GLOBALI (SANTO STEFANO vs IOVINO) */}
+              {/* CARD DETTAGLIATE GLOBALI UFFICIALI (SANTO STEFANO S.R.L. vs IOVINO BANQUETING S.R.L.) */}
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem" }}>
                 {/* SANTO STEFANO S.R.L. */}
                 <div style={{ ...cardStyle, borderLeft: "6px solid #ea580c" }}>
@@ -1903,23 +1719,22 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         QUOTA STRUTTURA & VILLA (IVA 22%)
                       </span>
                       <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Santo Stefano S.r.l. <small style={{ fontSize: "0.8rem", color: "#8a847c" }}>(Roberto Sola)</small>
+                        Santo Stefano S.r.l.
                       </h3>
                     </div>
                     <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#c2410c" }}>
-                      {formatEuro(ripartizioneGlobale.ssTotSp / 100)}
+                      {formatEuro(ripartizioneGlobale.ssOffSp / 100)}
                     </span>
                   </div>
 
-                  {/* Sezione A: Quota Ufficiale Santo Stefano */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", marginBottom: "0.75rem" }}>
+                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
                       <span>🏛️ Quota Ufficiale Complessiva</span>
                       <span>{formatEuro(ripartizioneGlobale.ssOffSp / 100)}</span>
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
                       <div>
-                        <span style={{ color: "#64748b" }}>Incassato Bonifico/POS:</span>{" "}
+                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
                         <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.ssOffInc / 100)}</strong>
                       </div>
                       <div>
@@ -1929,36 +1744,6 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         </strong>
                       </div>
                     </div>
-                  </div>
-
-                  {/* Sezione B: Quota Extra Santo Stefano */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", marginBottom: "0.75rem" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#92400e", marginBottom: "0.4rem" }}>
-                      <span>🌿 Quota &quot;Extra&quot; Complessiva (Contanti)</span>
-                      <span>{formatEuro(ripartizioneGlobale.ssExtSp / 100)}</span>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Incassato Contanti:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.ssExtInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Residuo Extra:</span>{" "}
-                        <strong style={{ color: ripartizioneGlobale.ssExtRes > 0 ? "#d97706" : "#16a34a" }}>
-                          {formatEuro(ripartizioneGlobale.ssExtRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Riepilogo Totale Santo Stefano */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "2px solid #f0eee9", paddingTop: "0.6rem", fontSize: "0.9rem" }}>
-                    <span style={{ fontWeight: 800, color: "#1e1b18" }}>Totale Spettanza Santo Stefano:</span>
-                    <strong style={{ fontSize: "1.1rem", color: "#1e1b18" }}>{formatEuro(ripartizioneGlobale.ssTotSp / 100)}</strong>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", color: "#6a6764", marginTop: "0.2rem" }}>
-                    <span>Incassato Reale Totale: <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.ssTotInc / 100)}</strong></span>
-                    <span>Residuo Totale: <strong style={{ color: ripartizioneGlobale.ssTotRes > 0 ? "#c2410c" : "#16a34a" }}>{formatEuro(ripartizioneGlobale.ssTotRes / 100)}</strong></span>
                   </div>
                 </div>
 
@@ -1970,23 +1755,22 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         QUOTA SOMMINISTRAZIONE (IVA 10%)
                       </span>
                       <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Iovino Banqueting S.r.l. <small style={{ fontSize: "0.8rem", color: "#8a847c" }}>(Rosaria Iovino)</small>
+                        Iovino Banqueting S.r.l.
                       </h3>
                     </div>
                     <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#15803d" }}>
-                      {formatEuro(ripartizioneGlobale.iovTotSp / 100)}
+                      {formatEuro(ripartizioneGlobale.iovOffSp / 100)}
                     </span>
                   </div>
 
-                  {/* Sezione A: Quota Ufficiale Iovino */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", marginBottom: "0.75rem" }}>
+                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
                       <span>🏛️ Quota Ufficiale Complessiva</span>
                       <span>{formatEuro(ripartizioneGlobale.iovOffSp / 100)}</span>
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
                       <div>
-                        <span style={{ color: "#64748b" }}>Incassato Bonifico/POS:</span>{" "}
+                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
                         <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.iovOffInc / 100)}</strong>
                       </div>
                       <div>
@@ -1997,150 +1781,63 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                       </div>
                     </div>
                   </div>
-
-                  {/* Sezione B: Quota Extra Iovino */}
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#fffbeb", border: "1px solid #fde68a", marginBottom: "0.75rem" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#92400e", marginBottom: "0.4rem" }}>
-                      <span>🌿 Quota &quot;Extra&quot; Complessiva (Contanti)</span>
-                      <span>{formatEuro(ripartizioneGlobale.iovExtSp / 100)}</span>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Incassato Contanti:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.iovExtInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#92400e" }}>Residuo Extra:</span>{" "}
-                        <strong style={{ color: ripartizioneGlobale.iovExtRes > 0 ? "#d97706" : "#16a34a" }}>
-                          {formatEuro(ripartizioneGlobale.iovExtRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Riepilogo Totale Iovino */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "2px solid #f0eee9", paddingTop: "0.6rem", fontSize: "0.9rem" }}>
-                    <span style={{ fontWeight: 800, color: "#1e1b18" }}>Totale Spettanza Iovino Banqueting:</span>
-                    <strong style={{ fontSize: "1.1rem", color: "#1e1b18" }}>{formatEuro(ripartizioneGlobale.iovTotSp / 100)}</strong>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", color: "#6a6764", marginTop: "0.2rem" }}>
-                    <span>Incassato Reale Totale: <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.iovTotInc / 100)}</strong></span>
-                    <span>Residuo Totale: <strong style={{ color: ripartizioneGlobale.iovTotRes > 0 ? "#15803d" : "#16a34a" }}>{formatEuro(ripartizioneGlobale.iovTotRes / 100)}</strong></span>
-                  </div>
                 </div>
               </div>
 
-              {/* CONGUAGLIO GLOBALE A 3 LIVELLI */}
+              {/* CONGUAGLIO GLOBALE UFFICIALE */}
               <div style={{ ...cardStyle, background: "linear-gradient(135deg, #1e1b18 0%, #3a342e 100%)", color: "#fff", border: "none" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem", marginBottom: "1rem", borderBottom: "1px solid rgba(255,255,255,0.12)", paddingBottom: "0.8rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
                   <div>
                     <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 800 }}>
-                      CONGUAGLIO INTER-SOCIETARIO AZIENDALE CONSOLIDATO
+                      CONGUAGLIO INTER-SOCIETARIO UFFICIALE CONSOLIDATO
                     </span>
-                    <h3 style={{ margin: "0.3rem 0 0 0", fontSize: "1.35rem", color: "#fff" }}>
-                      Compensazione Economica Complessiva tra Roberto Sola e Rosaria Iovino
+                    <h3 style={{ margin: "0.3rem 0 0.25rem 0", fontSize: "1.35rem", color: "#fff" }}>
+                      Compensazione Contrattuale tra Santo Stefano S.r.l. e Iovino Banqueting S.r.l.
                     </h3>
+                    <small style={{ color: "#cbd5e1" }}>
+                      {ripartizioneGlobale.conguaglioUfficiale
+                        ? `${COMPANY_LABELS[ripartizioneGlobale.conguaglioUfficiale.da]} → ${COMPANY_LABELS[ripartizioneGlobale.conguaglioUfficiale.a]} · Bonifico inter-societario dovuto`
+                        : "Incassi ufficiali perfettamente allineati alle spettanze"}
+                    </small>
                   </div>
                   <div style={{ textAlign: "right" }}>
-                    <span style={{ fontSize: "0.72rem", color: "#a59d93", textTransform: "uppercase", display: "block" }}>Saldo Netto Globale</span>
+                    <span style={{ fontSize: "0.72rem", color: "#a59d93", textTransform: "uppercase", display: "block" }}>Bonifico Ufficiale Globale</span>
                     <span style={{ fontSize: "1.9rem", fontWeight: 800, color: "#e58c2c" }}>
-                      {ripartizioneGlobale.conguaglioNetto ? formatEuro(ripartizioneGlobale.conguaglioNetto.importo_cents / 100) : formatEuro(0)}
+                      {ripartizioneGlobale.conguaglioUfficiale ? formatEuro(ripartizioneGlobale.conguaglioUfficiale.importo_cents / 100) : formatEuro(0)}
                     </span>
-                  </div>
-                </div>
-
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
-                  {/* Conguaglio Ufficiale Globale */}
-                  <div style={{ padding: "0.9rem", borderRadius: "10px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)" }}>
-                    <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1px", color: "#93c5fd", fontWeight: 800, display: "block" }}>
-                      🏛️ 1. Bonifici Ufficiali tra Società
-                    </span>
-                    <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#fff", margin: "0.3rem 0" }}>
-                      {ripartizioneGlobale.conguaglioUfficiale
-                        ? `${COMPANY_LABELS[ripartizioneGlobale.conguaglioUfficiale.da]} → ${COMPANY_LABELS[ripartizioneGlobale.conguaglioUfficiale.a]}`
-                        : "Incassi ufficiali allineati alle spettanze"}
-                    </div>
-                    <small style={{ color: "#94a3b8" }}>
-                      {ripartizioneGlobale.conguaglioUfficiale
-                        ? `Bonifico inter-societario dovuto: ${formatEuro(ripartizioneGlobale.conguaglioUfficiale.importo_cents / 100)}`
-                        : "Nessun bonifico dovuto tra i conti societari"}
-                    </small>
-                  </div>
-
-                  {/* Conguaglio Extra Globale */}
-                  <div style={{ padding: "0.9rem", borderRadius: "10px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.1)" }}>
-                    <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1px", color: "#fcd34d", fontWeight: 800, display: "block" }}>
-                      🌿 2. Cassa Extra (Contanti)
-                    </span>
-                    <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#fff", margin: "0.3rem 0" }}>
-                      {ripartizioneGlobale.conguaglioExtra
-                        ? `${COMPANY_LABELS[ripartizioneGlobale.conguaglioExtra.da]} → ${COMPANY_LABELS[ripartizioneGlobale.conguaglioExtra.a]}`
-                        : "Cassa contanti pareggiata"}
-                    </div>
-                    <small style={{ color: "#94a3b8" }}>
-                      {ripartizioneGlobale.conguaglioExtra
-                        ? `Compensazione contanti dovuta: ${formatEuro(ripartizioneGlobale.conguaglioExtra.importo_cents / 100)}`
-                        : "Incassi contanti allineati"}
-                    </small>
-                  </div>
-
-                  {/* Saldo Netto Globale */}
-                  <div style={{ padding: "0.9rem", borderRadius: "10px", background: "rgba(229,140,44,0.12)", border: "1px solid rgba(229,140,44,0.3)" }}>
-                    <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1px", color: "#f6c177", fontWeight: 800, display: "block" }}>
-                      ⚖️ 3. Risoluzione Netta Complessiva
-                    </span>
-                    <div style={{ fontSize: "1.1rem", fontWeight: 700, color: "#fff", margin: "0.3rem 0" }}>
-                      {ripartizioneGlobale.conguaglioNetto
-                        ? `${COMPANY_LABELS[ripartizioneGlobale.conguaglioNetto.da]} versa a ${COMPANY_LABELS[ripartizioneGlobale.conguaglioNetto.a]}`
-                        : "Conti aziendali perfettamente bilanciati"}
-                    </div>
-                    <small style={{ color: "#f6c177" }}>
-                      {ripartizioneGlobale.conguaglioNetto
-                        ? `Saldo netto complessivo: ${formatEuro(ripartizioneGlobale.conguaglioNetto.importo_cents / 100)}`
-                        : "Nessun passaggio economico netto dovuto"}
-                    </small>
                   </div>
                 </div>
               </div>
 
-              {/* Rendicontazione Globale a 4 Totalizzatori */}
+              {/* Rendicontazione Globale Ufficiale */}
               {(() => {
-                const validPayments = payments.filter((p) => p.stato === "valido");
-                const isOfficial = (p: CassaPaymentRow) => p.natura === "ufficiale" || (!p.natura && p.metodo !== "contanti");
-                const isExtra = (p: CassaPaymentRow) => p.natura === "extra" || (!p.natura && p.metodo === "contanti");
-
-                const ssOfficial = validPayments
-                  .filter((p) => p.incassato_da === "santo_stefano" && isOfficial(p))
+                const validOfficialPayments = payments.filter((p) => p.stato === "valido" && isOfficialPayment(p));
+                const ssOfficial = validOfficialPayments
+                  .filter((p) => p.incassato_da === "santo_stefano")
                   .reduce((sum, p) => sum + p.importo_cents, 0);
-                const iovinoOfficial = validPayments
-                  .filter((p) => p.incassato_da === "iovino" && isOfficial(p))
+                const iovinoOfficial = validOfficialPayments
+                  .filter((p) => p.incassato_da === "iovino")
                   .reduce((sum, p) => sum + p.importo_cents, 0);
-                const ssCash = validPayments
-                  .filter((p) => p.incassato_da === "santo_stefano" && isExtra(p))
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const iovinoCash = validPayments
-                  .filter((p) => p.incassato_da === "iovino" && isExtra(p))
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const total4 = ssOfficial + iovinoOfficial + ssCash + iovinoCash;
+                const totalOff = ssOfficial + iovinoOfficial;
 
                 return (
                   <div style={{ ...cardStyle, border: "1.5px solid #d4c8b8", background: "#fdfbf7" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
                       <div>
                         <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1.5px", fontWeight: 800, color: "#8a847c" }}>
-                          RENDICONTAZIONE GLOBALE AZIENDALE
+                          RENDICONTAZIONE GLOBALE UFFICIALE
                         </span>
                         <h3 style={{ margin: "0.2rem 0 0 0", color: "#1e1b18", fontSize: "1.2rem" }}>
-                          🎯 Quadro Generale a 4 Totalizzatori
+                          🎯 Totalizzatori Ufficiali Consolidati
                         </h3>
                       </div>
                       <div style={{ textAlign: "right" }}>
-                        <span style={{ fontSize: "0.75rem", color: "#8a847c", textTransform: "uppercase", fontWeight: 700 }}>Totale Incassi Reali Validati</span>
-                        <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#1e1b18" }}>{formatEuro(total4 / 100)}</div>
+                        <span style={{ fontSize: "0.75rem", color: "#8a847c", textTransform: "uppercase", fontWeight: 700 }}>Totale Incassi Ufficiali Validati</span>
+                        <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#1e1b18" }}>{formatEuro(totalOff / 100)}</div>
                       </div>
                     </div>
 
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "1rem" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
                       <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
                         <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#2563eb" }}>
                           1. Quota Ufficiale Santo Stefano S.r.l.
@@ -2154,7 +1851,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                       </div>
 
                       <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#7c3aed" }}>
+                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#15803d" }}>
                           2. Quota Ufficiale Iovino Banqueting S.r.l.
                         </div>
                         <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
@@ -2162,30 +1859,6 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                         </div>
                         <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
                           {formatEuro(iovinoOfficial / 100)}
-                        </div>
-                      </div>
-
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#d97706" }}>
-                          3. Quota Contanti Santo Stefano S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Extra Location / Fornitori contanti
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(ssCash / 100)}
-                        </div>
-                      </div>
-
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#059669" }}>
-                          4. Quota Contanti Iovino Banqueting S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Extra Banqueting / Fornitori contanti
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(iovinoCash / 100)}
                         </div>
                       </div>
                     </div>
@@ -2199,10 +1872,215 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                   onClick={handleExportCsv}
                   style={{ padding: "0.7rem 1.3rem", background: "#ffffff", color: "#1e1b18", border: "1px solid #e8e2d9", borderRadius: "10px", fontWeight: 700, cursor: "pointer" }}
                 >
-                  ⬇️ Esporta Report CSV
+                  ⬇️ Esporta Report CSV Ufficiale
                 </button>
               </div>
             </>
+          )}
+        </div>
+      )}
+
+      {/* ---------------- AREA EXTRA & FORNITORI (SOLO ADMIN · PIN 4 CIFRE) ---------------- */}
+      {tab === "extra_riservata" && (
+        <div>
+          {!extraUnlocked ? (
+            <div style={{ ...cardStyle, maxWidth: "480px", margin: "2rem auto", textAlign: "center", padding: "2.4rem 2rem", border: "1.5px solid #e8dfd3", boxShadow: "0 18px 40px rgba(30,27,24,0.06)" }}>
+              <div style={{ width: "64px", height: "64px", borderRadius: "50%", background: "#fff7ed", border: "1.5px solid #fed7aa", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "1.8rem", margin: "0 auto 1rem" }}>
+                🔒
+              </div>
+              <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "2px", fontWeight: 800, color: "#c2410c", display: "block" }}>
+                ACCESSO RISERVATO SOLO DIREZIONE
+              </span>
+              <h2 style={{ margin: "0.4rem 0 0.6rem 0", fontSize: "1.5rem", fontFamily: "serif", color: "#1e1b18" }}>
+                Area Extra & Gestione Fornitori
+              </h2>
+              <p style={{ margin: "0 0 1.5rem 0", color: "#6a6764", fontSize: "0.9rem", lineHeight: 1.55 }}>
+                Sezione isolata dalla contabilità contrattuale ordinaria per la gestione riservata dei servizi extra, dei fornitori terzi e dei relativi margini operativi. Inserisci il PIN amministrativo a 4 cifre per sbloccare.
+              </p>
+
+              <form onSubmit={handleUnlockExtra} style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="\d{4}"
+                  maxLength={4}
+                  autoComplete="off"
+                  placeholder="• • • •"
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  style={{
+                    textAlign: "center",
+                    fontSize: "1.8rem",
+                    letterSpacing: "0.65rem",
+                    padding: "0.8rem 1rem",
+                    borderRadius: "12px",
+                    border: "1.5px solid #dcd3c5",
+                    background: "#faf8f5",
+                    fontWeight: 800,
+                    color: "#1e1b18",
+                  }}
+                />
+                {pinError && (
+                  <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", padding: "0.6rem 0.9rem", borderRadius: "10px", fontSize: "0.84rem", fontWeight: 700 }}>
+                    ⚠️ {pinError}
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={pinChecking || pinInput.length !== 4}
+                  style={{
+                    padding: "0.9rem 1.4rem",
+                    borderRadius: "12px",
+                    border: "none",
+                    background: pinInput.length === 4 ? "linear-gradient(135deg, #1e1b18 0%, #3a342e 100%)" : "#d6cfc5",
+                    color: "#ffffff",
+                    fontWeight: 800,
+                    fontSize: "0.95rem",
+                    cursor: pinInput.length === 4 && !pinChecking ? "pointer" : "not-allowed",
+                  }}
+                >
+                  {pinChecking ? "Verifica PIN..." : "🔓 Sblocca Area Extra & Fornitori"}
+                </button>
+              </form>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem" }}>
+              {/* Header Sbloccato + Tasto Blocca Subito */}
+              <div style={{ ...cardStyle, background: "#fffbeb", border: "1.5px solid #fcd34d", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
+                <div>
+                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1.5px", fontWeight: 800, color: "#92400e", display: "block" }}>
+                    🔓 AREA RISERVATA SBLOCCATA · SOLO AMMINISTRAZIONE
+                  </span>
+                  <h2 style={{ margin: "0.2rem 0 0 0", fontSize: "1.35rem", color: "#1e1b18" }}>
+                    Gestione Servizi Extra, Fornitori Terzi & Margini
+                  </h2>
+                </div>
+                <div style={{ display: "flex", gap: "0.7rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    onClick={() => openIncasso("extra")}
+                    style={{
+                      padding: "0.65rem 1.2rem",
+                      borderRadius: "10px",
+                      border: "none",
+                      background: "linear-gradient(135deg, #d97706 0%, #b45309 100%)",
+                      color: "#fff",
+                      fontWeight: 800,
+                      fontSize: "0.86rem",
+                      cursor: "pointer",
+                    }}
+                  >
+                    + Registra Movimento Extra / Fornitori
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExtraUnlocked(false);
+                      setPinInput("");
+                    }}
+                    style={{
+                      padding: "0.65rem 1.1rem",
+                      borderRadius: "10px",
+                      border: "1px solid #b45309",
+                      background: "#ffffff",
+                      color: "#92400e",
+                      fontWeight: 800,
+                      fontSize: "0.86rem",
+                      cursor: "pointer",
+                    }}
+                  >
+                    🔒 Blocca Area
+                  </button>
+                </div>
+              </div>
+
+              {/* KPI Extra & Fornitori */}
+              {ripartizioneGlobale && (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
+                  <div style={{ ...cardStyle, borderLeft: "6px solid #d97706", background: "#fffbeb" }}>
+                    <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#92400e" }}>
+                      TOTALE SERVIZI EXTRA & FORNITORI
+                    </span>
+                    <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#78350f", margin: "0.3rem 0 0.6rem" }}>
+                      {formatEuro(ripartizioneGlobale.totExtSp / 100)}
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem" }}>
+                      <span>Incassato: <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.totExtInc / 100)}</strong></span>
+                      <span>Residuo: <strong style={{ color: "#b45309" }}>{formatEuro(ripartizioneGlobale.totExtRes / 100)}</strong></span>
+                    </div>
+                  </div>
+
+                  <div style={{ ...cardStyle, borderLeft: "6px solid #ea580c" }}>
+                    <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#c2410c" }}>
+                      QUOTA EXTRA · SANTO STEFANO S.R.L.
+                    </span>
+                    <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e1b18", margin: "0.3rem 0 0.6rem" }}>
+                      {formatEuro(ripartizioneGlobale.ssExtSp / 100)}
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem" }}>
+                      <span>Incassato: <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.ssExtInc / 100)}</strong></span>
+                      <span>Residuo: <strong>{formatEuro(ripartizioneGlobale.ssExtRes / 100)}</strong></span>
+                    </div>
+                  </div>
+
+                  <div style={{ ...cardStyle, borderLeft: "6px solid #16a34a" }}>
+                    <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#15803d" }}>
+                      QUOTA EXTRA · IOVINO BANQUETING S.R.L.
+                    </span>
+                    <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e1b18", margin: "0.3rem 0 0.6rem" }}>
+                      {formatEuro(ripartizioneGlobale.iovExtSp / 100)}
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem" }}>
+                      <span>Incassato: <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.iovExtInc / 100)}</strong></span>
+                      <span>Residuo: <strong>{formatEuro(ripartizioneGlobale.iovExtRes / 100)}</strong></span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Registro Movimenti Extra & Fornitori */}
+              <div className="premium-card" style={{ padding: "1.5rem", overflowX: "auto" }}>
+                <h3 style={{ margin: "0 0 1rem 0", color: "#1e1b18", fontSize: "1.15rem" }}>
+                  📋 Registro Movimenti Servizi Extra & Fornitori ({extraPayments.length})
+                </h3>
+                <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+                  <thead>
+                    <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.74rem", textTransform: "uppercase" }}>
+                      <th style={{ padding: "0.7rem 0.6rem" }}>Data</th>
+                      <th style={{ padding: "0.7rem 0.6rem" }}>Evento</th>
+                      <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Importo</th>
+                      <th style={{ padding: "0.7rem 0.6rem" }}>Metodo</th>
+                      <th style={{ padding: "0.7rem 0.6rem" }}>Società Gestore</th>
+                      <th style={{ padding: "0.7rem 0.6rem" }}>Note / Fornitore</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {extraPayments.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} style={{ padding: "2rem", textAlign: "center", color: "#94a3b8" }}>
+                          Nessun movimento extra/fornitori registrato.
+                        </td>
+                      </tr>
+                    ) : (
+                      extraPayments.map((p) => (
+                        <tr key={p.id} style={{ borderBottom: "1px solid #f0eee9", opacity: p.stato === "annullato" ? 0.5 : 1 }}>
+                          <td style={{ padding: "0.75rem 0.6rem", whiteSpace: "nowrap" }}>{formatDate(p.data_incasso)}</td>
+                          <td style={{ padding: "0.75rem 0.6rem", fontWeight: 700 }}>{p.eventoLabel}</td>
+                          <td style={{ padding: "0.75rem 0.6rem", textAlign: "right", fontWeight: 800, color: "#92400e", whiteSpace: "nowrap" }}>
+                            {formatEuro(p.importo_cents / 100)}
+                          </td>
+                          <td style={{ padding: "0.75rem 0.6rem" }}>{METHOD_LABELS[p.metodo] || p.metodo}</td>
+                          <td style={{ padding: "0.75rem 0.6rem" }}>{COMPANY_LABELS[p.incassato_da] || p.incassato_da}</td>
+                          <td style={{ padding: "0.75rem 0.6rem", color: "#78716c", fontSize: "0.82rem" }}>
+                            {[p.riferimento ? `Rif: ${p.riferimento}` : "", p.note || ""].filter(Boolean).join(" · ") || "—"}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
         </div>
       )}
@@ -2652,25 +2530,25 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                 </label>
               </div>
 
-              {/* Natura Incasso: Ufficiale vs Cassa Extra Fornitori */}
+              {/* Natura Incasso: bloccata su Ufficiale nelle tab ordinarie, Extra abilitata solo ad area PIN sbloccata */}
               <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.85rem", color: "#514d48", fontWeight: 600, background: "#f8fafc", padding: "0.8rem", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
                 <span style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                  <span>Natura Incasso *</span>
-                  <span style={{ fontSize: "0.75rem", fontWeight: 400, color: "#64748b" }}>(Fiscale vs Extra)</span>
+                  <span>Natura Movimento *</span>
                 </span>
-                <select
-                  value={incNatura}
-                  onChange={(e) => setIncNatura(e.target.value as "ufficiale" | "extra")}
-                  style={{ padding: "0.65rem 0.8rem", borderRadius: "8px", border: "1.5px solid #cbd5e1", fontSize: "0.95rem", background: "#fff", fontWeight: 700, color: incNatura === "extra" ? "#92400e" : "#1e40af" }}
-                >
-                  <option value="ufficiale">Contratto Ufficiale (A scomputo preventivo / Ricevuta Fiscale)</option>
-                  <option value="extra">Servizi Extra / Cassa Fornitori (Fuori contratto)</option>
-                </select>
-                <small style={{ fontSize: "0.75rem", color: "#64748b", marginTop: "0.15rem" }}>
-                  {incNatura === "ufficiale"
-                    ? "✓ Scomputa direttamente dal saldo preventivo e dalle rate concordate (anche per pagamenti in contanti)."
-                    : "✓ Incasso accreditato nella cassa extra per fornitori e servizi non a contratto."}
-                </small>
+                {extraUnlocked && tab === "extra_riservata" ? (
+                  <select
+                    value={incNatura}
+                    onChange={(e) => setIncNatura(e.target.value as "ufficiale" | "extra")}
+                    style={{ padding: "0.65rem 0.8rem", borderRadius: "8px", border: "1.5px solid #cbd5e1", fontSize: "0.95rem", background: "#fff", fontWeight: 700, color: incNatura === "extra" ? "#92400e" : "#1e40af" }}
+                  >
+                    <option value="extra">Servizi Extra & Gestione Fornitori (Area Riservata)</option>
+                    <option value="ufficiale">Contratto Ufficiale (A scomputo preventivo)</option>
+                  </select>
+                ) : (
+                  <div style={{ padding: "0.6rem 0.8rem", borderRadius: "8px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", fontWeight: 700, fontSize: "0.9rem" }}>
+                    🏛️ Contratto Ufficiale (A scomputo preventivo e rate)
+                  </div>
+                )}
               </label>
 
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>

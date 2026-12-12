@@ -5,18 +5,34 @@ import { createQuote } from "../actions";
 import { useRouter } from "next/navigation";
 import ServiceItemsEditor, { ServiceItem } from "@/components/ServiceItemsEditor";
 
-export default function PreventivoForm() {
+export interface PreventivoInitialValues {
+  nome?: string;
+  cognome?: string;
+  email?: string;
+  telefono?: string;
+  tipoEvento?: string;
+  dataEvento?: string;
+  numeroOspiti?: number;
+}
+
+export default function PreventivoForm({ initialValues }: { initialValues?: PreventivoInitialValues }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Stato Cliente
-  const [cliente, setCliente] = useState({ nome: "", cognome: "", email: "", telefono: "", codice_fiscale: "" });
+  // Stato Cliente (precompilato automaticamente da 1-click Appuntamento / CRM se presente)
+  const [cliente, setCliente] = useState({
+    nome: initialValues?.nome || "",
+    cognome: initialValues?.cognome || "",
+    email: initialValues?.email || "",
+    telefono: initialValues?.telefono || "",
+    codice_fiscale: "",
+  });
   
   // Stato Preventivo
-  const [tipoEvento, setTipoEvento] = useState("wedding");
-  const [dataEvento, setDataEvento] = useState("");
-  const [numeroOspiti, setNumeroOspiti] = useState(100);
+  const [tipoEvento, setTipoEvento] = useState(initialValues?.tipoEvento || "wedding");
+  const [dataEvento, setDataEvento] = useState(initialValues?.dataEvento || "");
+  const [numeroOspiti, setNumeroOspiti] = useState(initialValues?.numeroOspiti || 100);
   const [scontoFisso, setScontoFisso] = useState(0);
 
   // Prodotti / Servizi

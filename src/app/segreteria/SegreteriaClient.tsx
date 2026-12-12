@@ -3345,11 +3345,15 @@ function PreferenzeModal({
           />
         </ModalSection>
 
-        <ModalSection icon="🍽️" title="Celiaci, Allergie o Intolleranze" hint="Fondamentale per il menù: scrivi tutto con calma.">
+        <ModalSection
+          icon="🍽️"
+          title="Preferenze Alimentari & Intolleranze Lievi"
+          hint="Indica scelte vegetariane, vegane o intolleranze lievi da segnalare allo chef (la struttura non dispone di cucina separata per allergie gravi)."
+        >
           <TextArea
             value={prefs.celiaciNote}
             onChange={(v) => setNote("celiaciNote", v)}
-            placeholder="Es. 2 ospiti celiaci, 1 intollerante al lattosio…"
+            placeholder="Es. 2 ospiti vegetariani, 1 vegano, 1 intollerante al lattosio…"
           />
         </ModalSection>
 

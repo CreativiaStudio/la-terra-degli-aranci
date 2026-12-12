@@ -8,14 +8,16 @@ import { computeDiaryProgress } from "./components/weddingDiaryFields";
 import PaymentSchedule from "./components/PaymentSchedule";
 import UpcomingEvents from "./components/UpcomingEvents";
 import VenueGuide from "./components/VenueGuide";
-import Concierge from "./components/Concierge";
+import ClientTicketingHub from "./components/ClientTicketingHub";
 import GuestManager from "./components/GuestManager";
+import type { ServiceTicket } from "@/lib/localDb";
 
 interface ClientPortalWrapperProps {
   quote: any;
   clientQuotes?: any[];
   experiences?: any[];
   initialDiary?: any;
+  initialTickets?: ServiceTicket[];
   signedPdf?: any;
   contractUrl?: string;
   serviceChangesHistory?: any[];
@@ -28,6 +30,7 @@ export default function ClientPortalWrapper({
   clientQuotes = [],
   experiences = [],
   initialDiary,
+  initialTickets = [],
   signedPdf,
   contractUrl,
   serviceChangesHistory = [],
@@ -598,7 +601,7 @@ export default function ClientPortalWrapper({
                       display: activeCategory === "ecosistema" ? "none" : "block" // Nascondo in ecosistema se lo mostro in organizzazione per non duplicare
                     }}
                   >
-                    🤵‍♂️ {isEng ? "Digital Concierge" : "Il Salotto Digitale"}
+                    🎫 {isEng ? "Requests & Tickets" : "Richieste & Ticket"}
                   </button>
                 )}
 
@@ -727,12 +730,12 @@ export default function ClientPortalWrapper({
         )}
 
         {activeTab === "concierge" && (
-          <Concierge
-            lang={lang}
+          <ClientTicketingHub
+            quoteId={quote?.id || ""}
             clientName={clientName}
-            clientId={quote?.client_id || "demo-client"}
-            daysLeft={daysLeft}
+            lang={lang}
             isHistorical={isHistorical}
+            initialTickets={initialTickets}
           />
         )}
 

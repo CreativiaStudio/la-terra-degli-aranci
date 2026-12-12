@@ -18,6 +18,9 @@ import {
   type Appointment,
 } from "@/lib/localDb";
 import { logActivity, logError } from "@/lib/blackbox";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { getMergedRealAppointments } from "@/lib/gcalProjection";
+import { getStore, saveStore } from "@/lib/localDb";
 
 export interface LeadVisitData {
   nome: string;
@@ -127,7 +130,7 @@ export async function saveLeadVisitSheet(data: LeadVisitData): Promise<SaveLeadR
 /* ------------------------------------------------------------------ */
 
 /**
- * Preferenze raccolte dalla segreteria durante la visita in tenuta.
+ * Preferenze raccolte dalla segreteria durante la visita in villa.
  * Corrispondono 1:1 ai campi mostrati nella modale touch-friendly.
  */
 export interface AppointmentPreferencesInput {
@@ -188,7 +191,19 @@ export async function saveAppointmentPreferencesAction(
       return { success: false, message: "Appuntamento non valido. Riprova." };
     }
 
-    const appointment = getAppointmentLocal(appointmentId);
+    await hydrateStoreFromCloud();
+    let appointment = getAppointmentLocal(appointmentId);
+    if (!appointment && appointmentId.startsWith("gcal-appt-")) {
+      const merged = await getMergedRealAppointments([]);
+      const projected = merged.find((a) => a.id === appointmentId);
+      if (projected) {
+        const store = getStore();
+        if (!Array.isArray(store.appointments)) store.appointments = [];
+        store.appointments.unshift(projected);
+        saveStore(store);
+        appointment = projected;
+      }
+    }
     if (!appointment) {
       return {
         success: false,
@@ -243,7 +258,10 @@ export async function saveAppointmentPreferencesAction(
       },
     });
 
+    await persistStoreToCloud();
     revalidatePath("/segreteria");
+    revalidatePath("/admin");
+    revalidatePath("/planner");
 
     return {
       success: true,

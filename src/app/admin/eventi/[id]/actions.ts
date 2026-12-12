@@ -9,6 +9,8 @@ import {
 } from '@/lib/localDb';
 import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { checkVenueConflict } from '@/lib/eventStage';
+import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
+import { invalidateDataCache } from '@/lib/dataHelper';
 
 export interface RescheduleEventInput {
   quoteId: string;
@@ -31,6 +33,7 @@ export async function rescheduleEventAction(
   input: RescheduleEventInput
 ): Promise<RescheduleEventResult> {
   try {
+    await hydrateStoreFromCloud();
     const quoteId = String(input?.quoteId || '').trim();
     if (!quoteId) return { success: false, error: 'Evento non specificato' };
 
@@ -70,6 +73,8 @@ export async function rescheduleEventAction(
       spazi_riservati: spazi,
     });
     if (!updated) return { success: false, error: 'Aggiornamento non riuscito' };
+    await persistStoreToCloud();
+    invalidateDataCache();
 
     revalidatePath('/admin/eventi');
     revalidatePath(`/admin/eventi/${quote.id}`);
@@ -98,6 +103,7 @@ export async function updateServiceTicketStatusAction(
   input: UpdateServiceTicketStatusInput
 ): Promise<UpdateServiceTicketStatusResult> {
   try {
+    await hydrateStoreFromCloud();
     const ticketId = String(input?.ticketId || '').trim();
     if (!ticketId) return { success: false, error: 'Ticket non specificato' };
 
@@ -108,6 +114,7 @@ export async function updateServiceTicketStatusAction(
       input.allegatoBId
     );
     if (!ticket) return { success: false, error: 'Ticket non trovato' };
+    await persistStoreToCloud();
 
     if (input.quoteId) {
       revalidatePath('/admin/eventi/');

@@ -2,6 +2,8 @@ import Link from "next/link";
 import { getStore } from "@/lib/localDb";
 import { getQuotesFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { getGCalClientsMap, getMergedRealQuotes } from "@/lib/gcalProjection";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import ClienteDettaglioClient from "./ClienteDettaglioClient";
@@ -78,13 +80,15 @@ export default async function ClienteDettaglioPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
+  await hydrateStoreFromCloud();
   const { id } = await params;
   const store = getStore();
 
-  // Unione dati: store locale + fallback Supabase + Open Day Cloud R2.
-  const [quotesFromFast, openDayData] = await Promise.all([
+  // Unione dati: store locale + fallback Supabase + Open Day Cloud R2 + clienti/eventi reali Google Calendar.
+  const [quotesFromFast, openDayData, gcalClientsData] = await Promise.all([
     getQuotesFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
+    getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
   ]);
   const quoteMap = new Map<string, any>();
   for (const q of store.quotes || []) {
@@ -93,12 +97,17 @@ export default async function ClienteDettaglioPage({
   for (const q of quotesFromFast || []) {
     if (q && q.id && !quoteMap.has(String(q.id))) quoteMap.set(String(q.id), q);
   }
-  const quotes: any[] = [...quoteMap.values()];
+  const quotes: any[] = await getMergedRealQuotes([...quoteMap.values()]);
 
-  // Anagrafica di riferimento: store locale + snapshot presenti nelle quote + Open Day.
+  // Anagrafica di riferimento: store locale + Google Calendar reali + snapshot presenti nelle quote + Open Day.
   const clientMap = new Map<string, any>();
   for (const c of store.clients || []) {
     if (c && c.id) clientMap.set(String(c.id), c);
+  }
+  for (const gc of gcalClientsData?.clients || []) {
+    if (gc && gc.id && !clientMap.has(String(gc.id))) {
+      clientMap.set(String(gc.id), gc);
+    }
   }
   for (const q of quotes) {
     const cid = String(q?.client_id || q?.clients?.id || "").trim();

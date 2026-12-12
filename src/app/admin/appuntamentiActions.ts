@@ -14,6 +14,7 @@ import {
   pushAppointmentToGCal,
   deleteEntityFromGCal,
 } from "@/lib/calendarSyncEngine";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
 
 /** Stati ammessi per un appuntamento. */
 const VALID_STATES: Appointment["stato"][] = [
@@ -87,7 +88,9 @@ export async function createAppointmentAction(
       return { success: false, error: "L'indirizzo email non è valido." };
     }
 
+    await hydrateStoreFromCloud();
     const appointment = createAppointmentLocal(data);
+    await persistStoreToCloud();
     await pushAppointmentToGCal(appointment).catch(() => undefined);
 
     const intestatario = [appointment.nome, appointment.cognome].filter(Boolean).join(" ").trim();
@@ -129,8 +132,10 @@ export async function updateAppointmentStatusAction(
       return { success: false, error: "Stato non riconosciuto." };
     }
 
+    await hydrateStoreFromCloud();
     const updated = updateAppointmentStatusLocal(id, stato);
     if (!updated) return { success: false, error: "Appuntamento non trovato." };
+    await persistStoreToCloud();
 
     const refreshed = getAppointmentLocal(id);
     if (refreshed) {
@@ -169,8 +174,10 @@ export async function updateAppointmentAction(
   try {
     if (!id) return { success: false, error: "Appuntamento non valido." };
 
+    await hydrateStoreFromCloud();
     const updated = updateAppointmentLocal(id, input);
     if (!updated) return { success: false, error: "Appuntamento non trovato." };
+    await persistStoreToCloud();
 
     await pushAppointmentToGCal(updated).catch(() => undefined);
 
@@ -207,8 +214,10 @@ export async function deleteAppointmentAction(id: string): Promise<{ success: bo
   try {
     if (!id) return { success: false, error: "Appuntamento non valido." };
 
+    await hydrateStoreFromCloud();
     const deleted = deleteAppointmentLocal(id);
     if (!deleted) return { success: false, error: "Appuntamento non trovato." };
+    await persistStoreToCloud();
 
     await deleteEntityFromGCal("appointment", id).catch(() => undefined);
 

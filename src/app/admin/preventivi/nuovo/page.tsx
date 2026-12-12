@@ -1,7 +1,32 @@
-import PreventivoForm from "./PreventivoForm";
+import PreventivoForm, { type PreventivoInitialValues } from "./PreventivoForm";
 import Link from "next/link";
 
-export default function NuovoPreventivoPage() {
+export const dynamic = "force-dynamic";
+
+export default async function NuovoPreventivoPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{
+    nome?: string;
+    cognome?: string;
+    email?: string;
+    telefono?: string;
+    tipo?: string;
+    data?: string;
+    ospiti?: string;
+  }>;
+}) {
+  const params = searchParams ? await searchParams : {};
+  const initialValues: PreventivoInitialValues = {
+    nome: params?.nome || "",
+    cognome: params?.cognome || "",
+    email: params?.email || "",
+    telefono: params?.telefono || "",
+    tipoEvento: params?.tipo === "eventi" ? "eventi" : "wedding",
+    dataEvento: params?.data || "",
+    numeroOspiti: params?.ospiti ? Number(params.ospiti) || 100 : 100,
+  };
+
   return (
     <div className="container">
       <div style={{ marginBottom: "2rem" }}>
@@ -10,7 +35,7 @@ export default function NuovoPreventivoPage() {
         <p style={{ color: "#666", marginTop: "0.5rem" }}>Crea un nuovo preventivo da inviare al cliente. Una volta accettato, potrà essere convertito in contratto con un click.</p>
       </div>
 
-      <PreventivoForm />
+      <PreventivoForm initialValues={initialValues} />
     </div>
   );
 }

@@ -17,6 +17,8 @@ import {
   type PaymentNature,
 } from '@/lib/eventLedger';
 import { logActivity, logError } from '@/lib/blackbox';
+import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
+import { findProjectedGCalQuoteById } from '@/lib/gcalProjection';
 
 /** Payload di registrazione di un incasso reale. */
 export interface RecordPaymentPayload {
@@ -103,11 +105,13 @@ export async function recordPaymentAction(
   payload: RecordPaymentPayload
 ): Promise<RecordPaymentResult> {
   try {
+    await hydrateStoreFromCloud();
     const quoteId = String(payload?.quote_id || '').trim();
     if (!quoteId) {
       return { success: false, error: 'quote_id obbligatorio' };
     }
-    if (!getQuoteLocal(quoteId)) {
+    const existingQuote = getQuoteLocal(quoteId) || (await findProjectedGCalQuoteById(quoteId));
+    if (!existingQuote) {
       return { success: false, error: 'Evento non trovato per l\'id indicato' };
     }
 
@@ -147,6 +151,7 @@ export async function recordPaymentAction(
       registrato_da: String(payload.registrato_da || 'admin').trim() || 'admin',
     });
 
+    await persistStoreToCloud();
     revalidateEvent(quoteId);
 
     logActivity({
@@ -196,6 +201,7 @@ export async function cancelPaymentAction(
       return { success: false, error: 'Motivo di annullamento obbligatorio (minimo 3 caratteri)' };
     }
 
+    await hydrateStoreFromCloud();
     const existing = getAllPaymentsLocal().find((p) => p.id === id);
 
     const success = cancelPaymentLocal(id, reason);
@@ -203,6 +209,7 @@ export async function cancelPaymentAction(
       return { success: false, error: 'Pagamento non trovato o già annullato' };
     }
 
+    await persistStoreToCloud();
     revalidateEvent();
 
     logActivity({

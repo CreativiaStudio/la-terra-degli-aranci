@@ -16,6 +16,8 @@ import { dispatchServiceTicketNotification } from "@/lib/notificationDispatcher"
 import { getClientSessionFromCookie, verifyDiaryShareToken } from "@/lib/magicLinkAuth";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import { saveWeddingDiaryCloud, getOpenDayLeadAndDiary } from "@/lib/openDayCloudSync";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { findProjectedGCalQuoteById } from "@/lib/gcalProjection";
 
 /**
  * Payload del Wedding Diary.
@@ -135,10 +137,12 @@ export async function submitServiceTicketAction(
     const quoteId = String(payload?.quoteId || "").trim();
     if (!quoteId) return { success: false, error: "quoteId mancante" };
 
+    await hydrateStoreFromCloud();
     const store = getLocalStore();
     const quote =
       getQuoteLocal(quoteId) ||
       (store.quotes || []).find((q: any) => String(q?.id) === quoteId) ||
+      (await findProjectedGCalQuoteById(quoteId)) ||
       null;
     if (!quote) return { success: false, error: "Preventivo non trovato" };
 
@@ -165,11 +169,14 @@ export async function submitServiceTicketAction(
       status: "nuovo",
     });
 
+    await persistStoreToCloud();
     dispatchServiceTicketNotification(ticket).catch((err) =>
       console.error("Errore notifica ticket servizi:", err)
     );
 
     revalidatePath("/cliente");
+    revalidatePath("/admin/eventi");
+    revalidatePath(`/admin/eventi/${quoteId}`);
     return { success: true, ticket };
   } catch (error: any) {
     return { success: false, error: error?.message || "Errore durante l'invio del ticket" };

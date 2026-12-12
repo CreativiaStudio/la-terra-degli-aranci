@@ -20,7 +20,7 @@ export const SANTO_STEFANO_CORP = {
 } as const;
 
 export const IOVINO_CORP = {
-  ragioneSociale: "Iovino Banquetting S.r.l. soc. unipersonale",
+  ragioneSociale: "Iovino Banqueting S.r.l. soc. unipersonale",
   piva: "06818681212",
   vatRate: 0.10,
   vatPercent: 10,

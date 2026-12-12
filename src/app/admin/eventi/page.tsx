@@ -1,5 +1,7 @@
 import { getQuotesFast } from "@/lib/dataHelper";
 import { getStore, getAllPaymentsLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { getMergedRealQuotes } from "@/lib/gcalProjection";
 import { computeEventLedger, type Payment, type Quote } from "@/lib/eventLedger";
 import { deriveEventStage, getTurnoTime } from "@/lib/eventStage";
 import EventiClient, { type EventoRow } from "./EventiClient";
@@ -45,14 +47,14 @@ function formulaLabel(quote: EventQuote): string {
 }
 
 export default async function EventiPage() {
-  // Warm-up del DB locale: garantisce che lo store esista anche su runtime
-  // serverless (fs in /tmp) prima delle letture di quotes e pagamenti.
+  await hydrateStoreFromCloud();
   const store = getStore();
 
-  const [quotes, payments] = await Promise.all([
+  const [quotesBase, payments] = await Promise.all([
     getQuotesFast(),
     Promise.resolve(getAllPaymentsLocal()),
   ]);
+  const quotes = await getMergedRealQuotes(quotesBase);
 
   // Chiavi dei contratti già firmati/finalizzati (`signed_contracts` +
   // `final_contracts`), normalizzate lowercase/trim. Come in

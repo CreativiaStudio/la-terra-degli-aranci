@@ -1,19 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getBlogPostsLocal, saveBlogPostLocal } from "@/lib/localDb";
+import { getBlogPostsLocal, saveBlogPostLocal, getStore, saveStore } from "@/lib/localDb";
 import { EDITORIAL_DRAFTS } from "@/lib/editorialDrafts";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
 
 export const dynamic = "force-dynamic";
+
+function isRemovedDraft(post: any): boolean {
+  const hay = `${post?.id || ""} ${post?.slug || ""}`.toLowerCase();
+  return hay.includes("senza-glutine") || hay.includes("celiaci");
+}
 
 function mergeEditorialDrafts(localPosts: any[], publishedSlugs: Set<string>): any[] {
   const bySlug = new Map<string, any>();
 
   for (const draft of EDITORIAL_DRAFTS as any[]) {
+    if (isRemovedDraft(draft)) continue;
     if (draft?.slug && !publishedSlugs.has(draft.slug)) {
       bySlug.set(draft.slug, draft);
     }
   }
 
   for (const lp of localPosts || []) {
+    if (isRemovedDraft(lp) || lp?.deleted === true) {
+      if (lp?.slug) bySlug.delete(lp.slug);
+      continue;
+    }
     const key = lp?.slug || lp?.id;
     if (!key) continue;
     if (lp?.slug && publishedSlugs.has(lp.slug)) continue;
@@ -24,6 +35,7 @@ function mergeEditorialDrafts(localPosts: any[], publishedSlugs: Set<string>): a
 }
 
 export async function GET() {
+  await hydrateStoreFromCloud();
   try {
     // Interroga le API ufficiali di WordPress con _embed per recuperare foto di copertina e categorie reali
     const wpRes = await fetch("https://www.laterradegliaranci.it/wp-json/wp/v2/posts?_embed&per_page=50", {
@@ -118,6 +130,8 @@ export async function POST(request: NextRequest) {
       slug: rawSlug,
       estratto,
       immagine,
+      immagineCaption = "",
+      immagineAlt = "",
       categoria,
       blocks = [],
       focusKeyword = "",
@@ -159,9 +173,11 @@ export async function POST(request: NextRequest) {
         case "paragraph":
           htmlContent += `<!-- wp:paragraph -->\n<p>${b.text || ""}</p>\n<!-- /wp:paragraph -->\n\n`;
           break;
-        case "image":
-          htmlContent += `<!-- wp:image -->\n<figure class="wp-block-image size-large"><img src="${b.url || ""}" alt="${b.alt || titolo}" /></figure>\n<!-- /wp:image -->\n\n`;
+        case "image": {
+          const imgCaption = b.caption ? `<figcaption class="wp-element-caption">${b.caption}</figcaption>` : "";
+          htmlContent += `<!-- wp:image -->\n<figure class="wp-block-image size-large"><img src="${b.url || ""}" alt="${b.alt || b.caption || titolo}" />${imgCaption}</figure>\n<!-- /wp:image -->\n\n`;
           break;
+        }
         case "quote":
           htmlContent += `<!-- wp:quote -->\n<blockquote class="wp-block-quote"><p>${b.text || ""}</p><cite>${b.author || "La Terra degli Aranci"}</cite></blockquote>\n<!-- /wp:quote -->\n\n`;
           break;
@@ -229,6 +245,8 @@ export async function POST(request: NextRequest) {
       slug,
       estratto,
       immagine,
+      immagineCaption,
+      immagineAlt,
       categoria: categoria || "Gastronomia & Menù",
       autore,
       stato: "pubblicato" as const,
@@ -429,7 +447,9 @@ export async function POST(request: NextRequest) {
     };
 
     try {
+      await hydrateStoreFromCloud();
       savedLocal = saveBlogPostLocal(savedLocal);
+      await persistStoreToCloud();
     } catch (localDbErr: any) {
       console.warn("Avviso salvataggio locale post:", localDbErr?.message);
     }
@@ -447,11 +467,82 @@ export async function POST(request: NextRequest) {
   }
 }
 
+/** Salva in modo persistente (store locale + R2 cifrato) le modifiche a una bozza senza pubblicarla su WP. */
+export async function PATCH(request: NextRequest) {
+  try {
+    await hydrateStoreFromCloud();
+    const body = await request.json();
+    const id = String(body?.id || "").trim() || `bozza-${Date.now()}`;
+    const titolo = String(body?.titolo || "").trim();
+    if (!titolo) {
+      return NextResponse.json({ error: "Il titolo dell'articolo è obbligatorio" }, { status: 400 });
+    }
+
+    const slug =
+      String(body?.slug || "").trim() ||
+      titolo
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+
+    const saved = saveBlogPostLocal({
+      id,
+      titolo,
+      slug,
+      estratto: String(body?.estratto || ""),
+      immagine: String(body?.immagine || ""),
+      immagineCaption: String(body?.immagineCaption || ""),
+      immagineAlt: String(body?.immagineAlt || ""),
+      categoria: String(body?.categoria || "I Nostri Ricevimenti"),
+      autore: String(body?.autore || "Roberto Sola & Redazione TDA"),
+      stato: body?.stato || "in_revisione",
+      dataCreazione: body?.dataCreazione || new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
+      focusKeyword: String(body?.focusKeyword || ""),
+      seoTitle: String(body?.seoTitle || titolo),
+      seoDescription: String(body?.seoDescription || body?.estratto || ""),
+      rankMathScore: Number(body?.rankMathScore || 92),
+      blocks: Array.isArray(body?.blocks) ? body.blocks : [],
+      wpPostId: body?.wpPostId,
+      wpLink: body?.wpLink,
+    });
+
+    await persistStoreToCloud();
+
+    return NextResponse.json({
+      success: true,
+      post: saved,
+      message: "Modifiche bozza salvate in modo persistente nell'Ecosistema TDA.",
+    });
+  } catch (error: any) {
+    console.error("Errore salvataggio bozza PATCH:", error);
+    return NextResponse.json({ error: error.message || "Errore durante il salvataggio bozza" }, { status: 500 });
+  }
+}
+
 export async function DELETE(request: NextRequest) {
   try {
+    await hydrateStoreFromCloud();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
+    const slug = searchParams.get("slug");
+    const permanent = searchParams.get("permanent") === "1";
     const wpPostId = searchParams.get("wpPostId");
+
+    if (permanent && (id || slug)) {
+      const store = getStore();
+      const existing = (store.blog_posts || []).find((p: any) => p.id === id || (slug && p.slug === slug));
+      if (existing) {
+        existing.deleted = true;
+      } else {
+        if (!store.blog_posts) store.blog_posts = [];
+        store.blog_posts.push({ id: id || `del-${Date.now()}`, slug: slug || undefined, deleted: true });
+      }
+      saveStore(store);
+      await persistStoreToCloud();
+      return NextResponse.json({ success: true, message: "Bozza eliminata definitivamente." });
+    }
 
     const wpUrl = process.env.WP_URL || "https://www.laterradegliaranci.it";
     const wpUser = process.env.WP_USERNAME || "Mario";
@@ -486,6 +577,7 @@ export async function DELETE(request: NextRequest) {
           wpPostId: undefined,
           wpLink: undefined
         });
+        await persistStoreToCloud();
       } catch (e: any) {
         console.warn("Avviso aggiornamento locale DELETE:", e.message);
       }

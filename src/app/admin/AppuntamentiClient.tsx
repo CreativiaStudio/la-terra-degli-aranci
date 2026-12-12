@@ -701,16 +701,19 @@ function AppuntamentoCard({
       ? { background: "#fff7ed", color: "#c2410c", border: "1px solid #fed7aa" }
       : { background: isPast ? "#f0eee9" : "#fff", color: "#514d48", border: "1px solid #e0ddd9" };
 
-  // Ponte verso /admin/contratti: precompila il contratto diretto con i dati
-  // dell'appuntamento, così Roberto può emetterlo senza ripartire da zero.
+  // Ponte 1-click verso /admin/contratti e /admin/preventivi/nuovo: precompila tutto
+  // con i dati dell'appuntamento + prima data candidata scelta sul Tablet Segreteria.
+  const firstCandidateDate = dateCandidates.find((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)) || "";
+  const dataEventoPresunta = String(a.dataEventoPresunta ?? "").trim();
+  const resolvedEventDate =
+    firstCandidateDate || (/^\d{4}-\d{2}-\d{2}$/.test(dataEventoPresunta) ? dataEventoPresunta : "");
+
   const contractParams = new URLSearchParams();
   contractParams.set("nome", displayName(a));
+  if (partner) contractParams.set("partner_nome", partner);
   if (a.telefono) contractParams.set("telefono", a.telefono);
   if (a.email) contractParams.set("email", a.email);
-  const dataEventoPresunta = String(a.dataEventoPresunta ?? "").trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(dataEventoPresunta)) {
-    contractParams.set("data", dataEventoPresunta);
-  }
+  if (resolvedEventDate) contractParams.set("data", resolvedEventDate);
   if (a.interesse === "esclusiva") {
     contractParams.set("tipo_esclusiva", "esclusiva");
   } else if (
@@ -725,6 +728,16 @@ function AppuntamentoCard({
 
   const contractHref = `/admin/contratti?${contractParams.toString()}`;
   const contractLabel = isWedding ? "✍️ Emetti Contratto Sposi" : "✍️ Emetti Contratto";
+
+  const quoteParams = new URLSearchParams();
+  if (a.nome) quoteParams.set("nome", partner ? `${a.nome} & ${partner}` : a.nome);
+  if (a.cognome) quoteParams.set("cognome", a.cognome);
+  if (a.email) quoteParams.set("email", a.email);
+  if (a.telefono) quoteParams.set("telefono", a.telefono);
+  quoteParams.set("tipo", isWedding ? "wedding" : "eventi");
+  if (resolvedEventDate) quoteParams.set("data", resolvedEventDate);
+  if (a.ospitiPrevisti && a.ospitiPrevisti > 0) quoteParams.set("ospiti", String(a.ospitiPrevisti));
+  const preventivoHref = `/admin/preventivi/nuovo?${quoteParams.toString()}`;
 
   return (
     <div
@@ -984,6 +997,26 @@ function AppuntamentoCard({
             </button>
           )}
         </div>
+
+        <Link
+          href={preventivoHref}
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: "0.4rem",
+            padding: "0.5rem 0.8rem",
+            borderRadius: "10px",
+            textDecoration: "none",
+            fontWeight: 800,
+            fontSize: "0.82rem",
+            background: "#fff7ed",
+            color: "#c2410c",
+            border: "1.5px solid #fdba74",
+          }}
+        >
+          🧾 Crea Preventivo
+        </Link>
 
         <Link
           href={contractHref}

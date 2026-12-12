@@ -262,7 +262,7 @@ export function getStore(): LocalStore {
       ticket_orders: [],
       blog_posts: [],
       payments: [],
-      appointments: buildDemoAppointments(),
+      appointments: [],
       service_tickets: []
     };
     try {
@@ -283,7 +283,7 @@ export function getStore(): LocalStore {
     if (!parsed.blog_posts) parsed.blog_posts = [];
     if (!parsed.payments) parsed.payments = [];
     const appointmentsMissing = !Array.isArray(parsed.appointments);
-    if (appointmentsMissing) parsed.appointments = buildDemoAppointments();
+    if (appointmentsMissing) parsed.appointments = [];
     const serviceTicketsMissing = !Array.isArray(parsed.service_tickets);
     if (serviceTicketsMissing) parsed.service_tickets = [];
     if (!parsed.services_catalog || !Array.isArray(parsed.services_catalog) || parsed.services_catalog.length === 0) {
@@ -312,7 +312,7 @@ export function getStore(): LocalStore {
       services_catalog: [...SERVICES_CATALOG],
       ticket_orders: [],
       payments: [],
-      appointments: buildDemoAppointments(),
+      appointments: [],
       service_tickets: []
     };
   }
@@ -1489,10 +1489,21 @@ export function saveQuickCalendarOptionLocal(data: {
 
   const formula = String(data.formula || "esclusiva");
   const isEsclusiva = formula === "esclusiva";
-  const semi = formula === "sala_tufo" ? "sala_tufo" : "sala_bianca";
+  const semi =
+    formula === "sala_tufo"
+      ? "sala_tufo"
+      : formula === "evento_in_giardino"
+        ? "evento_in_giardino"
+        : "sala_bianca";
   const tipoEsclusiva = isEsclusiva ? "esclusiva" : "semi_esclusiva";
   const spazi = isEsclusiva ? [] : [...SEMI_ESCLUSIVA_FORMULE[semi].spazi];
-  const turno = data.turno === "cena" ? "cena" : "pranzo";
+  const rawTurno = String(data.turno || "pranzo").toLowerCase();
+  const turno =
+    rawTurno === "cena"
+      ? "cena"
+      : rawTurno === "intera_giornata"
+        ? "intera_giornata"
+        : "pranzo";
 
   const now = new Date();
   const scadenza = new Date(now.getTime() + OPTION_QUICK_DAYS * 24 * 60 * 60 * 1000);
@@ -1583,7 +1594,7 @@ export function getQuickCalendarOptionsLocal(): QuickCalendarOptionLocal[] {
       telefono: String(client.telefono || ''),
       email: String(client.email || ''),
       data_evento: String(q.data_evento).slice(0, 10),
-      turno: q.turno === 'cena' ? 'cena' : 'pranzo',
+      turno: q.turno === 'cena' ? 'cena' : q.turno === 'intera_giornata' ? 'intera_giornata' : 'pranzo',
       tipo_esclusiva: q.tipo_esclusiva === 'esclusiva' ? 'esclusiva' : 'semi_esclusiva',
       spazi: Array.isArray(q.spazi_riservati) ? q.spazi_riservati : [],
       formula: String(q.formula_opzione || (q.tipo_esclusiva === 'esclusiva' ? 'esclusiva' : 'sala_bianca')),
@@ -1622,6 +1633,52 @@ export function markQuickOptionConvertedLocal(optionQuoteId: string, newQuoteId:
   quote.updated_at = new Date().toISOString();
   saveStore(store);
   return true;
+}
+
+/**
+ * Annulla un evento o un'opzione nel gestionale liberando lo slot sul calendario,
+ * senza eliminare l'anagrafica del cliente dal CRM.
+ */
+export function cancelCalendarEventLocal(quoteId: string, reason?: string): boolean {
+  const store = getStore();
+  const search = String(quoteId || '').trim().toLowerCase();
+  if (!search) return false;
+
+  const nowIso = new Date().toISOString();
+  let updated = false;
+
+  for (const q of store.quotes || []) {
+    if (!q || !q.id) continue;
+    const id = String(q.id).toLowerCase();
+    if (id === search || id.startsWith(search)) {
+      q.status = 'annullato';
+      q.annullato_at = nowIso;
+      q.annullato_motivo = String(reason || '').trim() || 'Annullato da calendario direzionale';
+      if (q.opzione && typeof q.opzione === 'object') {
+        q.opzione = { ...q.opzione, attiva: false, rilasciata: true, stato: 'rilasciata' };
+      }
+      q.updated_at = nowIso;
+      updated = true;
+    }
+  }
+
+  for (const list of [store.signed_contracts || [], store.final_contracts || []]) {
+    for (const c of list) {
+      if (!c) continue;
+      const cid = String(c.quote_id || c.preventivo || c.id || '').toLowerCase();
+      if (cid && (cid === search || cid.startsWith(search) || search.startsWith(cid))) {
+        c.status = 'annullato';
+        c.annullato_at = nowIso;
+        c.annullato_motivo = String(reason || '').trim() || 'Annullato da calendario direzionale';
+        updated = true;
+      }
+    }
+  }
+
+  if (updated) {
+    saveStore(store);
+  }
+  return updated;
 }
 
 /* ------------------------------------------------------------------ */

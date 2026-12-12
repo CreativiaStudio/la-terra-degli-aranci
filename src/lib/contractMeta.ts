@@ -51,7 +51,16 @@ export const SEMI_ESCLUSIVA_PREZZO = 7000;
 export const ESCLUSIVA_TARIFFA_100_PLUS = 130; // minimo 100 persone
 export const ESCLUSIVA_TARIFFA_70_99 = 140; // gruppi da 70 a 99 persone
 
-export type SemiFormulaKey = "sala_bianca" | "sala_tufo";
+export type SemiFormulaKey = "sala_bianca" | "sala_tufo" | "evento_in_giardino";
+export type OptionFormulaKey = "esclusiva" | SemiFormulaKey;
+export type TipoEventoTurno = "pranzo" | "cena" | "intera_giornata";
+
+export const MAX_CONCURRENT_GARDEN_EVENTS = 3;
+export const GIARDINI_DISPONIBILI = [
+  "Giardino Mediterraneo",
+  "Giardino delle Promesse",
+  "Giardino degli Agrumi",
+] as const;
 
 export interface SemiFormulaDef {
   key: SemiFormulaKey;
@@ -75,6 +84,12 @@ export const SEMI_ESCLUSIVA_FORMULE: Record<SemiFormulaKey, SemiFormulaDef> = {
     giardino: "Giardino delle Promesse",
     spazi: ["Sala Tufo", "Giardino delle Promesse"],
   },
+  evento_in_giardino: {
+    key: "evento_in_giardino",
+    label: "Evento in giardino (non esclusivo)",
+    giardino: "Uno dei 3 giardini (Mediterraneo, Promesse, Agrumi)",
+    spazi: ["Evento in giardino"],
+  },
 };
 
 /** Riconosce se uno spazio appartiene al lato Tufo (Sala Tufo / Giardino delle Promesse). */
@@ -86,6 +101,7 @@ export function isTufoSide(spazio: string): boolean {
 export function detectSemiFormula(spazi?: string[] | null): SemiFormulaKey | "" {
   const list = (spazi || []).map((s) => String(s));
   if (list.length === 0) return "";
+  if (list.some((s) => /evento in giardino/i.test(s))) return "evento_in_giardino";
   const tufo = list.some(isTufoSide);
   const other = list.some((s) => !isTufoSide(s));
   if (tufo && !other) return "sala_tufo";

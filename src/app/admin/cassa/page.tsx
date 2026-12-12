@@ -1,5 +1,7 @@
 import { getQuotesFast } from "@/lib/dataHelper";
 import { getAllPaymentsLocal, getStore } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { getMergedRealQuotes } from "@/lib/gcalProjection";
 import { computeEventLedger, splitGross } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import CassaClient, {
@@ -84,14 +86,15 @@ export default async function CassaPage({
 }) {
   const params = await searchParams;
   const tabRaw = String(params?.tab || "incassi");
-  const validTabs: CassaTab[] = ["incassi", "scadenze", "societa"];
+  const validTabs: CassaTab[] = ["incassi", "scadenze", "societa", "extra_riservata"];
   const initialTab: CassaTab = (validTabs as string[]).includes(tabRaw) ? (tabRaw as CassaTab) : "incassi";
 
+  await hydrateStoreFromCloud();
   const [quotesRaw, payments] = await Promise.all([getQuotesFast(), Promise.resolve(getAllPaymentsLocal())]);
   const store = getStore();
   const today = new Date().toISOString().slice(0, 10);
 
-  /* Unione quotes: Supabase + store.quotes (demo e quote locali) con anagrafica cliente */
+  /* Unione quotes: Supabase + store.quotes + eventi reali Google Calendar con anagrafica cliente */
   const quotesMap = new Map<string, any>();
   for (const q of quotesRaw || []) {
     if (q && q.id) quotesMap.set(String(q.id).toLowerCase(), q);
@@ -104,7 +107,7 @@ export default async function CassaPage({
       quotesMap.set(key, { ...q, clients: client });
     }
   }
-  const quotes = Array.from(quotesMap.values());
+  const quotes = await getMergedRealQuotes(Array.from(quotesMap.values()));
 
   /* Indici in memoria */
   const paymentsByQuote = new Map<string, any[]>();
@@ -171,6 +174,18 @@ export default async function CassaPage({
     const pendingChanges = changes.filter((c) => c?.status === "pending");
     const ledger = computeEventLedger(q, paymentsForQuote, confirmedChanges, pendingChanges, today);
 
+    const eq = (store.extra_quotes || []).find((e: any) => {
+      const eqid = String(e?.quote_id || "").toLowerCase();
+      const currentId = String(q.id || "").toLowerCase();
+      return eqid === currentId || currentId.startsWith(eqid) || eqid.startsWith(currentId);
+    });
+
+    // Gli eventi proiettati da Google Calendar senza ancora un contratto economico/incasso
+    // restano selezionabili nel dropdown "Registra Incasso", ma non intasano il registro contabile con righe a € 0.
+    if (q.is_gcal_projected && ledger.concordato_cents === 0 && paymentsForQuote.length === 0 && !eq) {
+      continue;
+    }
+
     const rate: CassaRateRow[] = ledger.rate.map((r) => ({
       key: r.key,
       label: r.label,
@@ -182,12 +197,6 @@ export default async function CassaPage({
     }));
 
     const items = buildEventItems(q, String(q.id || ""));
-
-    const eq = (store.extra_quotes || []).find((e: any) => {
-      const qid = String(e?.quote_id || "").toLowerCase();
-      const currentId = String(q.id || "").toLowerCase();
-      return qid === currentId || currentId.startsWith(qid) || qid.startsWith(currentId);
-    });
 
     const extra_quote = eq
       ? {

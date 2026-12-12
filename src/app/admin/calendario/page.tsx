@@ -9,7 +9,9 @@ import {
 import {
   ensureGCalFreshSync,
   getOrSeedGCalEvents,
+  isGCalWriteEnabled,
 } from "@/lib/calendarSyncEngine";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import CalendarioClient, { type RegisteredClientOption } from "./CalendarioClient";
 
 export const dynamic = "force-dynamic";
@@ -35,6 +37,7 @@ export default async function CalendarioPage({
 }) {
   const params = searchParams ? await searchParams : {};
   const initialMonth = params?.month || undefined;
+  await hydrateStoreFromCloud();
 
   let gcalBannerMessage: string | undefined = undefined;
   if (params?.gcal_connected === "1") {
@@ -270,6 +273,7 @@ export default async function CalendarioPage({
       gcalEvents={gcalEvents}
       gcalAuth={gcalAuth}
       gcalAnomalies={gcalAnomalies}
+      gcalWriteEnabled={isGCalWriteEnabled()}
       initialBannerMessage={gcalBannerMessage}
       registeredClients={registeredClients}
     />

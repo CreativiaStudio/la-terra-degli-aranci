@@ -155,7 +155,7 @@ export const EDITORIAL_DRAFTS = [
       {
         "id": "b21",
         "type": "paragraph",
-        "text": "Per i più piccoli è previsto un menù bimbi dedicato, con porzioni e sapori pensati per loro, servito in tempi rapidi così da lasciarli liberi di tornare a giocare. Celiachia, allergie, intolleranze e scelte vegane vengono gestite con discrezione: basta comunicare la lista entro 10 giorni dall'evento. Le proposte per il pranzo sono descritte nella pagina dedicata al <a href=\"https://www.laterradegliaranci.it/ristorante-per-comunioni/\">ristorante per Comunioni</a> della villa."
+        "text": "Per i più piccoli è previsto un menù bimbi dedicato, con porzioni e sapori pensati per loro, servito in tempi rapidi così da lasciarli liberi di tornare a giocare. Scelte vegetariane, vegane ed eventuali preferenze alimentari possono essere comunicate allo chef entro 10 giorni dall'evento per studiare alternative personalizzate. Le proposte per il pranzo sono descritte nella pagina dedicata al <a href=\"https://www.laterradegliaranci.it/ristorante-per-comunioni/\">ristorante per Comunioni</a> della villa."
       },
       {
         "id": "b22",
@@ -343,7 +343,7 @@ export const EDITORIAL_DRAFTS = [
       {
         "id": "b18",
         "type": "paragraph",
-        "text": "Celiachia, allergie, intolleranze e scelte vegane vengono gestite senza difficoltà: è sufficiente comunicare la lista entro 10 giorni dall'evento. Su richiesta, la struttura allestisce anche un angolo Doggy Bag per ridurre gli sprechi, e chi lo desidera può compensare le emissioni di CO2 della festa con una piantumazione certificata di alberi."
+        "text": "Scelte vegetariane, vegane ed eventuali preferenze alimentari possono essere comunicate allo chef entro 10 giorni dall'evento per concordare alternative dedicate. Su richiesta, la struttura allestisce anche un angolo Doggy Bag per ridurre gli sprechi, e chi lo desidera può compensare le emissioni di CO2 della festa con una piantumazione certificata di alberi."
       },
       {
         "id": "b19",
@@ -743,7 +743,7 @@ export const EDITORIAL_DRAFTS = [
       {
         "id": "b15",
         "type": "paragraph",
-        "text": "La Terra degli Aranci non si affida a catering esterni: il servizio di banqueting è interno e permette di personalizzare il menù su ogni ospite. Allergie, intolleranze ed esigenze di celiaci e vegani vanno comunicate entro 10 giorni dall'evento. A fine cena si brinda con Arancello, Limoncello e Mandarinetto prodotti con gli agrumi biologici del parco. Il progetto di Sostenibilità Sensoriale completa l'esperienza: angolo Doggy Bag su richiesta, gestione responsabile delle eccedenze e possibilità di compensare le emissioni di CO2 con una piantumazione di alberi certificata."
+        "text": "La Terra degli Aranci non si affida a catering esterni: il servizio di banqueting è interno e permette di personalizzare il menù con cura. Scelte vegetariane, vegane ed eventuali preferenze alimentari vanno comunicate allo chef entro 10 giorni dall'evento. A fine cena si brinda con Arancello, Limoncello e Mandarinetto prodotti con gli agrumi biologici del parco. Il progetto di Sostenibilità Sensoriale completa l'esperienza: angolo Doggy Bag su richiesta, gestione responsabile delle eccedenze e possibilità di compensare le emissioni di CO2 con una piantumazione di alberi certificata."
       },
       {
         "id": "b16",
@@ -788,8 +788,8 @@ export const EDITORIAL_DRAFTS = [
             "answer": "Sì. A La Terra degli Aranci il rito simbolico si celebra nel Giardino delle Promesse, con vista sul Golfo, e il ricevimento prosegue negli spazi della villa senza spostamenti. Il rito civile con valore legale va invece firmato in Casa Comunale, nei giorni precedenti o la mattina stessa."
           },
           {
-            "question": "Come gestire esigenze alimentari speciali e personalizzazione del menù?",
-            "answer": "La cucina interna espressa permette di adattare ogni portata. Allergie, intolleranze e menù per celiaci o vegani vanno comunicati entro 10 giorni dall'evento. Con pochi ospiti è ancora più semplice creare piatti dedicati al singolo invitato."
+            "question": "Come gestire preferenze alimentari e personalizzazione del menù?",
+            "answer": "La cucina interna espressa permette di personalizzare il percorso gastronomico. Scelte vegetariane, vegane ed eventuali preferenze alimentari vanno comunicate allo chef entro 10 giorni dall'evento per studiare alternative dedicate."
           },
           {
             "question": "Quanto costa un micro wedding a La Terra degli Aranci?",
@@ -1020,225 +1020,6 @@ export const EDITORIAL_DRAFTS = [
     "updated_at": "2026-11-23T08:01:53.247Z"
   },
   {
-    "id": "bozza-matrimonio-senza-glutine-celiaci",
-    "titolo": "Matrimonio Senza Glutine e Menù Inclusivo: Guida per Celiaci e Intolleranze",
-    "slug": "matrimonio-senza-glutine-menu-inclusivo-celiaci-intolleranze",
-    "estratto": "Un menù senza glutine può piacere a tutti. Ecco come La Terra degli Aranci gestisce celiachia, allergie e scelte vegane con cucina interna espressa e servizio discreto.",
-    "immagine": "https://www.laterradegliaranci.it/wp-content/uploads/2025/03/La-cucina-2.webp",
-    "categoria": "I Menù",
-    "stato": "in_revisione",
-    "dataCreazione": "23 Novembre 2026",
-    "autore": "Roberto Sola & Redazione TDA",
-    "focusKeyword": "matrimonio senza glutine celiaci",
-    "seoTitle": "Matrimonio Senza Glutine Celiaci: Guida al Menù Inclusivo",
-    "seoDescription": "Matrimonio senza glutine celiaci e intolleranze: come La Terra degli Aranci crea un menù inclusivo con cucina interna. Leggi la guida.",
-    "rankMathScore": 94,
-    "blocks": [
-      {
-        "id": "b1",
-        "type": "paragraph",
-        "text": "Un <b>matrimonio senza glutine</b> per celiaci e ospiti con intolleranze non richiede un menù di ripiego: richiede organizzazione, una cucina che lavora sul posto e un servizio discreto. A La Terra degli Aranci, villa per matrimoni a Napoli tra Vomero e Posillipo, ogni esigenza alimentare viene raccolta in anticipo e tradotta in piatti curati quanto quelli del menù principale."
-      },
-      {
-        "id": "b2",
-        "type": "heading",
-        "text": "Si può organizzare un matrimonio senza glutine che piaccia a tutti gli invitati?"
-      },
-      {
-        "id": "b3",
-        "type": "paragraph",
-        "text": "Sì. L'approccio inclusivo del 2027 parte da piatti naturalmente privi di glutine o adattati ad hoc, presentati con la stessa cura degli altri. L'ospite celiaco riceve un piatto equivalente per aspetto e qualità, servito insieme al resto del tavolo, senza sentirsi isolato o al centro dell'attenzione."
-      },
-      {
-        "id": "b4",
-        "type": "paragraph",
-        "text": "La cucina campana aiuta più di quanto si pensi. Risotti, pesce alla brace, carni cotte lentamente, verdure di stagione e molti dolci al cucchiaio sono per natura privi di glutine. Partire da queste preparazioni permette di costruire un menù in cui la differenza tra piatto standard e piatto adattato è minima, a volte invisibile."
-      },
-      {
-        "id": "b5",
-        "type": "paragraph",
-        "text": "Il risultato è un ricevimento in cui nessuno mangia «un'altra cosa»: tutti condividono la stessa esperienza, con piccole varianti che solo la cucina e il personale di sala conoscono."
-      },
-      {
-        "id": "b6",
-        "type": "heading",
-        "text": "Perché una cucina interna espressa fa la differenza per celiaci e allergici?"
-      },
-      {
-        "id": "b7",
-        "type": "paragraph",
-        "text": "Una cucina interna espressa riduce i passaggi tra preparazione e servizio, e quindi i rischi. A La Terra degli Aranci il servizio di banqueting è interamente interno: <a href=\"https://www.laterradegliaranci.it/la-cucina/\">la cucina della villa</a> è attrezzata per il banqueting e i piatti vengono preparati sul posto, senza catering esterni e senza trasporto di vivande già pronte."
-      },
-      {
-        "id": "b8",
-        "type": "image",
-        "url": "https://www.laterradegliaranci.it/wp-content/uploads/2025/11/Chef-La-Terra-degli-Aranci.jpg",
-        "alt": "Lo chef della cucina interna di La Terra degli Aranci prepara un menù di matrimonio inclusivo a Napoli"
-      },
-      {
-        "id": "b9",
-        "type": "paragraph",
-        "text": "Questo modello offre tre vantaggi concreti a chi ha esigenze alimentari. La brigata conosce ogni ingrediente utilizzato, può organizzare le preparazioni senza glutine in modo separato e coordinato, e comunica direttamente con il personale di sala per servire il piatto giusto alla persona giusta."
-      },
-      {
-        "id": "b10",
-        "type": "paragraph",
-        "text": "Per celiachia e allergie severe è utile indicare il livello di sensibilità dell'ospite già durante l'appuntamento conoscitivo: così la cucina può pianificare con precisione tempi, ingredienti e sequenza di servizio."
-      },
-      {
-        "id": "b11",
-        "type": "heading",
-        "text": "Qual è il protocollo di La Terra degli Aranci per allergie e intolleranze?"
-      },
-      {
-        "id": "b12",
-        "type": "paragraph",
-        "text": "Il protocollo si basa su una regola semplice: la lista degli ospiti con celiachia, allergie, intolleranze o scelte vegetariane e vegane va comunicata entro 10 giorni dall'evento. Da quel momento cucina e sala lavorano su un documento condiviso, tavolo per tavolo."
-      },
-      {
-        "id": "b13",
-        "type": "list",
-        "items": [
-          "<b>Raccolta delle informazioni:</b> gli sposi raccolgono le esigenze degli invitati, ad esempio con una domanda dedicata nell'RSVP o sul sito del matrimonio.",
-          "<b>Comunicazione entro 10 giorni:</b> la lista con nomi, tavoli ed esigenze specifiche arriva alla struttura almeno 10 giorni prima della data.",
-          "<b>Piano di cucina:</b> la brigata adatta ricette e preparazioni per ogni portata, dall'aperitivo al dessert.",
-          "<b>Mappa dei tavoli:</b> il personale di sala sa in anticipo chi riceve un piatto dedicato e dove siede.",
-          "<b>Servizio discreto al tavolo:</b> il piatto adattato arriva insieme agli altri, senza annunci e senza attese, così l'ospite vive la cena come tutti."
-        ]
-      },
-      {
-        "id": "b14",
-        "type": "paragraph",
-        "text": "Un consiglio pratico: chiedere agli invitati di specificare se si tratta di celiachia diagnosticata, di sensibilità al glutine o di una preferenza personale. Sono situazioni diverse, e conoscerle aiuta la cucina a calibrare le attenzioni."
-      },
-      {
-        "id": "b15",
-        "type": "heading",
-        "text": "Come si gestiscono celiachia, lattosio, scelte vegane e menù bambini nello stesso evento?"
-      },
-      {
-        "id": "b16",
-        "type": "paragraph",
-        "text": "Più esigenze diverse possono convivere nello stesso ricevimento, purché siano comunicate per tempo. La tabella riassume come La Terra degli Aranci affronta i casi più frequenti in un matrimonio fino a circa 200 ospiti."
-      },
-      {
-        "id": "b17",
-        "type": "table",
-        "caption": "Gestione delle esigenze alimentari al matrimonio a La Terra degli Aranci",
-        "headers": [
-          "Esigenza",
-          "Come viene gestita",
-          "Cosa comunicare entro 10 giorni"
-        ],
-        "rows": [
-          [
-            "Celiachia",
-            "Piatti naturalmente senza glutine o adattati ad hoc, preparati separatamente dalla cucina interna",
-            "Nome, tavolo e livello di sensibilità dell'ospite"
-          ],
-          [
-            "Intolleranza al lattosio",
-            "Ricette adattate senza latte e derivati o con alternative adeguate, anche per dessert e torta",
-            "Se si tratta di intolleranza o di allergia alle proteine del latte"
-          ],
-          [
-            "Allergie alimentari",
-            "Esclusione dell'ingrediente in tutte le portate e attenzione alle preparazioni condivise",
-            "Allergene specifico e gravità della reazione"
-          ],
-          [
-            "Vegetariano e vegano",
-            "Percorso dedicato con verdure di stagione, legumi e cereali, equivalente al menù principale",
-            "Distinzione tra scelta vegetariana e vegana"
-          ],
-          [
-            "Menù bambini",
-            "Porzioni e piatti semplici, servizio anticipato per i più piccoli",
-            "Numero di bambini, età ed eventuali esigenze"
-          ]
-        ]
-      },
-      {
-        "id": "b18",
-        "type": "paragraph",
-        "text": "Per chi desidera un'impostazione più verde, la guida al <a href=\"https://www.laterradegliaranci.it/i-menu/menu-matrimonio-vegano-idee-tendenze-eco-chic/\">menù di matrimonio vegano</a> raccoglie idee e tendenze eco-chic che si integrano bene con un percorso senza glutine: molte ricette vegetali possono essere studiate fin dall'inizio per rispondere a entrambe le esigenze."
-      },
-      {
-        "id": "b19",
-        "type": "heading",
-        "text": "Dall'aperitivo ai liquori: come proteggere l'ospite celiaco per tutta la giornata?"
-      },
-      {
-        "id": "b20",
-        "type": "paragraph",
-        "text": "L'attenzione per l'ospite celiaco deve coprire l'intera giornata, non solo la cena seduta. Il glutine si nasconde spesso negli stuzzichini dell'aperitivo, nelle panature dello street food, nelle salse e nei dolci: per questo la pianificazione di La Terra degli Aranci considera ogni momento del ricevimento."
-      },
-      {
-        "id": "b21",
-        "type": "paragraph",
-        "text": "Durante l'aperitivo si prevedono proposte senza glutine riconoscibili dal personale. Agli angoli gastronomici è preferibile che siano i camerieri a servire direttamente le alternative dedicate. Primo e secondo adattati seguono lo stesso ritmo di servizio del tavolo, mentre la torta nuziale può essere studiata in versione senza glutine oppure affiancata da un dessert dedicato, servito nello stesso momento."
-      },
-      {
-        "id": "b22",
-        "type": "paragraph",
-        "text": "Anche il brindisi finale merita cura: per l'angolo liquori della casa, con Arancello, Limoncello e Mandarinetto da agrumi biologici del parco, e per i cocktail del bar, il personale può indicare agli ospiti con esigenze particolari le proposte più adatte."
-      },
-      {
-        "id": "b23",
-        "type": "quote",
-        "text": "Qui inseriremo la tua citazione diretta, Roberto, qualora volessi aggiungere un pensiero personale su questo tema.",
-        "author": "Roberto Sola — La Terra degli Aranci"
-      },
-      {
-        "id": "b24",
-        "type": "heading",
-        "text": "Filiera corta e stagionalità: perché la materia prima semplifica il menù inclusivo?"
-      },
-      {
-        "id": "b25",
-        "type": "paragraph",
-        "text": "Una materia prima fresca e semplice è il miglior alleato di un menù senza glutine. La cucina di La Terra degli Aranci lavora con filiera corta e prodotti di stagione selezionati da fornitori del territorio campano: meno preparati industriali significa meno ingredienti nascosti e un controllo più chiaro su ciò che arriva nel piatto."
-      },
-      {
-        "id": "b26",
-        "type": "paragraph",
-        "text": "La stagionalità guida anche la creatività: in primavera ed estate dominano verdure, pesce e agrumi, in autunno funghi, zucca e castagne. Lo stesso ingrediente può diventare un piatto per tutti, con piccole varianti per chi ha esigenze specifiche. La riduzione degli sprechi completa il quadro, con la gestione delle eccedenze e, su richiesta, l'angolo Doggy Bag."
-      },
-      {
-        "id": "b27",
-        "type": "paragraph",
-        "text": "Ogni menù viene costruito su misura, senza listini fissi, dopo un appuntamento in villa o una videocall conoscitiva. Per parlare con la cucina delle esigenze dei propri invitati e scoprire da vicino la filosofia della casa, è possibile fissare una visita a La Terra degli Aranci, in Piazzetta Santo Stefano 7 a Napoli."
-      },
-      {
-        "id": "b28",
-        "type": "faq",
-        "faqs": [
-          {
-            "question": "Cosa può mangiare un ospite celiaco durante il ricevimento di matrimonio?",
-            "answer": "Può seguire l'intero percorso del ricevimento con piatti naturalmente senza glutine o adattati ad hoc: proposte dedicate all'aperitivo, primo, secondo, contorni e dessert. A La Terra degli Aranci la cucina interna prepara tutto sul posto, così le alternative arrivano curate quanto il menù principale."
-          },
-          {
-            "question": "Entro quanti giorni bisogna comunicare intolleranze e allergie?",
-            "answer": "A La Terra degli Aranci la lista di ospiti con celiachia, allergie, intolleranze o scelte vegetariane e vegane va comunicata entro 10 giorni dall'evento, indicando nome, tavolo ed esigenza specifica."
-          },
-          {
-            "question": "Come evitare che l'ospite celiaco si senta trattato diversamente dagli altri invitati?",
-            "answer": "La chiave è un servizio discreto: il piatto adattato viene servito insieme a quelli degli altri commensali, con una presentazione simile e senza annunci al tavolo. Il personale conosce in anticipo la mappa dei tavoli, quindi l'ospite non deve chiedere nulla."
-          },
-          {
-            "question": "È possibile abbinare menù senza glutine, vegetariani e vegani nello stesso evento?",
-            "answer": "Sì. Con la lista comunicata per tempo, la cucina interna può gestire nello stesso ricevimento percorsi senza glutine, senza lattosio, vegetariani, vegani e menù bambini, anche combinando più esigenze per lo stesso ospite."
-          },
-          {
-            "question": "La torta nuziale può essere senza glutine?",
-            "answer": "Sì, da concordare in fase di progettazione: la torta può essere studiata in versione senza glutine oppure affiancata da un dessert dedicato agli ospiti celiaci, servito nello stesso momento del taglio."
-          }
-        ]
-      }
-    ],
-    "updated_at": "2026-11-23T08:01:53.247Z"
-  },
-  {
     "id": "bozza-matrimonio-all-aperto-piano-b-pioggia",
     "titolo": "Matrimonio all'Aperto e Piano B Pioggia: Guida per un Ricevimento Sereno",
     "slug": "matrimonio-all-aperto-piano-b-pioggia-guida-sposi",
@@ -1421,7 +1202,7 @@ export const EDITORIAL_DRAFTS = [
           },
           {
             "question": "Il menu cambia se il ricevimento si sposta al coperto?",
-            "answer": "No. La brigata di cucina interna prepara piatti espressi con ingredienti a filiera corta, senza ricorrere a catering esterni, quindi menu, tempi di servizio e attenzione alle esigenze alimentari restano invariati. Allergie, intolleranze, celiachia o scelte vegane vanno comunicate entro 10 giorni dall'evento."
+            "answer": "No. La brigata di cucina interna prepara piatti espressi con ingredienti a filiera corta, senza ricorrere a catering esterni, quindi menu, tempi di servizio e cura gastronomica restano invariati. Eventuali preferenze vegetariane, vegane o variazioni del percorso vanno comunicate allo chef entro 10 giorni dall'evento."
           }
         ]
       },
@@ -1437,15 +1218,16 @@ export const EDITORIAL_DRAFTS = [
     "id": "bozza-preparazione-sposa-in-villa-napoli",
     "titolo": "Preparazione della Sposa in Villa a Napoli: Vantaggi, Spazi e Timeline Perfetta",
     "slug": "preparazione-sposa-in-villa-napoli-getting-ready",
-    "estratto": "Perché scegliere la preparazione sposa in location a Napoli: zero traffico, foto con luce naturale e la Sala del Camino nella masseria storica. Con la timeline delle ultime 3 ore.",
+    "estratto": "Perché scegliere la preparazione sposa in location a Napoli: zero traffico, foto con luce naturale e la Sala del Camino nella masseria storica. Con la timeline delle ultime 4 ore.",
     "immagine": "https://www.laterradegliaranci.it/wp-content/uploads/2025/05/Sposa-La-Terra-degli-Aranci.jpg",
+    "immagineCaption": "La preparazione della sposa nella Sala del Camino a La Terra degli Aranci",
     "categoria": "I Nostri Ricevimenti",
     "stato": "in_revisione",
     "dataCreazione": "23 Novembre 2026",
     "autore": "Roberto Sola & Redazione TDA",
     "focusKeyword": "preparazione sposa in location",
     "seoTitle": "Preparazione Sposa in Location: Getting Ready in Villa",
-    "seoDescription": "Preparazione sposa in location a Napoli: Sala del Camino, timeline delle ultime 3 ore e consigli per un Getting Ready sereno. Leggi la guida.",
+    "seoDescription": "Preparazione sposa in location a Napoli: Sala del Camino, timeline delle ultime 4 ore e consigli per un Getting Ready sereno. Leggi la guida.",
     "rankMathScore": 94,
     "blocks": [
       {
@@ -1498,7 +1280,8 @@ export const EDITORIAL_DRAFTS = [
         "id": "b9",
         "type": "image",
         "url": "https://www.laterradegliaranci.it/wp-content/uploads/2025/11/Wedding-planner-La-Terra-degli-Aranci.jpg",
-        "alt": "Wedding planner di La Terra degli Aranci accompagna la sposa durante la preparazione in villa a Napoli"
+        "alt": "Rosaria, Wedding Coordinator di La Terra degli Aranci, accompagna la sposa durante la preparazione in villa a Napoli",
+        "caption": "Rosaria — Wedding Coordinator de La Terra degli Aranci"
       },
       {
         "id": "b10",
@@ -1513,7 +1296,7 @@ export const EDITORIAL_DRAFTS = [
       {
         "id": "b12",
         "type": "paragraph",
-        "text": "Il consiglio è mantenere il gruppo raccolto: poche persone care rendono l'atmosfera più rilassata e lasciano spazio ai fotografi per catturare gesti spontanei, come l'abbottonatura dell'abito, il velo sistemato dalla mamma o la lettera letta ad alta voce dalla testimone. La wedding planner interna aiuta a definire chi entra e quando, coordinando anche fiorista, fotografo e videomaker affinché il momento resti intimo e senza confusione."
+        "text": "Il consiglio è mantenere il gruppo raccolto: poche persone care rendono l'atmosfera più rilassata e lasciano spazio ai fotografi per catturare gesti spontanei, come l'abbottonatura dell'abito, il velo sistemato dalla mamma o la lettera letta ad alta voce dalla testimone. La Wedding Coordinator della villa, in sinergia con la Wedding Planner, aiuta a definire chi entra e quando, coordinando anche fiorista, fotografo e videomaker affinché il momento resti intimo e senza confusione."
       },
       {
         "id": "b13",
@@ -1524,17 +1307,17 @@ export const EDITORIAL_DRAFTS = [
       {
         "id": "b14",
         "type": "heading",
-        "text": "Qual è la timeline perfetta delle ultime 3 ore prima del rito?"
+        "text": "Qual è la timeline perfetta delle ultime 4 ore prima del rito?"
       },
       {
         "id": "b15",
         "type": "paragraph",
-        "text": "Una timeline ben costruita per le ultime 3 ore prima del rito prevede, in sequenza, l'allestimento dell'abito e dei dettagli, il make-up e l'acconciatura, un brindisi intimo con damigelle e famiglia e infine l'ingresso alla cerimonia nel Giardino delle Promesse. Lasciare margini di 15–20 minuti tra le fasi evita ogni corsa."
+        "text": "Una timeline ben costruita per le ultime 4 ore prima del rito prevede, in sequenza, l'arrivo rilassato in villa e l'allestimento dell'abito e dei dettagli, il make-up e l'acconciatura, la vestizione, un brindisi intimo con damigelle e famiglia e infine l'ingresso alla cerimonia nel Giardino delle Promesse. Disporre di 4 ore piene e margini di 15–20 minuti tra le fasi evita ogni corsa."
       },
       {
         "id": "b16",
         "type": "table",
-        "caption": "Timeline indicativa delle ultime 3 ore prima del rito simbolico a La Terra degli Aranci",
+        "caption": "Timeline indicativa delle ultime 4 ore prima del rito simbolico a La Terra degli Aranci",
         "headers": [
           "Orario (rito alle 17:00)",
           "Fase",
@@ -1543,21 +1326,21 @@ export const EDITORIAL_DRAFTS = [
         ],
         "rows": [
           [
-            "14:00 – 14:30",
-            "Allestimento abito e dettagli",
-            "Abito, scarpe, gioielli, bouquet e partecipazioni vengono sistemati nella Sala del Camino per le foto di dettaglio",
-            "Fotografo, assistenza sposa"
+            "13:00 – 13:45",
+            "Arrivo in villa e allestimento dettagli",
+            "Accoglienza nella Sala del Camino; abito, scarpe, gioielli, bouquet e partecipazioni vengono preparati per le foto di dettaglio",
+            "Wedding Coordinator, fotografo, assistenza sposa"
           ],
           [
-            "14:30 – 16:00",
+            "13:45 – 15:45",
             "Make-up e acconciatura",
-            "Trucco e parrucco della sposa, con eventuali ritocchi per mamma e damigelle",
+            "Trucco e parrucco della sposa senza fretta, con eventuali ritocchi per mamma e damigelle",
             "Make-up artist, hairstylist, damigelle"
           ],
           [
-            "16:00 – 16:30",
-            "Vestizione",
-            "La sposa indossa l'abito con l'aiuto della mamma o della testimone; ultimi ritocchi a velo e accessori",
+            "15:45 – 16:30",
+            "Vestizione e scatti ritratto",
+            "La sposa indossa l'abito con l'aiuto della mamma o della testimone; ritocchi a velo, accessori e primi ritratti con luce naturale",
             "Mamma, testimoni, fotografo e videomaker"
           ],
           [
@@ -1570,7 +1353,7 @@ export const EDITORIAL_DRAFTS = [
             "16:45 – 17:00",
             "Ingresso alla cerimonia",
             "La sposa raggiunge a piedi il Giardino delle Promesse, dove la attende il rito simbolico",
-            "Wedding planner, sposa, accompagnatore"
+            "Wedding Coordinator, Wedding Planner, sposa, accompagnatore"
           ]
         ]
       },
@@ -1621,8 +1404,8 @@ export const EDITORIAL_DRAFTS = [
             "answer": "Sì. Alla preparazione possono partecipare damigelle, testimoni, mamma e familiari stretti, oltre a make-up artist, hairstylist, fotografo e videomaker. Mantenere un gruppo raccolto aiuta a conservare un'atmosfera intima e lascia spazio alle foto spontanee."
           },
           {
-            "question": "Quanto tempo prima del rito iniziare trucco e parrucco?",
-            "answer": "In genere conviene iniziare trucco e parrucco circa 2 ore e mezza o 3 ore prima del rito, a seconda del numero di persone da preparare e della complessità dell'acconciatura. Così resta il tempo per la vestizione, un brindisi intimo e l'ingresso alla cerimonia senza fretta."
+            "question": "Quanto tempo prima del rito iniziare la preparazione in villa?",
+            "answer": "In genere conviene dedicare circa 4 ore prima del rito all'intero Getting Ready in villa (tra allestimento abito, trucco e parrucco, vestizione e foto ritratto), a seconda del numero di persone da preparare e della complessità dell'acconciatura. Così resta margine per un brindisi intimo e l'ingresso alla cerimonia senza alcuna fretta."
           },
           {
             "question": "Cosa succede se piove durante la preparazione?",
