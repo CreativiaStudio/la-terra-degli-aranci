@@ -1,12 +1,5 @@
 {
-  "clients": [
-    {
-      "id": "cli-1",
-      "nome": "Lorena",
-      "cognome": "",
-      "telefono": "3318264110"
-    }
-  ],
+  "clients": [],
   "quotes": [],
   "wedding_diaries": [],
   "signed_contracts": [],
