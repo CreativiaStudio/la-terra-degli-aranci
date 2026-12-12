@@ -5,6 +5,7 @@ import Link from "next/link";
 
 interface QuotePrintActionsProps {
   quoteId: string;
+  shareSig?: string;
   clientName: string;
   telefono?: string;
   contractUrl: string;
@@ -13,6 +14,7 @@ interface QuotePrintActionsProps {
 
 export default function QuotePrintActions({
   quoteId,
+  shareSig,
   clientName,
   telefono,
   contractUrl,
@@ -26,10 +28,12 @@ export default function QuotePrintActions({
     }
   };
 
+  const sigQuery = shareSig ? `?sig=${encodeURIComponent(shareSig)}` : "";
+
   const handleCopyLink = async () => {
     if (typeof window === "undefined") return;
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}/preventivi/${quoteId}`);
+      await navigator.clipboard.writeText(`${window.location.origin}/preventivi/${quoteId}${sigQuery}`);
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
@@ -39,7 +43,7 @@ export default function QuotePrintActions({
 
   const cleanPhone = String(telefono || "").replace(/\D/g, "");
   const waPhone = cleanPhone.startsWith("39") ? cleanPhone : cleanPhone ? `39${cleanPhone}` : "";
-  const shareUrl = `https://ecosistema.laterradegliaranci.it/preventivi/${quoteId}`;
+  const shareUrl = `https://ecosistema.laterradegliaranci.it/preventivi/${quoteId}${sigQuery}`;
   const waText = encodeURIComponent(
     `Gentile ${clientName || "Cliente"}, ecco il link alla vostra proposta personalizzata presso La Terra degli Aranci:\n${shareUrl}\nRestiamo a completa disposizione per ogni dettaglio.`
   );

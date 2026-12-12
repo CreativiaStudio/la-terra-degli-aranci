@@ -1,6 +1,7 @@
 import { getServiceSupabase } from "@/lib/supabase";
 import { getQuoteLocal } from "@/lib/localDb";
 import { readMetaPayloadFromSupabase } from "@/lib/supabaseDb";
+import { generateSignature } from "@/lib/crypto";
 import { notFound } from "next/navigation";
 import { format } from "date-fns";
 import { it } from "date-fns/locale";
@@ -117,6 +118,7 @@ export default async function PreventivoPublicPage({
 
       <QuotePrintActions
         quoteId={String(quote.id)}
+        shareSig={generateSignature("preventivo", String(quote.id))}
         clientName={intestatario}
         telefono={quote.clients?.telefono}
         contractUrl={contractUrl}
