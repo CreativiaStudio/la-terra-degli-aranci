@@ -32,10 +32,15 @@ export interface TDASessionUser {
   defaultRedirect: string;
 }
 
+function envPwd(key: string, fallback: string): string {
+  const val = String(process.env[key] || "").trim();
+  return val.length > 0 ? val : fallback;
+}
+
 export const PREDEFINED_USERS: Record<string, PredefinedUser> = {
   admin: {
-    username: "admin",
-    passwordPlain: "Roberto2026!",
+    username: String(process.env.ADMIN_USERNAME || "admin").trim().toLowerCase(),
+    passwordPlain: envPwd("ADMIN_PASSWORD", "Roberto2026!"),
     role: "admin",
     displayName: "Roberto Sola & Rosaria Iovino",
     badge: "Direzione",
@@ -44,7 +49,7 @@ export const PREDEFINED_USERS: Record<string, PredefinedUser> = {
   },
   segreteria: {
     username: "segreteria",
-    passwordPlain: "StaffTDA2026!",
+    passwordPlain: envPwd("SEGRETERIA_PASSWORD", "StaffTDA2026!"),
     role: "segreteria",
     displayName: "Staff Accoglienza TDA",
     badge: "Tablet Parco",
@@ -53,16 +58,16 @@ export const PREDEFINED_USERS: Record<string, PredefinedUser> = {
   },
   planner: {
     username: "planner",
-    passwordPlain: "PlannerTDA2026!",
+    passwordPlain: envPwd("PLANNER_PASSWORD", "PlannerTDA2026!"),
     role: "planner",
-    displayName: "Wedding & Event Planner TDA",
+    displayName: "Ilaria Pellegrino · Wedding Planner TDA",
     badge: "Subentro -6 Mesi",
     description: "Coordinamento a -6 Mesi & Dossier 360° Sposi",
     defaultRedirect: "/planner",
   },
   "wedding.demo": {
     username: "wedding.demo",
-    passwordPlain: "Sposi2027!",
+    passwordPlain: envPwd("WEDDING_DEMO_PASSWORD", "Sposi2027!"),
     role: "wedding",
     displayName: "Marco & Sofia (Wedding 2027)",
     badge: "Sposi Attivi",
@@ -73,7 +78,7 @@ export const PREDEFINED_USERS: Record<string, PredefinedUser> = {
   },
   "privato.demo": {
     username: "privato.demo",
-    passwordPlain: "Festa2026!",
+    passwordPlain: envPwd("PRIVATO_DEMO_PASSWORD", "Festa2026!"),
     role: "privato",
     displayName: "Famiglia Sola (Festa Privata 2026)",
     badge: "Feste & Ricorrenze",
@@ -84,7 +89,7 @@ export const PREDEFINED_USERS: Record<string, PredefinedUser> = {
   },
   "storico.demo": {
     username: "storico.demo",
-    passwordPlain: "ClubTDA2026!",
+    passwordPlain: envPwd("STORICO_DEMO_PASSWORD", "ClubTDA2026!"),
     role: "storico",
     displayName: "Ospite Club Storico TDA",
     badge: "Club & Ticketing",

@@ -1,30 +1,56 @@
-import { getStatisticheDashboard } from "@/lib/statisticheEngine";
 import { getQuotesFast } from "@/lib/dataHelper";
+import {
+  fetchAllAppointmentsFromSupabase,
+  fetchAllExtraQuotesFromSupabase,
+  fetchAllServiceTicketsFromSupabase,
+} from "@/lib/supabaseDb";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
-import { getStore, getGoogleCalendarEventsLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { getStore } from "@/lib/localDb";
+import { computeRealStatistics, getTodayIsoRome } from "@/lib/statisticheEngine";
 import StatisticheClient from "./StatisticheClient";
 
 export const revalidate = 0;
 export const dynamic = "force-dynamic";
+export const fetchCache = "force-no-store";
 
 export default async function StatistichePage() {
-  const [data, quotes, openDayData] = await Promise.all([
-    getStatisticheDashboard(2026),
-    getQuotesFast().catch(() => []),
+  await hydrateStoreFromCloud().catch(() => undefined);
+  const store = getStore();
+
+  const [quotes, sbAppointments, sbExtraQuotes, sbTickets, openDayData] = await Promise.all([
+    getQuotesFast().catch(() => store.quotes || []),
+    fetchAllAppointmentsFromSupabase().catch(() => null),
+    fetchAllExtraQuotesFromSupabase().catch(() => null),
+    fetchAllServiceTicketsFromSupabase().catch(() => null),
     getOpenDayAdminData().catch(() => ({ stats: { totalScans: 0 }, openDayClients: [] })),
   ]);
-  const store = getStore();
-  const gcalEvents = getGoogleCalendarEventsLocal();
+
+  const appointments =
+    Array.isArray(sbAppointments) && sbAppointments.length > 0
+      ? sbAppointments
+      : store.appointments || [];
+  const extraQuotes =
+    Array.isArray(sbExtraQuotes) && sbExtraQuotes.length > 0
+      ? sbExtraQuotes
+      : store.extra_quotes || [];
+  const tickets =
+    Array.isArray(sbTickets) && sbTickets.length > 0
+      ? sbTickets
+      : store.service_tickets || [];
+
+  const bundle = computeRealStatistics({
+    quotes: quotes || [],
+    appointments,
+    extraQuotes,
+    tickets,
+    openDayCount: Array.isArray(openDayData?.openDayClients) ? openDayData.openDayClients.length : 0,
+    referenceDateIso: getTodayIsoRome(),
+  });
 
   return (
     <div className="container" style={{ paddingTop: "2rem" }}>
-      <StatisticheClient
-        initialData={data}
-        rawQuotes={quotes || []}
-        appointments={store.appointments || []}
-        openDayData={openDayData}
-        gcalEvents={gcalEvents || []}
-      />
+      <StatisticheClient bundle={bundle} />
     </div>
   );
 }

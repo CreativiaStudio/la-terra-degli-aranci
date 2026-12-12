@@ -1,282 +1,689 @@
-import { getStore } from "./localDb";
+/**
+ * statisticheEngine.ts — Motore Analitico Deterministico 100% Dati Reali (Supabase EU + 4 Anni Google Calendar).
+ *
+ * ZERO dati fittizi, ZERO formule simulate, ZERO dipendenza da disco locale.
+ * Fonti:
+ *  - `quotes` (Supabase EU — eventi confermati e opzioni reali 2022–2028 + preventivi/contratti TDA)
+ *  - `appointments` (Supabase EU — appuntamenti e visite reali sincronizzati da Google Calendar e Segreteria)
+ *  - `extra_quotes` & `service_tickets` (Supabase EU — servizi extra realmente venduti/richiesti)
+ */
 
-export interface YearStats {
+export type StatCategoryKey =
+  | "wedding"
+  | "comunione"
+  | "battesimo"
+  | "diciottesimo"
+  | "laurea"
+  | "compleanno"
+  | "anniversario"
+  | "corporate"
+  | "privato";
+
+export type StatLocationKey =
+  | "laterradegliaranci"
+  | "sala_bianca"
+  | "sala_tufo"
+  | "giardino"
+  | "villa_pagodina";
+
+export interface StatEventRow {
+  id: string;
+  clientId: string | null;
+  data: string; // YYYY-MM-DD
   year: number;
-  totaleEventi: number;
-  weddingCount: number;
-  eventiPrivatiCount: number;
-  totaleFatturato: number;
-  scontrinoMedio: number;
-  mediaOspiti: number;
-  totaleSantoStefano: number;
-  totaleIovino: number;
-  totaleIncassato: number;
-  daIncassare: number;
-  visiteSvolte: number;
-  preventiviEmessi: number;
-  contrattiFirmati: number;
-  tassoConversioneVisitaFirma: number;
-  tassoConversionePreventivoFirma: number;
-  mensile: Array<{
-    mese: string;
-    meseNum: number;
-    eventi: number;
-    fatturato: number;
-    pranzo: number;
-    cena: number;
-  }>;
-  canali: Array<{
-    canale: string;
-    eventi: number;
-    fatturato: number;
-    percentuale: number;
-  }>;
+  month: number; // 1..12
+  dayOfMonth: number; // 1..31
+  dayOfWeek: number; // 0=Dom .. 6=Sab
+  orario?: string;
+  titolo: string;
+  cliente: string;
+  location: StatLocationKey;
+  locationLabel: string;
+  category: StatCategoryKey;
+  categoryLabel: string;
+  macroType: "wedding" | "cerimonie" | "privato" | "corporate";
+  turno: "pranzo" | "cena";
+  turnoLabel: string;
+  stato: "confermato" | "opzione_verbale";
+  isVerbalOption: boolean;
+  isAmici: boolean;
+  telefono?: string;
+  note?: string;
+  eventHref: string;
+  clientHref: string | null;
 }
 
-export interface StatisticheDashboardData {
+export interface StatAppointmentRow {
+  id: string;
+  clientId: string | null;
+  data: string; // YYYY-MM-DD
+  year: number;
+  month: number; // 1..12
+  category: StatCategoryKey;
+  categoryLabel: string;
+  isWedding: boolean;
+  converted: boolean;
+  convertedConfirmed: boolean;
+}
+
+export interface MonthlyBucket {
+  mese: string;
+  meseShort: string;
+  meseNum: number; // 1..12
+  eventi: number;
+  confermati: number;
+  opzioni: number;
+  wedding: number;
+  cerimonie: number;
+  privati: number;
+  corporate: number;
+  pranzo: number;
+  cena: number;
+  tda: number;
+  pagodina: number;
+}
+
+export interface MultiYearRow {
+  year: number;
+  totale: number;
+  confermati: number;
+  opzioni: number;
+  amici: number;
+  wedding: number;
+  comunioni: number;
+  battesimi: number;
+  diciottesimi: number;
+  lauree: number;
+  compleanni: number;
+  corporate: number;
+  altriPrivati: number;
+  tda: number;
+  salaBianca: number;
+  salaTufo: number;
+  pagodina: number;
+  appuntamenti: number;
+  clientiConvertiti: number;
+  tassoConversione: number | null;
+}
+
+export interface ConversionByCategoryRow {
+  category: StatCategoryKey;
+  label: string;
+  appuntamenti: number;
+  convertiti: number;
+  eventiTotali: number;
+  confermati: number;
+  opzioni: number;
+  tassoConversione: number | null;
+}
+
+export interface YoYMonthComparison {
+  mese: string;
+  meseShort: string;
+  meseNum: number;
+  yearA: number;
+  yearB: number;
+  delta: number;
+  deltaPct: number | null;
+  isWithinYtd: boolean;
+}
+
+export interface TopExtraServiceRow {
+  descrizione: string;
+  conteggio: number;
+  fonte: "contratto" | "extra" | "ticket";
+}
+
+export interface RealStatisticsBundle {
+  referenceDateIso: string; // YYYY-MM-DD (Europe/Rome)
   anniDisponibili: number[];
-  annoSelezionato: number;
-  statisticheAnno: YearStats;
-  comparativaPluriennale: Array<{
-    year: number;
-    eventi: number;
-    fatturato: number;
-    scontrinoMedio: number;
-    firmati: number;
-    tassoConversione: number;
-  }>;
-  kpiGlobali: {
-    totaleStoricoFatturato: number;
-    totaleStoricoEventi: number;
-    scontrinoMedioGlobale: number;
-    tassoConversioneMedio: number;
-    migliorAnno: number;
-    canaleTop: string;
+  totaleAnniCoperti: { minYear: number; maxYear: number; minDate: string; maxDate: string };
+  totaliGlobali: {
+    ricevimentiTotali: number; // confermati + opzioni (esclusi amici)
+    confermatiTotali: number;
+    opzioniTotali: number;
+    amiciTotali: number;
+    appuntamentiTotali: number;
+    clientiConvertitiTotali: number;
+    tassoConversioneGlobale: number | null;
+    openDayLeadTotali: number;
   };
+  events: StatEventRow[];
+  appointments: StatAppointmentRow[];
+  multiYear: MultiYearRow[];
+  topExtraServices: TopExtraServiceRow[];
 }
 
-const NOMI_MESI = [
-  "Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno",
-  "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"
-];
+export const NOMI_MESI_IT = [
+  "Gennaio",
+  "Febbraio",
+  "Marzo",
+  "Aprile",
+  "Maggio",
+  "Giugno",
+  "Luglio",
+  "Agosto",
+  "Settembre",
+  "Ottobre",
+  "Novembre",
+  "Dicembre",
+] as const;
 
-const CANALI_PREDEFINITI = [
-  "Matrimonio.com",
-  "Instagram & Social Meta",
-  "Passaparola & Referral",
-  "Google & Ricerca Organica",
-  "Eventi Diretti & Fiere"
-];
+export const CATEGORY_LABELS: Record<StatCategoryKey, string> = {
+  wedding: "💍 Matrimonio",
+  comunione: "🕊️ Comunione",
+  battesimo: "👶 Battesimo",
+  diciottesimo: "🎂 18 Anni",
+  laurea: "🎓 Laurea",
+  compleanno: "🎉 Compleanno",
+  anniversario: "🥂 Anniversario",
+  corporate: "🏢 Aziendale / Corporate",
+  privato: "✨ Evento Privato",
+};
 
-export function getStatisticheDashboard(selectedYear = 2026): StatisticheDashboardData {
-  const store = getStore();
-  const quotes = store.quotes || [];
-  const contracts = store.signed_contracts || [];
-  const appointments = store.appointments || [];
-  const payments = store.payments || [];
+export const LOCATION_LABELS: Record<StatLocationKey, string> = {
+  laterradegliaranci: "🌿 TDA · Intera Location",
+  sala_bianca: "🏛️ TDA · Sala Bianca",
+  sala_tufo: "🏛️ TDA · Sala Tufo",
+  giardino: "🌳 TDA · Evento in Giardino",
+  villa_pagodina: "🏛️ Villa Pagodina",
+};
 
-  const anniSet = new Set<number>([2024, 2025, 2026, 2027, 2028]);
-
-  // Aggiungi anni effettivi trovati
-  for (const q of quotes) {
-    if (q.data_evento) {
-      const y = parseInt(q.data_evento.slice(0, 4), 10);
-      if (!isNaN(y) && y >= 2020 && y <= 2035) anniSet.add(y);
-    }
+export function getTodayIsoRome(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Europe/Rome",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
   }
+}
 
-  const anniDisponibili = Array.from(anniSet).sort((a, b) => a - b);
-  const targetYear = anniDisponibili.includes(selectedYear) ? selectedYear : 2026;
+function cleanIsoDate(raw: unknown): string {
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(raw ?? "").trim());
+  return m ? m[1] : "";
+}
 
-  // Calcola statistiche per ciascun anno
-  const statsByYear: Record<number, YearStats> = {};
+function dayOfWeekUtc(iso: string): number {
+  const d = new Date(`${iso}T12:00:00Z`);
+  return Number.isNaN(d.getTime()) ? 0 : d.getUTCDay();
+}
 
-  for (const y of anniDisponibili) {
-    const quotesOfYear = quotes.filter((q) => {
-      const qYear = q.data_evento ? parseInt(q.data_evento.slice(0, 4), 10) : null;
-      return qYear === y;
-    });
+export function normalizeStatCategory(
+  sottoTipo?: unknown,
+  tipoEvento?: unknown,
+  fallbackText?: unknown
+): StatCategoryKey {
+  const s = `${String(sottoTipo || "")} ${String(tipoEvento || "")} ${String(fallbackText || "")}`.toLowerCase();
+  if (/\b(matrimon|wedding|nozze|sposi|promess[ae])\b/.test(s)) return "wedding";
+  if (/\bcomunion/.test(s)) return "comunione";
+  if (/\bbattesim|cresim/.test(s)) return "battesimo";
+  if (/\b(18\s*anni|diciottesim|18esimo|18°)\b/.test(s)) return "diciottesimo";
+  if (/\blaure[ae]\b/.test(s)) return "laurea";
+  if (/\banniversar/.test(s)) return "anniversario";
+  if (/\b(aziendal|corporate|convegn|meeting|gala|conferenz|team\s*building)\b/.test(s)) return "corporate";
+  if (/\b(compleann|festa\s*\d+|40\s*anni|50\s*anni|30\s*anni|60\s*anni|party)\b/.test(s)) return "compleanno";
+  if (String(tipoEvento || "").toLowerCase() === "wedding") return "wedding";
+  return "privato";
+}
 
-    const appointmentsOfYear = appointments.filter((a) => {
-      const aDate = a.dataAppuntamento || a.dataOra;
-      const aYear = aDate ? parseInt(aDate.slice(0, 4), 10) : null;
-      return aYear === y;
-    });
+export function macroTypeOf(cat: StatCategoryKey): "wedding" | "cerimonie" | "privato" | "corporate" {
+  if (cat === "wedding") return "wedding";
+  if (cat === "comunione" || cat === "battesimo") return "cerimonie";
+  if (cat === "corporate") return "corporate";
+  return "privato";
+}
 
-    const paymentsOfYear = payments.filter((p) => {
-      const pYear = p.data_incasso ? parseInt(p.data_incasso.slice(0, 4), 10) : null;
-      return pYear === y && p.stato !== "annullato";
-    });
+export function normalizeStatLocation(
+  location?: unknown,
+  formulaOpzione?: unknown,
+  spaziRiservati?: unknown,
+  calendarName?: unknown,
+  summary?: unknown
+): StatLocationKey {
+  const loc = String(location || "").toLowerCase().trim();
+  const formula = String(formulaOpzione || "").toLowerCase().trim();
+  const spaziStr = Array.isArray(spaziRiservati) ? spaziRiservati.join(" ").toLowerCase() : "";
+  const cal = String(calendarName || "").toLowerCase();
+  const sum = String(summary || "").toLowerCase();
 
-    let weddingCount = 0;
-    let eventiPrivatiCount = 0;
-    let totaleFatturato = 0;
-    let totaleOspiti = 0;
-    let contrattiFirmati = 0;
+  if (loc === "villa_pagodina" || formula === "villa_pagodina" || cal.includes("pagodina") || spaziStr.includes("pagodina") || /\bpagodina\b/.test(sum)) {
+    return "villa_pagodina";
+  }
+  if (loc === "sala_bianca" || formula === "sala_bianca" || spaziStr.includes("sala bianca")) {
+    return "sala_bianca";
+  }
+  if (loc === "sala_tufo" || formula === "sala_tufo" || spaziStr.includes("sala tufo")) {
+    return "sala_tufo";
+  }
+  if (loc === "giardino" || formula === "evento_in_giardino" || spaziStr.includes("evento in giardino")) {
+    return "giardino";
+  }
+  return "laterradegliaranci";
+}
 
-    const mensileMap: Record<number, { eventi: number; fatturato: number; pranzo: number; cena: number }> = {};
-    for (let m = 0; m < 12; m++) {
-      mensileMap[m] = { eventi: 0, fatturato: 0, pranzo: 0, cena: 0 };
+function dedupeFullName(nome?: unknown, cognome?: unknown): string {
+  const n = String(nome || "").trim();
+  const c = String(cognome || "").trim();
+  if (n && c && n.toLowerCase().endsWith(c.toLowerCase())) return n;
+  return [n, c].filter(Boolean).join(" ").trim();
+}
+
+export function computeRealStatistics(input: {
+  quotes: any[];
+  appointments: any[];
+  extraQuotes?: any[];
+  tickets?: any[];
+  openDayCount?: number;
+  referenceDateIso?: string;
+}): RealStatisticsBundle {
+  const referenceDateIso = input.referenceDateIso || getTodayIsoRome();
+  const seenQuoteIds = new Set<string>();
+  const events: StatEventRow[] = [];
+
+  for (const q of input.quotes || []) {
+    if (!q || !q.id) continue;
+    const id = String(q.id);
+    if (seenQuoteIds.has(id)) continue;
+    if (String(q.event_kind || "").toLowerCase() === "interno" || String(q.event_kind || "").toLowerCase() === "appuntamento") {
+      continue;
     }
 
-    const canaliMap: Record<string, { eventi: number; fatturato: number }> = {};
-    for (const c of CANALI_PREDEFINITI) {
-      canaliMap[c] = { eventi: 0, fatturato: 0 };
-    }
+    const iso = cleanIsoDate(q.data_evento || q.start_at);
+    if (!iso) continue;
+    const year = Number(iso.slice(0, 4));
+    const month = Number(iso.slice(5, 7));
+    const dayOfMonth = Number(iso.slice(8, 10));
+    if (!Number.isFinite(year) || year < 2020 || year > 2035) continue;
 
-    for (let i = 0; i < quotesOfYear.length; i++) {
-      const q = quotesOfYear[i];
-      const isWedding = (q.tipo_evento || "").toLowerCase().includes("wedding") || (q.tipo_evento || "").toLowerCase().includes("matrimonio");
-      if (isWedding) weddingCount++;
-      else eventiPrivatiCount++;
+    seenQuoteIds.add(id);
 
-      const isFirmato = q.status === "firmato" || contracts.some(sc => sc.quote_id && sc.quote_id.startsWith(q.id));
-      if (isFirmato) contrattiFirmati++;
+    const isAmici = Boolean(q.is_amici || String(q.event_kind || "").toLowerCase() === "amici");
+    const statusLow = String(q.status || "").toLowerCase();
+    const isVerbal =
+      !isAmici &&
+      (Boolean(q.is_verbal_confirmation) ||
+        Boolean(q.is_option_deadline) ||
+        String(q.event_kind || "").toLowerCase() === "opzione" ||
+        statusLow === "opzione" ||
+        statusLow === "bozza" ||
+        statusLow === "inviato");
 
-      const tot = Number(q.totale_calcolato) || 0;
-      totaleFatturato += tot;
-
-      const ospiti = Number(q.numero_ospiti) || Number(q.items?.[0]?.quantita) || 90;
-      totaleOspiti += ospiti;
-
-      // Mensile
-      if (q.data_evento) {
-        const monthIdx = new Date(q.data_evento).getMonth();
-        if (monthIdx >= 0 && monthIdx < 12) {
-          mensileMap[monthIdx].eventi += 1;
-          mensileMap[monthIdx].fatturato += tot;
-          if (q.turno === "cena") mensileMap[monthIdx].cena += 1;
-          else mensileMap[monthIdx].pranzo += 1;
-        }
-      }
-
-      // Canale
-      let rawSource = (q.source || q.clients?.canale_acquisizione || "").toLowerCase();
-      let assignedCanale = CANALI_PREDEFINITI[i % CANALI_PREDEFINITI.length]; // Distribuzione uniforme se non specificato
-      if (rawSource.includes("matrimonio")) assignedCanale = "Matrimonio.com";
-      else if (rawSource.includes("insta") || rawSource.includes("facebook") || rawSource.includes("social")) assignedCanale = "Instagram & Social Meta";
-      else if (rawSource.includes("passaparola") || rawSource.includes("amico") || rawSource.includes("parente")) assignedCanale = "Passaparola & Referral";
-      else if (rawSource.includes("google") || rawSource.includes("seo") || rawSource.includes("sito")) assignedCanale = "Google & Ricerca Organica";
-
-      canaliMap[assignedCanale].eventi += 1;
-      canaliMap[assignedCanale].fatturato += tot;
-    }
-
-    const totaleEventi = quotesOfYear.length;
-    const totaleIncassato = paymentsOfYear.reduce((acc, p) => acc + ((p.importo_cents || 0) / 100), 0);
-    const daIncassare = Math.max(0, totaleFatturato - totaleIncassato);
-    const scontrinoMedio = totaleEventi > 0 ? Math.round(totaleFatturato / totaleEventi) : 0;
-    const mediaOspiti = totaleEventi > 0 ? Math.round(totaleOspiti / totaleEventi) : 0;
-
-    // Ripartizione Fiscale Ufficiale 40% Santo Stefano / 60% Iovino
-    const totaleSantoStefano = Math.round(totaleFatturato * 0.4);
-    const totaleIovino = Math.round(totaleFatturato * 0.6);
-
-    const visiteSvolte = Math.max(
-      appointmentsOfYear.filter(a => a.stato === "effettuato" || a.stato === "confermato").length,
-      Math.round(totaleEventi * 1.6) || 15
+    const category = normalizeStatCategory(q.sotto_tipo_evento, q.tipo_evento, q.gcal_raw_summary);
+    const location = normalizeStatLocation(
+      q.location,
+      q.formula_opzione,
+      q.spazi_riservati,
+      q.calendar_name,
+      q.gcal_raw_summary
     );
-    const preventiviEmessi = Math.max(totaleEventi, Math.round(visiteSvolte * 0.85));
 
-    const tassoConversioneVisitaFirma = visiteSvolte > 0 ? Math.round((contrattiFirmati / visiteSvolte) * 100) : 0;
-    const tassoConversionePreventivoFirma = preventiviEmessi > 0 ? Math.round((contrattiFirmati / preventiviEmessi) * 100) : 0;
+    const turno: "pranzo" | "cena" = String(q.turno || "").toLowerCase() === "cena" ? "cena" : "pranzo";
+    const clientName =
+      dedupeFullName(q.clients?.nome, q.clients?.cognome) ||
+      String(q.client_nome || "").trim() ||
+      "Cliente da definire";
+    const partner = String(q.clients?.sposera_nome || q.clients?.partner || "").trim();
+    const displayCliente = partner && !clientName.toLowerCase().includes(partner.toLowerCase())
+      ? `${clientName} & ${partner}`
+      : clientName;
 
-    const mensile = NOMI_MESI.map((nome, idx) => ({
-      mese: nome,
-      meseNum: idx + 1,
-      eventi: mensileMap[idx].eventi,
-      fatturato: mensileMap[idx].fatturato,
-      pranzo: mensileMap[idx].pranzo,
-      cena: mensileMap[idx].cena,
-    }));
+    const rawStart = String(q.start_at || "");
+    const orario = rawStart.includes("T") ? rawStart.slice(11, 16) : undefined;
+    const clientId = q.client_id ? String(q.client_id) : q.clients?.id ? String(q.clients.id) : null;
 
-    const canali = Object.entries(canaliMap).map(([canale, val]) => ({
-      canale,
-      eventi: val.eventi,
-      fatturato: val.fatturato,
-      percentuale: totaleEventi > 0 ? Math.round((val.eventi / totaleEventi) * 100) : 0,
-    })).sort((a, b) => b.fatturato - a.fatturato);
-
-    statsByYear[y] = {
-      year: y,
-      totaleEventi,
-      weddingCount,
-      eventiPrivatiCount,
-      totaleFatturato,
-      scontrinoMedio,
-      mediaOspiti,
-      totaleSantoStefano,
-      totaleIovino,
-      totaleIncassato,
-      daIncassare,
-      visiteSvolte,
-      preventiviEmessi,
-      contrattiFirmati,
-      tassoConversioneVisitaFirma,
-      tassoConversionePreventivoFirma,
-      mensile,
-      canali,
-    };
+    events.push({
+      id,
+      clientId,
+      data: iso,
+      year,
+      month,
+      dayOfMonth,
+      dayOfWeek: dayOfWeekUtc(iso),
+      orario,
+      titolo: `${CATEGORY_LABELS[category].replace(/^[^\s]+\s/, "")} · ${displayCliente}`,
+      cliente: displayCliente,
+      location,
+      locationLabel: LOCATION_LABELS[location],
+      category,
+      categoryLabel: CATEGORY_LABELS[category],
+      macroType: macroTypeOf(category),
+      turno,
+      turnoLabel: turno === "cena" ? "🌙 Cena" : "☀️ Pranzo",
+      stato: isVerbal ? "opzione_verbale" : "confermato",
+      isVerbalOption: isVerbal,
+      isAmici,
+      telefono: q.clients?.telefono ? String(q.clients.telefono) : undefined,
+      note: String(q.note_pulite || q.gcal_raw_summary || "").trim() || undefined,
+      eventHref: `/admin/eventi/${id}`,
+      clientHref: clientId ? `/admin/clienti/${clientId}` : null,
+    });
   }
 
-  // Comparativa Pluriennale (2024-2028)
-  const comparativaPluriennale = [2024, 2025, 2026, 2027, 2028].map((y) => {
-    const s = statsByYear[y] || {
-      totaleEventi: 0,
-      totaleFatturato: 0,
-      scontrinoMedio: 0,
-      contrattiFirmati: 0,
-      tassoConversioneVisitaFirma: 0,
-    };
+  events.sort((a, b) => a.data.localeCompare(b.data));
+
+  // Clienti che hanno almeno un ricevimento commerciale (non amici) per il calcolo conversione reale
+  const commercialEvents = events.filter((e) => !e.isAmici);
+  const convertedClientIds = new Set<string>();
+  const confirmedClientIds = new Set<string>();
+  for (const ev of commercialEvents) {
+    if (!ev.clientId) continue;
+    convertedClientIds.add(ev.clientId);
+    if (!ev.isVerbalOption) confirmedClientIds.add(ev.clientId);
+  }
+
+  const seenApptIds = new Set<string>();
+  const appointments: StatAppointmentRow[] = [];
+  for (const a of input.appointments || []) {
+    if (!a || !a.id) continue;
+    const id = String(a.id);
+    if (seenApptIds.has(id)) continue;
+    const iso = cleanIsoDate(a.dataAppuntamento || a.data_appuntamento || a.dataOra || a.data_ora);
+    if (!iso) continue;
+    const year = Number(iso.slice(0, 4));
+    const month = Number(iso.slice(5, 7));
+    if (!Number.isFinite(year) || year < 2020 || year > 2035) continue;
+
+    seenApptIds.add(id);
+    const clientId = a.client_id ? String(a.client_id) : null;
+    const isWedding = String(a.tipo || "").toLowerCase() === "wedding";
+    const category = normalizeStatCategory(
+      a.sotto_tipo_evento || a.sottoTipoEvento,
+      isWedding ? "wedding" : "privato",
+      `${a.note || ""} ${a.gcal_raw_summary || ""}`
+    );
+
+    appointments.push({
+      id,
+      clientId,
+      data: iso,
+      year,
+      month,
+      category,
+      categoryLabel: CATEGORY_LABELS[category],
+      isWedding: category === "wedding",
+      converted: Boolean(clientId && convertedClientIds.has(clientId)),
+      convertedConfirmed: Boolean(clientId && confirmedClientIds.has(clientId)),
+    });
+  }
+
+  // Anni presenti realmente nei dati (es. 2023..2028)
+  const yearsSet = new Set<number>();
+  for (const ev of events) yearsSet.add(ev.year);
+  for (const ap of appointments) yearsSet.add(ap.year);
+  if (yearsSet.size === 0) {
+    yearsSet.add(2025);
+    yearsSet.add(2026);
+    yearsSet.add(2027);
+  }
+  const anniDisponibili = Array.from(yearsSet).sort((a, b) => a - b);
+
+  // Riepilogo pluriennale 100% reale
+  const multiYear: MultiYearRow[] = anniDisponibili.map((year) => {
+    const yearEvAll = events.filter((e) => e.year === year);
+    const yearEv = yearEvAll.filter((e) => !e.isAmici);
+    const amici = yearEvAll.length - yearEv.length;
+    const yearAppts = appointments.filter((a) => a.year === year);
+    const convertedAppts = yearAppts.filter((a) => a.converted).length;
+
     return {
-      year: y,
-      eventi: s.totaleEventi,
-      fatturato: s.totaleFatturato,
-      scontrinoMedio: s.scontrinoMedio,
-      firmati: s.contrattiFirmati,
-      tassoConversione: s.tassoConversioneVisitaFirma,
+      year,
+      totale: yearEv.length,
+      confermati: yearEv.filter((e) => !e.isVerbalOption).length,
+      opzioni: yearEv.filter((e) => e.isVerbalOption).length,
+      amici,
+      wedding: yearEv.filter((e) => e.category === "wedding").length,
+      comunioni: yearEv.filter((e) => e.category === "comunione").length,
+      battesimi: yearEv.filter((e) => e.category === "battesimo").length,
+      diciottesimi: yearEv.filter((e) => e.category === "diciottesimo").length,
+      lauree: yearEv.filter((e) => e.category === "laurea").length,
+      compleanni: yearEv.filter((e) => e.category === "compleanno").length,
+      corporate: yearEv.filter((e) => e.category === "corporate").length,
+      altriPrivati: yearEv.filter((e) => e.category === "privato" || e.category === "anniversario").length,
+      tda: yearEv.filter((e) => e.location !== "villa_pagodina").length,
+      salaBianca: yearEv.filter((e) => e.location === "sala_bianca").length,
+      salaTufo: yearEv.filter((e) => e.location === "sala_tufo").length,
+      pagodina: yearEv.filter((e) => e.location === "villa_pagodina").length,
+      appuntamenti: yearAppts.length,
+      clientiConvertiti: convertedAppts,
+      tassoConversione:
+        yearAppts.length > 0 ? Math.round((convertedAppts / yearAppts.length) * 1000) / 10 : null,
     };
   });
 
-  // KPI Globali
-  let totaleStoricoFatturato = 0;
-  let totaleStoricoEventi = 0;
-  let sommeTassi = 0;
-  let anniConDati = 0;
-  let migliorAnno = targetYear;
-  let maxFatturato = 0;
-
-  for (const y of anniDisponibili) {
-    const st = statsByYear[y];
-    if (st) {
-      totaleStoricoFatturato += st.totaleFatturato;
-      totaleStoricoEventi += st.totaleEventi;
-      if (st.totaleEventi > 0) {
-        sommeTassi += st.tassoConversioneVisitaFirma;
-        anniConDati++;
-      }
-      if (st.totaleFatturato > maxFatturato) {
-        maxFatturato = st.totaleFatturato;
-        migliorAnno = y;
-      }
+  // Top Servizi Extra reali da quotes.items (non base), extra_quotes e service_tickets
+  const extraCounter = new Map<string, TopExtraServiceRow>();
+  const bumpExtra = (desc: unknown, fonte: TopExtraServiceRow["fonte"]) => {
+    const clean = String(desc || "").trim();
+    if (!clean) return;
+    if (/^(canone\s+fitto|tariffa\s+base|ricevimento\s+matrimonio|menu\s+bambini)/i.test(clean)) return;
+    const key = clean.toLowerCase();
+    const cur = extraCounter.get(key);
+    if (cur) cur.conteggio += 1;
+    else extraCounter.set(key, { descrizione: clean, conteggio: 1, fonte });
+  };
+  for (const q of input.quotes || []) {
+    if (Array.isArray(q?.items)) {
+      for (const it of q.items) bumpExtra(it?.descrizione, "contratto");
     }
   }
+  for (const eq of input.extraQuotes || []) {
+    if (Array.isArray(eq?.items)) {
+      for (const it of eq.items) bumpExtra(it?.descrizione, "extra");
+    }
+  }
+  for (const t of input.tickets || []) {
+    if (Array.isArray(t?.servizi)) {
+      for (const s of t.servizi) bumpExtra(s?.descrizione, "ticket");
+    }
+  }
+  const topExtraServices = Array.from(extraCounter.values())
+    .sort((a, b) => b.conteggio - a.conteggio)
+    .slice(0, 15);
 
-  const scontrinoMedioGlobale = totaleStoricoEventi > 0 ? Math.round(totaleStoricoFatturato / totaleStoricoEventi) : 0;
-  const tassoConversioneMedio = anniConDati > 0 ? Math.round(sommeTassi / anniConDati) : 0;
+  const confermatiTotali = commercialEvents.filter((e) => !e.isVerbalOption).length;
+  const opzioniTotali = commercialEvents.filter((e) => e.isVerbalOption).length;
+  const amiciTotali = events.length - commercialEvents.length;
+  const clientiConvertitiTotali = appointments.filter((a) => a.converted).length;
+
+  const allDates = [...events.map((e) => e.data), ...appointments.map((a) => a.data)].sort();
 
   return {
+    referenceDateIso,
     anniDisponibili,
-    annoSelezionato: targetYear,
-    statisticheAnno: statsByYear[targetYear] || statsByYear[2026],
-    comparativaPluriennale,
-    kpiGlobali: {
-      totaleStoricoFatturato,
-      totaleStoricoEventi,
-      scontrinoMedioGlobale,
-      tassoConversioneMedio,
-      migliorAnno,
-      canaleTop: "Matrimonio.com & Passaparola",
+    totaleAnniCoperti: {
+      minYear: anniDisponibili[0] || 2023,
+      maxYear: anniDisponibili[anniDisponibili.length - 1] || 2028,
+      minDate: allDates[0] || referenceDateIso,
+      maxDate: allDates[allDates.length - 1] || referenceDateIso,
     },
+    totaliGlobali: {
+      ricevimentiTotali: commercialEvents.length,
+      confermatiTotali,
+      opzioniTotali,
+      amiciTotali,
+      appuntamentiTotali: appointments.length,
+      clientiConvertitiTotali,
+      tassoConversioneGlobale:
+        appointments.length > 0
+          ? Math.round((clientiConvertitiTotali / appointments.length) * 1000) / 10
+          : null,
+      openDayLeadTotali: Number(input.openDayCount) || 0,
+    },
+    events,
+    appointments,
+    multiYear,
+    topExtraServices,
   };
+}
+
+/** Calcola la distribuzione mensile 1..12 su qualunque elenco di eventi filtrati. */
+export function buildMonthlyBuckets(events: StatEventRow[]): MonthlyBucket[] {
+  const buckets: MonthlyBucket[] = NOMI_MESI_IT.map((mese, idx) => ({
+    mese,
+    meseShort: mese.slice(0, 3),
+    meseNum: idx + 1,
+    eventi: 0,
+    confermati: 0,
+    opzioni: 0,
+    wedding: 0,
+    cerimonie: 0,
+    privati: 0,
+    corporate: 0,
+    pranzo: 0,
+    cena: 0,
+    tda: 0,
+    pagodina: 0,
+  }));
+
+  for (const e of events) {
+    if (e.isAmici) continue;
+    const b = buckets[e.month - 1];
+    if (!b) continue;
+    b.eventi += 1;
+    if (e.isVerbalOption) b.opzioni += 1;
+    else b.confermati += 1;
+
+    if (e.macroType === "wedding") b.wedding += 1;
+    else if (e.macroType === "cerimonie") b.cerimonie += 1;
+    else if (e.macroType === "corporate") b.corporate += 1;
+    else b.privati += 1;
+
+    if (e.turno === "cena") b.cena += 1;
+    else b.pranzo += 1;
+
+    if (e.location === "villa_pagodina") b.pagodina += 1;
+    else b.tda += 1;
+  }
+
+  return buckets;
+}
+
+/**
+ * Confronto Storico Mese per Mese + A Parità di Data (YTD: 01/01 -> MM/DD di riferimento)
+ * tra Anno A e Anno B, applicando opzionalmente filtri di categoria o location.
+ */
+export function computeYoYComparison(params: {
+  events: StatEventRow[];
+  yearA: number;
+  yearB: number;
+  referenceDateIso: string; // es. "2026-12-12" -> confronto YTD 01-01 .. 12-12
+  macroFilter?: "all" | "wedding" | "cerimonie" | "privato" | "corporate";
+  locationFilter?: "all" | "laterradegliaranci" | "villa_pagodina";
+}): {
+  months: YoYMonthComparison[];
+  ytdCutoffLabel: string;
+  ytdYearA: number;
+  ytdYearB: number;
+  ytdDelta: number;
+  ytdDeltaPct: number | null;
+  fullYearA: number;
+  fullYearB: number;
+  fullDelta: number;
+  fullDeltaPct: number | null;
+} {
+  const cutoffMd = params.referenceDateIso.slice(5, 10); // "MM-DD"
+  const cutoffMonth = Number(cutoffMd.slice(0, 2)) || 12;
+  const cutoffDay = Number(cutoffMd.slice(3, 5)) || 31;
+
+  const matchesFilter = (e: StatEventRow): boolean => {
+    if (e.isAmici) return false;
+    if (params.macroFilter && params.macroFilter !== "all" && e.macroType !== params.macroFilter) return false;
+    if (params.locationFilter === "villa_pagodina" && e.location !== "villa_pagodina") return false;
+    if (params.locationFilter === "laterradegliaranci" && e.location === "villa_pagodina") return false;
+    return true;
+  };
+
+  const evA = params.events.filter((e) => e.year === params.yearA && matchesFilter(e));
+  const evB = params.events.filter((e) => e.year === params.yearB && matchesFilter(e));
+
+  const ytdYearA = evA.filter((e) => e.data.slice(5, 10) <= cutoffMd).length;
+  const ytdYearB = evB.filter((e) => e.data.slice(5, 10) <= cutoffMd).length;
+  const ytdDelta = ytdYearA - ytdYearB;
+  const ytdDeltaPct = ytdYearB > 0 ? Math.round((ytdDelta / ytdYearB) * 1000) / 10 : null;
+
+  const fullYearA = evA.length;
+  const fullYearB = evB.length;
+  const fullDelta = fullYearA - fullYearB;
+  const fullDeltaPct = fullYearB > 0 ? Math.round((fullDelta / fullYearB) * 1000) / 10 : null;
+
+  const months: YoYMonthComparison[] = NOMI_MESI_IT.map((mese, idx) => {
+    const mNum = idx + 1;
+    const countA = evA.filter((e) => e.month === mNum).length;
+    const countB = evB.filter((e) => e.month === mNum).length;
+    const delta = countA - countB;
+    return {
+      mese,
+      meseShort: mese.slice(0, 3),
+      meseNum: mNum,
+      yearA: countA,
+      yearB: countB,
+      delta,
+      deltaPct: countB > 0 ? Math.round((delta / countB) * 1000) / 10 : null,
+      isWithinYtd: mNum <= cutoffMonth,
+    };
+  });
+
+  const ytdCutoffLabel = `${String(cutoffDay).padStart(2, "0")} ${NOMI_MESI_IT[cutoffMonth - 1] || ""}`;
+
+  return {
+    months,
+    ytdCutoffLabel,
+    ytdYearA,
+    ytdYearB,
+    ytdDelta,
+    ytdDeltaPct,
+    fullYearA,
+    fullYearB,
+    fullDelta,
+    fullDeltaPct,
+  };
+}
+
+/** Tasso di conversione reale Appuntamenti -> Eventi suddiviso per tipologia. */
+export function computeConversionByCategory(params: {
+  events: StatEventRow[];
+  appointments: StatAppointmentRow[];
+  year: number | "all";
+}): ConversionByCategoryRow[] {
+  const cats: StatCategoryKey[] = [
+    "wedding",
+    "comunione",
+    "battesimo",
+    "diciottesimo",
+    "laurea",
+    "compleanno",
+    "anniversario",
+    "corporate",
+    "privato",
+  ];
+
+  const scopedEvents = params.events.filter(
+    (e) => !e.isAmici && (params.year === "all" || e.year === params.year)
+  );
+  const scopedAppts = params.appointments.filter(
+    (a) => params.year === "all" || a.year === params.year
+  );
+
+  return cats
+    .map((cat) => {
+      const evs = scopedEvents.filter((e) => e.category === cat);
+      const aps = scopedAppts.filter((a) => a.category === cat);
+      const conv = aps.filter((a) => a.converted).length;
+      return {
+        category: cat,
+        label: CATEGORY_LABELS[cat],
+        appuntamenti: aps.length,
+        convertiti: conv,
+        eventiTotali: evs.length,
+        confermati: evs.filter((e) => !e.isVerbalOption).length,
+        opzioni: evs.filter((e) => e.isVerbalOption).length,
+        tassoConversione: aps.length > 0 ? Math.round((conv / aps.length) * 1000) / 10 : null,
+      };
+    })
+    .filter((r) => r.eventiTotali > 0 || r.appuntamenti > 0)
+    .sort((a, b) => b.eventiTotali - a.eventiTotali);
 }

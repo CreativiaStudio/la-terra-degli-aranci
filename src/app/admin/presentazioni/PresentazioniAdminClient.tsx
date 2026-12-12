@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
-import { Presentation, PresentationSlide } from "@/lib/presentazioni";
-import { PresentationAnalyticsState, SlugAnalytics } from "@/lib/presentazioniCloud";
+import React, { useState, useMemo, useRef, useEffect } from "react";
+import type { Presentation, PresentationSlide } from "@/lib/presentazioni";
+import type { PresentationAnalyticsState, SlugAnalytics } from "@/lib/presentazioniCloud";
 
 interface PresentazioniAdminClientProps {
   initialPresentations: Presentation[];
@@ -26,6 +26,33 @@ function formatDateIt(iso: string | null | undefined): string {
   }
 }
 
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // In caso di permessi negati si prova il fallback legacy qui sotto.
+  }
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const copied = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
 export default function PresentazioniAdminClient({
   initialPresentations,
   initialAnalytics,
@@ -40,10 +67,18 @@ export default function PresentazioniAdminClient({
   const [draft, setDraft] = useState<Presentation | null>(null);
   const [uploadingSlides, setUploadingSlides] = useState(false);
   const [savingManifest, setSavingManifest] = useState(false);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
 
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2800);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2800);
   };
 
   const kpi = useMemo(() => {
@@ -81,10 +116,10 @@ export default function PresentazioniAdminClient({
         ? `${PUBLIC_BASE}/presentazioni?src=qr`
         : `${PUBLIC_BASE}/presentazioni/${slug}?src=qr`;
     try {
-      await navigator.clipboard.writeText(url);
-      showToast("Link con tracking QR copiato!");
+      const copied = await copyToClipboard(url);
+      showToast(copied ? "Link QR copiato negli appunti!" : "Impossibile copiare automaticamente il link");
     } catch {
-      showToast("Impossibile copiare automaticamente");
+      showToast("Impossibile copiare automaticamente il link");
     }
   };
 
@@ -133,12 +168,13 @@ export default function PresentazioniAdminClient({
 
   const handleUploadSlides = async (files: FileList | null) => {
     if (!files || files.length === 0 || !draft) return;
+    const selected = Array.from(files);
     setUploadingSlides(true);
     try {
       const added: PresentationSlide[] = [];
-      for (let i = 0; i < files.length; i++) {
+      for (let i = 0; i < selected.length; i++) {
         const fd = new FormData();
-        fd.append("file", files[i]);
+        fd.append("file", selected[i]);
         fd.append("slug", draft.slug);
 
         const res = await fetch("/api/admin/presentazioni/upload-slide", {
@@ -165,6 +201,10 @@ export default function PresentazioniAdminClient({
           coverImage: merged[0]?.imageUrl || draft.coverImage,
         });
         showToast(`${added.length} slide caricate su Cloudflare R2!`);
+      }
+
+      if (added.length < selected.length) {
+        showToast(`${selected.length - added.length} file non caricati: verifica il formato immagine.`);
       }
     } catch {
       showToast("Errore durante il caricamento su R2");
@@ -228,7 +268,7 @@ export default function PresentazioniAdminClient({
       >
         <div>
           <h1 style={{ fontSize: "1.75rem", fontWeight: 700, margin: "0 0 0.35rem 0", color: "#242220" }}>
-            🎞️ Presentazioni Ufficiali &amp; QR Code
+            Presentazioni &amp; QR Code
           </h1>
           <p style={{ margin: 0, color: "#6e6a63", fontSize: "0.95rem" }}>
             Gestione slide e testi per <strong>Bottega Noce</strong> • Statistiche scansioni e stampa QR brandizzati per{" "}
@@ -285,8 +325,8 @@ export default function PresentazioniAdminClient({
         }}
       >
         {[
-          { label: "Scansioni QR Uniche", value: kpi.qrUnique, sub: "Dispositivi distinti da preventivi", color: "#e58c2c" },
-          { label: "Scansioni QR Totali", value: kpi.qrTotal, sub: "Totale aperture via QR Code", color: "#8c6a28" },
+          { label: "Totale Scansioni QR", value: kpi.qrTotal, sub: "Totale aperture via QR Code", color: "#e58c2c" },
+          { label: "Scansioni QR Uniche", value: kpi.qrUnique, sub: "Dispositivi distinti da preventivi", color: "#8c6a28" },
           { label: "Aperture Link Diretti", value: kpi.directTotal, sub: "Da WhatsApp, sito o email", color: "#2d5a27" },
           { label: "Presentazioni Attive", value: kpi.activeCount, sub: "Ospitate su Cloudflare R2", color: "#242220" },
         ].map((card) => (
@@ -350,8 +390,11 @@ export default function PresentazioniAdminClient({
                 <h2 style={{ margin: "0 0 0.3rem 0", fontSize: "1.2rem", fontWeight: 700 }}>
                   Hub di Smistamento (/presentazioni)
                 </h2>
-                <p style={{ margin: "0 0 0.75rem 0", fontSize: "0.86rem", color: "#66625b" }}>
+                <p style={{ margin: "0 0 0.35rem 0", fontSize: "0.86rem", color: "#66625b" }}>
                   Porta il cliente alla pagina con tutti i 4 format. Ideale per brochure generiche o accoglienza in villa.
+                </p>
+                <p style={{ margin: "0 0 0.75rem 0", fontSize: "0.78rem", color: "#8c6a28", wordBreak: "break-all" }}>
+                  🔗 {PUBLIC_BASE}/presentazioni?src=qr
                 </p>
                 <div style={{ display: "flex", gap: "1.2rem", flexWrap: "wrap", fontSize: "0.85rem" }}>
                   <span>📱 QR Uniche: <strong>{hubStats.qrScansUnique}</strong></span>
@@ -363,10 +406,10 @@ export default function PresentazioniAdminClient({
 
               <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
                 <img
-                  src="/api/admin/presentazioni/qr?slug=hub&format=svg"
+                  src="/api/admin/presentazioni/qr?slug=hub&format=png&size=360"
                   alt="QR Code Hub Presentazioni"
-                  width={116}
-                  height={116}
+                  width={140}
+                  height={140}
                   style={{ borderRadius: "10px", border: "1px solid #e6dfd5", background: "#fff" }}
                 />
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
@@ -374,16 +417,16 @@ export default function PresentazioniAdminClient({
                     href="/api/admin/presentazioni/qr?slug=hub&format=png&download=1"
                     style={btnPrimarySmall}
                   >
-                    ⬇️ Scarica PNG Stampa
+                    ⬇️ PNG Stampa
                   </a>
                   <a
                     href="/api/admin/presentazioni/qr?slug=hub&format=svg&download=1"
                     style={btnSecondarySmall}
                   >
-                    ⬇️ Scarica SVG Vettoriale
+                    ⬇️ SVG Vettoriale
                   </a>
                   <button type="button" onClick={() => handleCopyQrLink("hub")} style={btnGhostSmall}>
-                    📋 Copia Link Tracking
+                    📋 Copia Link QR
                   </button>
                 </div>
               </div>
@@ -486,50 +529,46 @@ export default function PresentazioniAdminClient({
               {/* QR Preview + Azioni */}
               <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
                 <img
-                  src={`/api/admin/presentazioni/qr?slug=${encodeURIComponent(p.slug)}&format=svg`}
+                  src={`/api/admin/presentazioni/qr?slug=${encodeURIComponent(p.slug)}&format=png&size=360`}
                   alt={`QR Code ${p.title}`}
-                  width={124}
-                  height={124}
+                  width={140}
+                  height={140}
                   style={{ borderRadius: "10px", border: "1px solid #e6dfd5", background: "#fff" }}
                 />
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", minWidth: "175px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", minWidth: "200px" }}>
                   <a
                     href={`/api/admin/presentazioni/qr?slug=${encodeURIComponent(p.slug)}&format=png&download=1`}
                     style={btnPrimarySmall}
                   >
-                    ⬇️ Scarica PNG Stampa
+                    ⬇️ PNG Stampa
                   </a>
                   <a
                     href={`/api/admin/presentazioni/qr?slug=${encodeURIComponent(p.slug)}&format=svg&download=1`}
                     style={btnSecondarySmall}
                   >
-                    ⬇️ Scarica SVG Vettoriale
+                    ⬇️ SVG Vettoriale
                   </a>
+                  <button type="button" onClick={() => openEditor(p)} style={btnGhostSmall}>
+                    ✏️ Modifica Presentazione
+                  </button>
                   <div style={{ display: "flex", gap: "0.4rem" }}>
                     <button
                       type="button"
-                      onClick={() => openEditor(p)}
-                      style={{ ...btnGhostSmall, flex: 1, background: "#fff7ed", borderColor: "#f4d0a4", color: "#b45309" }}
-                    >
-                      ✏️ Modifica
-                    </button>
-                    <button
-                      type="button"
                       onClick={() => handleCopyQrLink(p.slug)}
-                      style={btnGhostSmall}
+                      style={{ ...btnGhostSmall, flex: 1 }}
                       title="Copia link con tracking QR"
                     >
-                      📋
+                      📋 Copia Link QR
                     </button>
                     <a
-                      href={`/presentazioni/${p.slug}`}
+                      href={`${PUBLIC_BASE}/presentazioni/${encodeURIComponent(p.slug)}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       style={btnGhostSmall}
                       title="Apri presentazione"
                     >
-                      🔗
+                      🔗 Apri
                     </a>
                   </div>
                 </div>
@@ -550,7 +589,7 @@ export default function PresentazioniAdminClient({
         }}
       >
         <h2 style={{ margin: "0 0 1rem 0", fontSize: "1.1rem", fontWeight: 700 }}>
-          📊 Ultime Scansioni QR &amp; Aperture
+          📊 Ultime Scansioni &amp; Aperture
         </h2>
         {!analytics.recentEvents || analytics.recentEvents.length === 0 ? (
           <p style={{ margin: 0, color: "#8e8880", fontSize: "0.9rem" }}>
@@ -751,7 +790,10 @@ export default function PresentazioniAdminClient({
                     accept="image/*"
                     multiple
                     disabled={uploadingSlides}
-                    onChange={(e) => handleUploadSlides(e.target.files)}
+                    onChange={(e) => {
+                      void handleUploadSlides(e.target.files);
+                      e.target.value = "";
+                    }}
                     style={{ display: "none" }}
                   />
                 </label>
@@ -790,7 +832,7 @@ export default function PresentazioniAdminClient({
                         fontSize: "0.78rem",
                       }}
                     >
-                      <span style={{ fontWeight: 700 }}>#{idx + 1}</span>
+                      <span style={{ fontWeight: 700 }}>Slide {idx + 1}</span>
                       <div style={{ display: "flex", gap: "0.25rem" }}>
                         <button
                           type="button"
@@ -850,7 +892,7 @@ export default function PresentazioniAdminClient({
                   padding: "0.55rem 1.25rem",
                 }}
               >
-                {savingManifest ? "⏳ Salvataggio..." : "💾 Salva e Pubblica"}
+                {savingManifest ? "⏳ Salvataggio..." : "💾 Salva Modifiche"}
               </button>
             </div>
           </div>
