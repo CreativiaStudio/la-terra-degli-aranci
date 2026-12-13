@@ -1,7 +1,28 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { EDITORIAL_DRAFTS } from "@/lib/editorialDrafts";
+
+const WP_OFFICIAL_CATEGORIES = [
+  "Allestimenti e decorazioni",
+  "I nostri ricevimenti",
+  "I menu",
+  "Rito civile",
+  "Le torte",
+  "Diario degli Eventi",
+  "Notizie",
+] as const;
+
+function getCategoryPathSlug(categoryName: string): string {
+  const norm = (categoryName || "").toLowerCase();
+  if (norm.includes("menu") || norm.includes("menù") || norm.includes("gourmet") || norm.includes("gastronomia") || norm.includes("vegano")) return "i-menu";
+  if (norm.includes("allestiment") || norm.includes("decorazion")) return "allestimenti-e-decorazioni";
+  if (norm.includes("diario")) return "diario-eventi";
+  if (norm.includes("riceviment")) return "i-nostri-ricevimenti";
+  if (norm.includes("torte") || norm.includes("cake") || norm.includes("dolci")) return "le-torte";
+  if (norm.includes("rito") || norm.includes("civile") || norm.includes("simbolico")) return "rito-civile";
+  return "notizie";
+}
 
 interface FAQItem {
   question: string;
@@ -163,6 +184,8 @@ export default function BlogApprovalAdminPage() {
   const [isLoadingMedia, setIsLoadingMedia] = useState(false);
   const [mediaPage, setMediaPage] = useState(1);
   const [mediaSearchQuery, setMediaSearchQuery] = useState("");
+  const mediaRequestSeqRef = useRef(0);
+  const mediaSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Editable Rank Math, Testata, Immagini & SEO fields
   const [editTitle, setEditTitle] = useState("");
@@ -206,8 +229,9 @@ export default function BlogApprovalAdminPage() {
     loadPosts();
   }, []);
 
-  // Fetch WP Media con supporto Paginazione e Ricerca tramite proxy API
+  // Fetch WP Media con supporto Paginazione e Ricerca tramite proxy API (con protezione anti-race)
   const fetchWPMedia = async (page = 1, search = "") => {
+    const reqId = ++mediaRequestSeqRef.current;
     setIsLoadingMedia(true);
     try {
       let url = `/api/admin/wp-media?page=${page}`;
@@ -215,8 +239,10 @@ export default function BlogApprovalAdminPage() {
         url += `&search=${encodeURIComponent(search)}`;
       }
       const res = await fetch(url);
+      if (reqId !== mediaRequestSeqRef.current) return;
       if (res.ok) {
         const data = await res.json();
+        if (reqId !== mediaRequestSeqRef.current) return;
         const formatted: WPMediaItem[] = (data.media || []).map((m: any) => ({
           id: m.id,
           title: m.title || `Media #${m.id}`,
@@ -245,7 +271,9 @@ export default function BlogApprovalAdminPage() {
     } catch (e) {
       console.error("Errore fetch WP Media:", e);
     } finally {
-      setIsLoadingMedia(false);
+      if (reqId === mediaRequestSeqRef.current) {
+        setIsLoadingMedia(false);
+      }
     }
   };
 
@@ -529,13 +557,18 @@ export default function BlogApprovalAdminPage() {
       return;
     }
 
-    if (!postToPublish.focusKeyword?.trim()) {
+    const isUpdateOnLivePost = Boolean(postToPublish.wpPostId);
+    if (!postToPublish.focusKeyword?.trim() && !isUpdateOnLivePost) {
       alert("⚠️ Attenzione: Inserisci la Focus Keyword Rank Math prima di pubblicare l'articolo per garantire il posizionamento SEO!");
       return;
     }
 
     setPublishingId(postId);
-    setNotice("🚀 Invio e pubblicazione reale su WordPress (Rank Math SEO + FAQ Schema)...");
+    setNotice(
+      isUpdateOnLivePost
+        ? "🔄 Aggiornamento articolo live su WordPress in corso..."
+        : "🚀 Invio e pubblicazione reale su WordPress (Rank Math SEO + FAQ Schema)..."
+    );
 
     try {
       const res = await fetch("/api/admin/wp-posts", {
@@ -690,13 +723,30 @@ export default function BlogApprovalAdminPage() {
       </div>
 
       {notice && (
-        <div style={{ background: "#f0fdf4", color: "#166534", border: "1px solid #bbf7d0", padding: "1rem 1.5rem", borderRadius: "12px", marginBottom: "2rem", fontWeight: 600, fontSize: "0.95rem" }}>
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            top: "1.2rem",
+            right: "1.5rem",
+            zIndex: 2000,
+            maxWidth: "480px",
+            background: "#f0fdf4",
+            color: "#166534",
+            border: "1.5px solid #86efac",
+            padding: "0.95rem 1.35rem",
+            borderRadius: "14px",
+            fontWeight: 700,
+            fontSize: "0.92rem",
+            boxShadow: "0 12px 32px rgba(0,0,0,0.18)",
+          }}
+        >
           {notice}
         </div>
       )}
 
-      {/* Grid Bozze in Approvazione - Strict 2 Colonne */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "1.8rem", marginBottom: "3rem" }}>
+      {/* Grid Bozze & Articoli - Responsive 2 Colonne Desktop / 1 Colonna Smartphone */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 420px), 1fr))", gap: "1.8rem", marginBottom: "3rem" }}>
         {posts.map((p) => {
           const isPub = isTrulyLiveOnWp(p);
 
@@ -705,7 +755,12 @@ export default function BlogApprovalAdminPage() {
               
               <div>
                 {/* IMMAGINE IN EVIDENZA (FEATURED IMAGE) */}
-                <div style={{ height: "220px", backgroundImage: `url('${p.immagine}')`, backgroundSize: "cover", backgroundPosition: "center", position: "relative" }}>
+                <div style={{ height: "220px", position: "relative", overflow: "hidden", background: "#f5f0e8" }}>
+                  <img
+                    src={p.immagine || "https://www.laterradegliaranci.it/wp-content/uploads/2024/07/sala-terradegliaranci.jpg"}
+                    alt={p.immagineAlt || p.titolo}
+                    style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                  />
                   <span style={{
                     position: "absolute",
                     top: "1rem",
@@ -755,10 +810,16 @@ export default function BlogApprovalAdminPage() {
                     {p.estratto}
                   </p>
                   
-                  {/* Badge Rank Math SEO */}
-                  <div style={{ display: "flex", gap: "0.8rem", alignItems: "center", background: "#faf8f5", padding: "0.6rem 0.9rem", borderRadius: "12px", border: "1px solid #eee7de" }}>
-                    <span style={{ fontSize: "0.8rem", fontWeight: 800, color: "#166534" }}>🎯 Rank Math Score: {p.rankMathScore}/100</span>
-                    <span style={{ fontSize: "0.75rem", color: "#666" }}>• KW: <strong>{p.focusKeyword}</strong></span>
+                  {/* Badge Rank Math SEO o Stato Indicizzato WP */}
+                  <div style={{ display: "flex", gap: "0.8rem", alignItems: "center", flexWrap: "wrap", background: "#faf8f5", padding: "0.6rem 0.9rem", borderRadius: "12px", border: "1px solid #eee7de" }}>
+                    {p.focusKeyword?.trim() ? (
+                      <>
+                        <span style={{ fontSize: "0.8rem", fontWeight: 800, color: "#166534" }}>🎯 Rank Math Score: {p.rankMathScore || 92}/100</span>
+                        <span style={{ fontSize: "0.75rem", color: "#666" }}>• KW: <strong>{p.focusKeyword}</strong></span>
+                      </>
+                    ) : (
+                      <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#57534e" }}>🌐 Articolo indicizzato su laterradegliaranci.it</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -783,23 +844,25 @@ export default function BlogApprovalAdminPage() {
                     👁️ Leggi & Modifica
                   </button>
 
-                  <button
-                    type="button"
-                    title="Elimina Bozza"
-                    onClick={() => handleDeletePost(p.id)}
-                    style={{
-                      background: "#fef2f2",
-                      border: "1px solid #fecaca",
-                      color: "#dc2626",
-                      padding: "0.65rem 0.9rem",
-                      borderRadius: "12px",
-                      fontSize: "0.88rem",
-                      fontWeight: 700,
-                      cursor: "pointer"
-                    }}
-                  >
-                    🗑️ Elimina
-                  </button>
+                  {!isPub && (
+                    <button
+                      type="button"
+                      title="Elimina Bozza"
+                      onClick={() => handleDeletePost(p.id)}
+                      style={{
+                        background: "#fef2f2",
+                        border: "1px solid #fecaca",
+                        color: "#dc2626",
+                        padding: "0.65rem 0.9rem",
+                        borderRadius: "12px",
+                        fontSize: "0.88rem",
+                        fontWeight: 700,
+                        cursor: "pointer"
+                      }}
+                    >
+                      🗑️ Elimina
+                    </button>
+                  )}
                 </div>
 
                 {!isPub ? (
@@ -946,7 +1009,12 @@ export default function BlogApprovalAdminPage() {
 
                 {/* IMMAGINE IN EVIDENZA (FEATURED IMAGE) HERO — MODIFICABILE CON 1 CLICK */}
                 <figure style={{ margin: "0 0 2.2rem 0" }}>
-                  <div style={{ position: "relative", height: "380px", backgroundImage: `url('${editImage || selectedPost.immagine}')`, backgroundSize: "cover", backgroundPosition: "center", borderRadius: "20px", boxShadow: "0 12px 30px rgba(0,0,0,0.08)" }}>
+                  <div style={{ position: "relative", height: "380px", borderRadius: "20px", boxShadow: "0 12px 30px rgba(0,0,0,0.08)", overflow: "hidden", background: "#f5f0e8" }}>
+                    <img
+                      src={editImage || selectedPost.immagine || "https://www.laterradegliaranci.it/wp-content/uploads/2024/07/sala-terradegliaranci.jpg"}
+                      alt={editImageAlt || selectedPost.immagineAlt || selectedPost.titolo}
+                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                    />
                     <div style={{ position: "absolute", top: "1rem", left: "1rem", background: "rgba(0,0,0,0.7)", backdropFilter: "blur(6px)", color: "#fff", padding: "0.4rem 0.9rem", borderRadius: "12px", fontSize: "0.8rem", fontWeight: 700 }}>
                       🖼️ Immagine in Evidenza (Featured Image WP)
                     </div>
@@ -1143,7 +1211,9 @@ export default function BlogApprovalAdminPage() {
                   </div>
 
                   <div style={{ background: "#ffffff", padding: "1.2rem", borderRadius: "14px", border: "1px solid #ded7cd", fontFamily: "Arial, sans-serif" }}>
-                    <span style={{ fontSize: "0.85rem", color: "#202124", display: "block", marginBottom: "0.2rem" }}>https://www.laterradegliaranci.it › blog › {selectedPost.slug}</span>
+                    <span style={{ fontSize: "0.85rem", color: "#202124", display: "block", marginBottom: "0.2rem" }}>
+                      https://www.laterradegliaranci.it › {getCategoryPathSlug(editCategory || selectedPost.categoria)} › {editSlug || selectedPost.slug}
+                    </span>
                     <h4 style={{ color: "#1a0dab", fontSize: "1.15rem", margin: "0 0 0.3rem 0", fontWeight: 400, cursor: "pointer" }}>
                       {editSeoTitle || selectedPost.titolo}
                     </h4>
@@ -1194,6 +1264,24 @@ export default function BlogApprovalAdminPage() {
                       >
                         🔗 Vedi Articolo sul Sito Live
                       </a>
+                      <button
+                        type="button"
+                        disabled={publishingId === selectedPost.id}
+                        onClick={() => handleApproveAndPublish(selectedPost.id)}
+                        style={{
+                          background: "linear-gradient(135deg, #0284c7 0%, #0369a1 100%)",
+                          color: "#ffffff",
+                          border: "none",
+                          padding: "0.9rem 1.5rem",
+                          borderRadius: "14px",
+                          fontWeight: 800,
+                          fontSize: "0.95rem",
+                          cursor: publishingId === selectedPost.id ? "wait" : "pointer",
+                          boxShadow: "0 6px 16px rgba(2,132,199,0.22)"
+                        }}
+                      >
+                        {publishingId === selectedPost.id ? "Aggiornamento..." : "🔄 Aggiorna Modifiche su WordPress"}
+                      </button>
                       <button
                         type="button"
                         disabled={revertingId === selectedPost.id}
@@ -1271,15 +1359,23 @@ export default function BlogApprovalAdminPage() {
                       style={{ width: "100%", padding: "0.7rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "1.05rem", fontWeight: 700, color: "#1e1b18", background: "#fff" }}
                     />
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: "0.8rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 190px), 1fr))", gap: "0.8rem" }}>
                     <div>
                       <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.25rem" }}>Categoria WordPress</label>
-                      <input
-                        type="text"
+                      <select
                         value={editCategory}
                         onChange={(e) => setEditCategory(e.target.value)}
                         style={{ width: "100%", padding: "0.6rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.88rem", background: "#fff" }}
-                      />
+                      >
+                        {!WP_OFFICIAL_CATEGORIES.some((c) => c.toLowerCase() === (editCategory || "").toLowerCase()) && editCategory && (
+                          <option value={editCategory}>{editCategory}</option>
+                        )}
+                        {WP_OFFICIAL_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                     <div>
                       <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.25rem" }}>Autore</label>
@@ -1331,7 +1427,7 @@ export default function BlogApprovalAdminPage() {
                     </span>
                   </div>
 
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem", marginBottom: "1rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "1rem", marginBottom: "1rem" }}>
                     <div>
                       <label style={{ fontSize: "0.82rem", fontWeight: 700, color: "#14532d", display: "block", marginBottom: "0.3rem" }}>Focus Keyword (Rank Math)</label>
                       <input
@@ -1367,7 +1463,11 @@ export default function BlogApprovalAdminPage() {
 
                 {/* IMMAGINE IN EVIDENZA (FEATURED IMAGE) — FOTO, UPLOAD DIRETTO, URL & SOTTOTITOLO */}
                 <div id="editor-hero-image-section" style={{ background: "#faf8f5", padding: "1.1rem 1.3rem", borderRadius: "16px", border: "1px solid #eee7de", display: "flex", gap: "1rem", alignItems: "flex-start", flexWrap: "wrap" }}>
-                  <div style={{ width: "150px", height: "100px", backgroundImage: `url('${editImage}')`, backgroundSize: "cover", backgroundPosition: "center", borderRadius: "12px", border: "1px solid #ddd", flexShrink: 0 }}></div>
+                  <img
+                    src={editImage || "https://www.laterradegliaranci.it/wp-content/uploads/2024/07/sala-terradegliaranci.jpg"}
+                    alt={editImageAlt || editTitle || "Copertina"}
+                    style={{ width: "150px", height: "100px", objectFit: "cover", borderRadius: "12px", border: "1px solid #ddd", flexShrink: 0, display: "block" }}
+                  />
                   <div style={{ flex: 1, minWidth: "260px", display: "flex", flexDirection: "column", gap: "0.55rem" }}>
                     <div>
                       <span style={{ fontSize: "0.88rem", fontWeight: 800, color: "#1e1b18", display: "block" }}>🖼️ Immagine in Evidenza (Foto Principale Copertina)</span>
@@ -1405,7 +1505,7 @@ export default function BlogApprovalAdminPage() {
                         style={{ width: "100%", padding: "0.45rem 0.65rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.8rem", fontFamily: "monospace", background: "#fff" }}
                       />
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.6rem" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))", gap: "0.6rem" }}>
                       <div>
                         <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.2rem" }}>Sottotitolo / Didascalia Foto Principale</label>
                         <input
@@ -1755,13 +1855,14 @@ export default function BlogApprovalAdminPage() {
                   ))}
                 </div>
 
-                <div style={{ display: "flex", gap: "1rem", marginTop: "1.5rem" }}>
+                <div style={{ display: "flex", gap: "1rem", marginTop: "1.5rem", flexWrap: "wrap" }}>
                   <button
                     type="button"
+                    disabled={isSavingDraft}
                     onClick={handleSaveChanges}
-                    style={{ background: "#e58c2c", color: "#fff", border: "none", padding: "0.8rem 2rem", borderRadius: "12px", fontWeight: 700, cursor: "pointer" }}
+                    style={{ background: "#e58c2c", color: "#fff", border: "none", padding: "0.8rem 2rem", borderRadius: "12px", fontWeight: 700, cursor: isSavingDraft ? "wait" : "pointer", opacity: isSavingDraft ? 0.75 : 1 }}
                   >
-                    💾 Salva Modifiche & SEO
+                    {isSavingDraft ? "⏳ Salvataggio..." : "💾 Salva Modifiche & SEO"}
                   </button>
                   <button
                     type="button"
@@ -1842,8 +1943,12 @@ export default function BlogApprovalAdminPage() {
                 placeholder="🔍 Cerca foto per nome nella libreria (es. confettata, sala, agrumeto)..."
                 value={mediaSearchQuery}
                 onChange={(e) => {
-                  setMediaSearchQuery(e.target.value);
-                  fetchWPMedia(1, e.target.value);
+                  const q = e.target.value;
+                  setMediaSearchQuery(q);
+                  if (mediaSearchTimerRef.current) clearTimeout(mediaSearchTimerRef.current);
+                  mediaSearchTimerRef.current = setTimeout(() => {
+                    fetchWPMedia(1, q);
+                  }, 300);
                 }}
                 style={{ flex: 1, padding: "0.7rem 1rem", borderRadius: "12px", border: "1px solid #ded7cd", fontSize: "0.92rem" }}
               />
@@ -1871,7 +1976,14 @@ export default function BlogApprovalAdminPage() {
                       onMouseEnter={(e) => e.currentTarget.style.transform = "scale(1.03)"}
                       onMouseLeave={(e) => e.currentTarget.style.transform = "scale(1)"}
                     >
-                      <div style={{ height: "130px", backgroundImage: `url('${m.thumbnail}')`, backgroundSize: "cover", backgroundPosition: "center" }}></div>
+                      <div style={{ height: "130px", overflow: "hidden", background: "#eee7de" }}>
+                        <img
+                          src={m.thumbnail || m.url}
+                          alt={m.title}
+                          loading="lazy"
+                          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                        />
+                      </div>
                       <div style={{ padding: "0.6rem", fontSize: "0.75rem", color: "#444", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                         {m.title}
                       </div>
