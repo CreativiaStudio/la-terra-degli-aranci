@@ -243,4 +243,51 @@ describe("Test 13: WordPress Publishing Fail-Closed & Upload Foto", () => {
     assert.equal(res3.status, 400);
     assert.match(d3.error, /HEIC/i);
   });
+
+  test("6. GET wp-posts espone wpLink sui post WP e GET wp-media filtra solo media_type=image", async () => {
+    const requestedUrls = [];
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      requestedUrls.push(s);
+      if (s.includes("/wp/v2/posts?_embed")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 6850,
+              slug: "menu-matrimonio-vegano",
+              status: "publish",
+              date: "2026-10-05T10:00:00",
+              link: "https://www.laterradegliaranci.it/i-menu/menu-matrimonio-vegano/",
+              title: { rendered: "Menu Matrimonio Vegano" },
+              content: { rendered: "<p>Contenuto test</p>" },
+              excerpt: { rendered: "<p>Estratto</p>" },
+              _embedded: { "wp:featuredmedia": [{ source_url: "https://example.com/veg.jpg" }], "wp:term": [[{ name: "I Menu" }]] },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (s.includes("/wp/v2/media?")) {
+        return new Response(
+          JSON.stringify([
+            { id: 101, title: { rendered: "Giardino" }, source_url: "https://example.com/giardino.jpg", media_details: { sizes: {} } },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response("[]", { status: 200 });
+    };
+
+    const postsRes = await wpPostsRoute.GET();
+    const postsData = await postsRes.json();
+    const wpPost = postsData.posts.find((p) => p.wpPostId === 6850);
+    assert.ok(wpPost, "Post WP storico presente");
+    assert.equal(wpPost.wpLink, "https://www.laterradegliaranci.it/i-menu/menu-matrimonio-vegano/");
+    assert.equal(wpPost.stato, "pubblicato");
+
+    const mediaRes = await wpMediaRoute.GET(new NextRequest("http://localhost/api/admin/wp-media?page=1"));
+    const mediaData = await mediaRes.json();
+    assert.equal(mediaData.success, true);
+    assert.ok(requestedUrls.some((u) => u.includes("media_type=image")), "GET /api/admin/wp-media deve filtrare media_type=image");
+  });
 });

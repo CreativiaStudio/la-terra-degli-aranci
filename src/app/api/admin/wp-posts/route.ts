@@ -90,6 +90,8 @@ export async function GET() {
         return {
           id: `wp-post-${post.id}`,
           wpPostId: post.id,
+          wpLink: post.link,
+          publishMode: post.status === "publish" ? "wordpress_live" : undefined,
           titolo: rawTitle,
           slug: post.slug,
           estratto: rawExcerpt,
@@ -440,12 +442,14 @@ export async function POST(request: NextRequest) {
         }
       }
 
+      const wpStatus = body?.wpStatus === "draft" ? "draft" : "publish";
+
       const wpPayload: any = {
         title: titolo,
         slug,
         content: htmlContent,
         excerpt: estratto,
-        status: "publish",
+        status: wpStatus,
         categories: getWpCategoryId(categoria),
         meta: {
           rank_math_title: seoTitle || titolo,
@@ -557,14 +561,23 @@ export async function POST(request: NextRequest) {
     }
 
     // 6. Salvataggio locale & R2 SOLO con vero wpPostId e vero wpResult.link
+    const isWpDraftOnly = body?.wpStatus === "draft" || wpResult?.status === "draft";
     let savedLocal: any = {
       ...postBase,
-      stato: "pubblicato" as const,
-      dataPubblicazione: new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
-      publishedAt: new Date().toISOString(),
+      stato: isWpDraftOnly ? ("in_revisione" as const) : ("pubblicato" as const),
       wpPostId: wpResult.id,
       wpLink: wpResult.link,
-      publishMode: "wordpress_live" as const,
+      ...(isWpDraftOnly
+        ? {}
+        : {
+            dataPubblicazione: new Date().toLocaleDateString("it-IT", {
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            }),
+            publishedAt: new Date().toISOString(),
+            publishMode: "wordpress_live" as const,
+          }),
     };
 
     try {
@@ -576,10 +589,17 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      mode: "wordpress_live",
-      message: `Articolo '${titolo}' PUBBLICATO su www.laterradegliaranci.it (ID WP: ${wpResult.id})!`,
+      mode: isWpDraftOnly ? "wordpress_draft" : "wordpress_live",
+      message: isWpDraftOnly
+        ? `Bozza '${titolo}' salvata su WordPress (ID WP: ${wpResult.id}) come draft privato!`
+        : `Articolo '${titolo}' PUBBLICATO su www.laterradegliaranci.it (ID WP: ${wpResult.id})!`,
       post: savedLocal,
-      wpResult: { id: wpResult.id, link: wpResult.link },
+      wpResult: {
+        id: wpResult.id,
+        link: wpResult.link,
+        status: wpResult.status,
+        featured_media: wpResult.featured_media,
+      },
     });
   } catch (error: any) {
     console.error("Errore salvataggio post:", error);

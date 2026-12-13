@@ -29,7 +29,7 @@ export async function GET(request: NextRequest) {
   const search = searchParams.get("search") || "";
 
   try {
-    let wpUrl = `https://www.laterradegliaranci.it/wp-json/wp/v2/media?per_page=50&page=${page}`;
+    let wpUrl = `https://www.laterradegliaranci.it/wp-json/wp/v2/media?media_type=image&per_page=50&page=${page}`;
     if (search) {
       wpUrl += `&search=${encodeURIComponent(search)}`;
     }
