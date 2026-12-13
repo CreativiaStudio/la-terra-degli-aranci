@@ -157,6 +157,7 @@ export default function BlogApprovalAdminPage() {
 
   // WP Media Library State
   const [mediaItems, setMediaItems] = useState<WPMediaItem[]>([]);
+  const [hasLoadedWpMedia, setHasLoadedWpMedia] = useState(false);
   const [isMediaModalOpen, setIsMediaModalOpen] = useState(false);
   const [targetBlockIdForImage, setTargetBlockIdForImage] = useState<string | "copertina" | null>(null);
   const [isLoadingMedia, setIsLoadingMedia] = useState(false);
@@ -223,9 +224,21 @@ export default function BlogApprovalAdminPage() {
           thumbnail: m.thumbnail || m.url
         }));
         if (page === 1) {
-          setMediaItems(formatted);
+          if (!search) {
+            setHasLoadedWpMedia(true);
+            setMediaItems((prev) => {
+              const seen = new Set(formatted.map((f) => f.url));
+              const localOnly = prev.filter((p) => !seen.has(p.url));
+              return [...localOnly, ...formatted];
+            });
+          } else {
+            setMediaItems(formatted);
+          }
         } else {
-          setMediaItems((prev) => [...prev, ...formatted]);
+          setMediaItems((prev) => {
+            const seen = new Set(prev.map((p) => p.url));
+            return [...prev, ...formatted.filter((f) => !seen.has(f.url))];
+          });
         }
         setMediaPage(page);
       }
@@ -309,8 +322,8 @@ export default function BlogApprovalAdminPage() {
   const handleOpenMediaPicker = (target: string | "copertina") => {
     setTargetBlockIdForImage(target);
     setIsMediaModalOpen(true);
-    if (mediaItems.length === 0) {
-      fetchWPMedia(1, "");
+    if (!hasLoadedWpMedia) {
+      fetchWPMedia(1, mediaSearchQuery);
     }
   };
 
@@ -858,10 +871,11 @@ export default function BlogApprovalAdminPage() {
         {/* Card 2: Prepara Nuova Bozza */}
         <div style={{ background: "#faf8f5", borderRadius: "24px", border: "2px dashed #ded7cd", overflow: "hidden", display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", padding: "2.5rem", textAlign: "center", cursor: "pointer", transition: "all 0.2s ease" }}
           onClick={() => {
+            const ts = Date.now();
             const newDraft: BlogPost = {
-              id: "bozza-" + Date.now(),
+              id: "bozza-" + ts,
               titolo: "Nuovo Articolo Blog in Preparazione",
-              slug: "nuovo-articolo-blog",
+              slug: "nuovo-articolo-blog-" + ts,
               estratto: "Fornisci il testo base o lascia generare l'articolo alla redazione prima dell'approvazione finale.",
               immagine: "https://laterradegliaranci.it/wp-content/uploads/2024/07/sala-terradegliaranci.jpg",
               categoria: "In Lavorazione",

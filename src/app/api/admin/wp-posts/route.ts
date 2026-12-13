@@ -274,6 +274,7 @@ export async function POST(request: NextRequest) {
       renderedHtml: htmlContent,
       faqsCount: collectedFaqs.length,
     };
+    delete (postBase as any).deleted;
 
     // Helper per mappare la categoria corretta su WordPress
     function getWpCategoryId(categoriaNameOrSlug: string): number[] {
@@ -653,6 +654,7 @@ export async function PATCH(request: NextRequest) {
       rankMathScore: Number(body?.rankMathScore || existing?.rankMathScore || 92),
       blocks: Array.isArray(body?.blocks) ? body.blocks : existing?.blocks || [],
     };
+    delete draftPayload.deleted;
 
     if (resetPublishState || nextStato !== "pubblicato") {
       delete draftPayload.wpPostId;

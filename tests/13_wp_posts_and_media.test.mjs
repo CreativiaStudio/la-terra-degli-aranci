@@ -290,4 +290,31 @@ describe("Test 13: WordPress Publishing Fail-Closed & Upload Foto", () => {
     assert.equal(mediaData.success, true);
     assert.ok(requestedUrls.some((u) => u.includes("media_type=image")), "GET /api/admin/wp-media deve filtrare media_type=image");
   });
+
+  test("7. PATCH con stesso slug di una bozza eliminata (deleted: true) NON eredita tombstone deleted: true", async () => {
+    const slug = "nuovo-articolo-riuso-slug";
+    await wpPostsRoute.DELETE(
+      new NextRequest(`http://localhost/api/admin/wp-posts?id=bozza-vecchia&slug=${slug}&permanent=1`, { method: "DELETE" })
+    );
+
+    const patchRes = await wpPostsRoute.PATCH(
+      jsonRequest("http://localhost/api/admin/wp-posts", "PATCH", {
+        id: "bozza-nuova",
+        titolo: "Nuova Bozza Ricreata",
+        slug,
+        estratto: "Contenuto nuovo",
+        blocks: [{ id: "b1", type: "paragraph", text: "Testo persistente" }],
+      })
+    );
+    const patchData = await patchRes.json();
+    assert.equal(patchData.success, true);
+    assert.equal(patchData.post.deleted, undefined);
+
+    globalThis.fetch = async () => new Response("[]", { status: 200 });
+    const getRes = await wpPostsRoute.GET();
+    const getData = await getRes.json();
+    const found = getData.posts.find((p) => p.id === "bozza-nuova");
+    assert.ok(found, "La nuova bozza salvata con lo stesso slug deve comparire in GET /api/admin/wp-posts");
+    assert.equal(found.titolo, "Nuova Bozza Ricreata");
+  });
 });
