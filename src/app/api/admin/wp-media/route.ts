@@ -3,12 +3,22 @@ import { uploadImageToR2 } from "@/lib/r2";
 import path from "path";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB
-const ALLOWED_IMAGE_MIMES: Record<string, string> = {
-  "image/jpeg": ".jpg",
-  "image/png": ".png",
-  "image/webp": ".webp",
-  "image/avif": ".avif",
-  "image/gif": ".gif",
+const ALLOWED_IMAGE_MIMES: Record<string, { ext: string; contentType: string }> = {
+  "image/jpeg": { ext: ".jpg", contentType: "image/jpeg" },
+  "image/jpg": { ext: ".jpg", contentType: "image/jpeg" },
+  "image/pjpeg": { ext: ".jpg", contentType: "image/jpeg" },
+  "image/png": { ext: ".png", contentType: "image/png" },
+  "image/webp": { ext: ".webp", contentType: "image/webp" },
+  "image/avif": { ext: ".avif", contentType: "image/avif" },
+  "image/gif": { ext: ".gif", contentType: "image/gif" },
+};
+const EXT_TO_IMAGE_INFO: Record<string, { ext: string; contentType: string }> = {
+  ".jpg": { ext: ".jpg", contentType: "image/jpeg" },
+  ".jpeg": { ext: ".jpg", contentType: "image/jpeg" },
+  ".png": { ext: ".png", contentType: "image/png" },
+  ".webp": { ext: ".webp", contentType: "image/webp" },
+  ".avif": { ext: ".avif", contentType: "image/avif" },
+  ".gif": { ext: ".gif", contentType: "image/gif" },
 };
 
 export const dynamic = "force-dynamic";
@@ -98,9 +108,24 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const mimeType = (file.type || "").toLowerCase().trim();
-    const ext = ALLOWED_IMAGE_MIMES[mimeType];
-    if (!ext) {
+    const rawMime = (file.type || "").toLowerCase().trim();
+    const rawExt = path.extname(file.name || "").toLowerCase();
+
+    if (rawMime === "image/heic" || rawMime === "image/heif" || rawExt === ".heic" || rawExt === ".heif") {
+      return NextResponse.json(
+        {
+          error:
+            "Formato HEIC/HEIF non supportato direttamente dal web: esporta la foto in JPG/PNG oppure ricaricala da browser aggiornato.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const resolvedFormat =
+      ALLOWED_IMAGE_MIMES[rawMime] ||
+      ((!rawMime || rawMime === "application/octet-stream") ? EXT_TO_IMAGE_INFO[rawExt] : undefined);
+
+    if (!resolvedFormat) {
       return NextResponse.json(
         { error: "Formato immagine non supportato. Consentiti: JPEG, PNG, WebP, AVIF, GIF." },
         { status: 400 }
@@ -115,10 +140,10 @@ export async function POST(request: NextRequest) {
 
     const rawBase = path.basename(file.name || "upload", path.extname(file.name || ""));
     const cleanBase = rawBase.replace(/[^a-zA-Z0-9-_]/g, "_") || "image";
-    const fileName = `media/blog/${Date.now()}_${cleanBase}${ext}`;
+    const fileName = `media/blog/${Date.now()}_${cleanBase}${resolvedFormat.ext}`;
 
     try {
-      const publicUrl = await uploadImageToR2(buffer, fileName, mimeType);
+      const publicUrl = await uploadImageToR2(buffer, fileName, resolvedFormat.contentType);
       return NextResponse.json({
         success: true,
         url: publicUrl,

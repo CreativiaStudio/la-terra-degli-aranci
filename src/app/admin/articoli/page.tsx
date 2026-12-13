@@ -43,6 +43,62 @@ interface BlogPost {
   dataPubblicazione?: string;
   wpPostId?: number;
   wpLink?: string;
+  publishMode?: "wordpress_live" | "ecosystem_approved";
+}
+
+function isTrulyLiveOnWp(post: Pick<BlogPost, "stato" | "wpPostId" | "wpLink">): boolean {
+  return post.stato === "pubblicato" && Boolean(post.wpPostId) && Boolean(post.wpLink);
+}
+
+/**
+ * Ridimensiona e comprime lato browser immagini pesanti (>1.4 MB o >1920px)
+ * evitando errori HTTP 413 Payload Too Large (limite Vercel 4.5 MB) da foto telefono/DSLR.
+ */
+async function compressImageForUpload(file: File): Promise<File> {
+  const lowerName = (file.name || "").toLowerCase();
+  const mime = (file.type || "").toLowerCase();
+  if (mime === "image/gif" || lowerName.endsWith(".gif")) {
+    return file;
+  }
+  const alreadyCompact =
+    file.size <= 1_400_000 &&
+    ["image/jpeg", "image/jpg", "image/png", "image/webp", "image/avif"].includes(mime);
+  if (alreadyCompact) {
+    return file;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Il browser non riesce a decodificare questo file immagine."));
+      el.src = objectUrl;
+    });
+
+    const maxSide = 1920;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round((img.naturalWidth || maxSide) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || maxSide) * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const outMime = mime === "image/webp" ? "image/webp" : "image/jpeg";
+    const outExt = outMime === "image/webp" ? ".webp" : ".jpg";
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, outMime, 0.86));
+    if (!blob || blob.size === 0) return file;
+    if (blob.size >= file.size && file.size <= 3_500_000) return file;
+
+    const baseName = (file.name || "foto").replace(/\.[^/.]+$/, "");
+    return new File([blob], `${baseName}${outExt}`, { type: outMime, lastModified: Date.now() });
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 const BRAND_VAULT_BANNED_REGEX = /\b(celiachi[ae]?|celiac[io]|senza\s+glutine|allergie\s+gravi|tenuta\s+santo\s+stefano)\b/i;
@@ -112,6 +168,7 @@ export default function BlogApprovalAdminPage() {
   const [editSlug, setEditSlug] = useState("");
   const [editCategory, setEditCategory] = useState("");
   const [editAuthor, setEditAuthor] = useState("");
+  const [editDataCreazione, setEditDataCreazione] = useState("");
   const [editExcerpt, setEditExcerpt] = useState("");
   const [editImage, setEditImage] = useState("");
   const [editImageCaption, setEditImageCaption] = useState("");
@@ -179,43 +236,70 @@ export default function BlogApprovalAdminPage() {
     }
   };
 
-  // Upload foto dal PC su Cloudflare R2 / Server Locale (opzionalmente diretto su uno specifico blocco o copertina)
+  // Upload foto dal PC su Cloudflare R2 (con auto-compressione < 1.4 MB e salvataggio automatico in bozza)
   const handleFileUpload = async (file: File, directTarget?: string | "copertina") => {
     const resolvedTarget = directTarget ?? targetBlockIdForImage;
+    const rawMime = (file.type || "").toLowerCase();
+    const lowerName = (file.name || "").toLowerCase();
+    if (rawMime === "image/heic" || rawMime === "image/heif" || lowerName.endsWith(".heic") || lowerName.endsWith(".heif")) {
+      alert("⚠️ Formato HEIC/HEIF non supportato direttamente: converti la foto in JPG o PNG prima del caricamento.");
+      return;
+    }
+
     setIsLoadingMedia(true);
+    setNotice("⏳ Ottimizzazione e caricamento foto in corso...");
     try {
+      const preparedFile = await compressImageForUpload(file).catch(() => file);
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", preparedFile);
 
       const res = await fetch("/api/admin/wp-media", {
         method: "POST",
         body: formData
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = { error: res.status === 413 ? "Foto troppo grande (supera il limite del server 4.5 MB)." : rawText.slice(0, 180) };
+      }
+
       if (res.ok && data.success) {
         const newMedia: WPMediaItem = {
           id: Date.now(),
-          title: data.title || file.name,
+          title: data.title || preparedFile.name,
           url: data.url,
           thumbnail: data.url
         };
         setMediaItems((prev) => [newMedia, ...prev]);
         if (resolvedTarget === "copertina") {
+          const nextAlt = editImageAlt || newMedia.title;
           setEditImage(newMedia.url);
-          if (!editImageAlt) setEditImageAlt(newMedia.title);
-          setNotice(`📸 Copertina aggiornata con "${file.name}"! Ricorda di salvare le modifiche.`);
+          if (!editImageAlt) setEditImageAlt(nextAlt);
+          await persistDraftSnapshot(
+            { immagine: newMedia.url, immagineAlt: nextAlt },
+            `📸 Foto di copertina caricata e salvata ("${preparedFile.name}")!`,
+            false
+          );
         } else if (resolvedTarget) {
-          setEditBlocks(prev => prev.map(b => b.id === resolvedTarget ? { ...b, url: newMedia.url, alt: b.alt || newMedia.title } : b));
-          setNotice(`📸 Foto blocco aggiornata con "${file.name}"! Ricorda di salvare le modifiche.`);
+          const nextBlocks = editBlocks.map(b => b.id === resolvedTarget ? { ...b, url: newMedia.url, alt: b.alt || newMedia.title } : b);
+          setEditBlocks(nextBlocks);
+          await persistDraftSnapshot(
+            { blocks: nextBlocks },
+            `📸 Foto del blocco caricata e salvata ("${preparedFile.name}")!`,
+            false
+          );
         }
         setIsMediaModalOpen(false);
-        setTimeout(() => setNotice(null), 4000);
       } else {
-        alert(`Errore caricamento: ${data.error || "Errore sconosciuto"}`);
+        setNotice(null);
+        alert(`Errore caricamento: ${data.error || `Errore server HTTP ${res.status}`}`);
       }
     } catch (err: any) {
       console.error("Errore upload file:", err);
+      setNotice(null);
       alert(`Errore caricamento: ${err.message}`);
     } finally {
       setIsLoadingMedia(false);
@@ -230,17 +314,36 @@ export default function BlogApprovalAdminPage() {
     }
   };
 
-  const handleSelectMedia = (media: WPMediaItem) => {
+  const handleSelectMedia = async (media: WPMediaItem) => {
     if (targetBlockIdForImage === "copertina") {
+      const nextAlt = editImageAlt || media.title;
       setEditImage(media.url);
-      if (!editImageAlt) setEditImageAlt(media.title);
-      setNotice(`🖼️ Immagine di copertina (Featured Image) impostata!`);
+      if (!editImageAlt) setEditImageAlt(nextAlt);
+      setIsMediaModalOpen(false);
+      await persistDraftSnapshot(
+        { immagine: media.url, immagineAlt: nextAlt },
+        `🖼️ Immagine di copertina aggiornata e salvata dalla Media Library!`,
+        false
+      );
     } else if (targetBlockIdForImage) {
-      setEditBlocks(prev => prev.map(b => b.id === targetBlockIdForImage ? { ...b, url: media.url, alt: b.alt || media.title } : b));
-      setNotice(`📷 Foto del blocco aggiornata dalla Media Library!`);
+      const nextBlocks = editBlocks.map(b => b.id === targetBlockIdForImage ? { ...b, url: media.url, alt: b.alt || media.title } : b);
+      setEditBlocks(nextBlocks);
+      setIsMediaModalOpen(false);
+      await persistDraftSnapshot(
+        { blocks: nextBlocks },
+        `📷 Foto del blocco aggiornata e salvata dalla Media Library!`,
+        false
+      );
+    } else {
+      setIsMediaModalOpen(false);
     }
-    setIsMediaModalOpen(false);
-    setTimeout(() => setNotice(null), 3000);
+  };
+
+  const openEditorFocusedOn = (elementId: string) => {
+    setIsEditing(true);
+    setTimeout(() => {
+      document.getElementById(elementId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
   };
 
   const handleOpenPreview = (post: BlogPost) => {
@@ -249,6 +352,7 @@ export default function BlogApprovalAdminPage() {
     setEditSlug(post.slug || "");
     setEditCategory(post.categoria || "I Nostri Ricevimenti");
     setEditAuthor(post.autore || "Roberto Sola & Redazione TDA");
+    setEditDataCreazione(post.dataCreazione || "Oggi");
     setEditExcerpt(post.estratto);
     setEditImage(post.immagine);
     setEditImageCaption(post.immagineCaption || "");
@@ -308,6 +412,73 @@ export default function BlogApprovalAdminPage() {
     setEditBlocks(prev => prev.filter(b => b.id !== id));
   };
 
+  const handleMoveBlock = (index: number, direction: -1 | 1) => {
+    setEditBlocks(prev => {
+      const targetIndex = index + direction;
+      if (targetIndex < 0 || targetIndex >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(targetIndex, 0, moved);
+      return next;
+    });
+  };
+
+  const buildCurrentPostSnapshot = (base: BlogPost, overrides: Partial<BlogPost> = {}): BlogPost => ({
+    ...base,
+    titolo: editTitle || base.titolo,
+    slug: editSlug || base.slug,
+    categoria: editCategory || base.categoria,
+    autore: editAuthor || base.autore,
+    dataCreazione: editDataCreazione || base.dataCreazione,
+    estratto: editExcerpt,
+    immagine: editImage,
+    immagineCaption: editImageCaption,
+    immagineAlt: editImageAlt,
+    focusKeyword: editFocusKeyword,
+    seoTitle: editSeoTitle || editTitle || base.seoTitle,
+    seoDescription: editSeoDescription,
+    blocks: editBlocks,
+    ...overrides,
+  });
+
+  const persistDraftSnapshot = async (
+    overrides: Partial<BlogPost> = {},
+    successMessage = "💾 Tutte le modifiche (testi, foto, didascalie e SEO) sono state salvate in modo persistente!",
+    closeEditor = false
+  ): Promise<BlogPost | null> => {
+    if (!selectedPost) return null;
+    const updatedPost = buildCurrentPostSnapshot(selectedPost, overrides);
+    setIsSavingDraft(true);
+    try {
+      const res = await fetch("/api/admin/wp-posts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(updatedPost),
+      });
+      const data = await res.json().catch(() => ({}));
+      const persisted = res.ok && data.post ? { ...updatedPost, ...data.post } : updatedPost;
+      setPosts((prev) => prev.map((p) => (p.id === selectedPost.id ? persisted : p)));
+      setSelectedPost(persisted);
+      if (closeEditor) setIsEditing(false);
+      setNotice(
+        res.ok
+          ? successMessage
+          : "⚠️ Modifiche salvate in sessione (avviso server: riprova a salvare)."
+      );
+      setTimeout(() => setNotice(null), 4500);
+      return persisted;
+    } catch {
+      setPosts((prev) => prev.map((p) => (p.id === selectedPost.id ? updatedPost : p)));
+      setSelectedPost(updatedPost);
+      if (closeEditor) setIsEditing(false);
+      setNotice("⚠️ Modifiche applicate in anteprima (errore di rete durante il salvataggio cloud).");
+      setTimeout(() => setNotice(null), 4500);
+      return updatedPost;
+    } finally {
+      setIsSavingDraft(false);
+    }
+  };
+
   const handleSaveChanges = async () => {
     if (!selectedPost) return;
     const violations = findBrandVaultViolations({
@@ -325,54 +496,17 @@ export default function BlogApprovalAdminPage() {
       if (!proceed) return;
     }
 
-    const updatedPost: BlogPost = {
-      ...selectedPost,
-      titolo: editTitle,
-      slug: editSlug || selectedPost.slug,
-      categoria: editCategory || selectedPost.categoria,
-      autore: editAuthor || selectedPost.autore,
-      estratto: editExcerpt,
-      immagine: editImage,
-      immagineCaption: editImageCaption,
-      immagineAlt: editImageAlt,
-      focusKeyword: editFocusKeyword,
-      seoTitle: editSeoTitle,
-      seoDescription: editSeoDescription,
-      blocks: editBlocks,
-    };
-
-    setIsSavingDraft(true);
-    try {
-      const res = await fetch("/api/admin/wp-posts", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(updatedPost),
-      });
-      const data = await res.json();
-      const persisted = res.ok && data.post ? { ...updatedPost, ...data.post } : updatedPost;
-      setPosts((prev) => prev.map((p) => (p.id === selectedPost.id ? persisted : p)));
-      setSelectedPost(persisted);
-      setIsEditing(false);
-      setNotice(
-        res.ok
-          ? "💾 Tutte le modifiche (testi, foto, didascalie e SEO) sono state salvate in modo persistente!"
-          : "⚠️ Modifiche salvate in sessione (avviso server: riprova a salvare)."
-      );
-      setTimeout(() => setNotice(null), 4000);
-    } catch {
-      setPosts((prev) => prev.map((p) => (p.id === selectedPost.id ? updatedPost : p)));
-      setSelectedPost(updatedPost);
-      setIsEditing(false);
-      setNotice("⚠️ Modifiche applicate in anteprima (errore di rete durante il salvataggio cloud).");
-      setTimeout(() => setNotice(null), 4000);
-    } finally {
-      setIsSavingDraft(false);
-    }
+    await persistDraftSnapshot(
+      {},
+      "💾 Tutte le modifiche (testi, foto, didascalie e SEO) sono state salvate in modo persistente!",
+      true
+    );
   };
 
   const handleApproveAndPublish = async (postId: string) => {
-    const postToPublish = posts.find((p) => p.id === postId);
-    if (!postToPublish) return;
+    const basePost = posts.find((p) => p.id === postId);
+    if (!basePost) return;
+    const postToPublish = selectedPost?.id === postId ? buildCurrentPostSnapshot(basePost) : basePost;
 
     const violations = findBrandVaultViolations(postToPublish);
     if (violations.length > 0) {
@@ -388,7 +522,7 @@ export default function BlogApprovalAdminPage() {
     }
 
     setPublishingId(postId);
-    setNotice("🚀 Invio e pubblicazione articolo con Rank Math SEO e FAQ Schema...");
+    setNotice("🚀 Invio e pubblicazione reale su WordPress (Rank Math SEO + FAQ Schema)...");
 
     try {
       const res = await fetch("/api/admin/wp-posts", {
@@ -406,6 +540,7 @@ export default function BlogApprovalAdminPage() {
           immagineCaption: postToPublish.immagineCaption,
           immagineAlt: postToPublish.immagineAlt,
           categoria: postToPublish.categoria,
+          dataCreazione: postToPublish.dataCreazione,
           blocks: postToPublish.blocks,
           focusKeyword: postToPublish.focusKeyword,
           seoTitle: postToPublish.seoTitle,
@@ -414,38 +549,43 @@ export default function BlogApprovalAdminPage() {
         })
       });
 
-      const data = await res.json();
-      if (res.ok && data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && (data.wpResult?.id || data.post?.wpPostId) && (data.wpResult?.link || data.post?.wpLink)) {
         const wpPostId = data.wpResult?.id || data.post?.wpPostId;
-        const wpLink = data.wpResult?.link || data.post?.wpLink || `https://www.laterradegliaranci.it/${postToPublish.slug}/`;
-
-        setPosts((prev) =>
-          prev.map((p) => {
-            if (p.id === postId) {
-              return {
-                ...p,
-                stato: "pubblicato",
-                wpPostId,
-                wpLink,
-                dataPubblicazione: new Date().toLocaleDateString("it-IT", {
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric"
-                })
-              };
-            }
-            return p;
+        const wpLink = data.wpResult?.link || data.post?.wpLink;
+        const nextPost: BlogPost = {
+          ...postToPublish,
+          ...(data.post || {}),
+          stato: "pubblicato",
+          publishMode: "wordpress_live",
+          wpPostId,
+          wpLink,
+          dataPubblicazione: new Date().toLocaleDateString("it-IT", {
+            day: "numeric",
+            month: "long",
+            year: "numeric"
           })
-        );
+        };
+
+        setPosts((prev) => prev.map((p) => (p.id === postId ? nextPost : p)));
         if (selectedPost?.id === postId) {
-          setSelectedPost((prev) => (prev ? { ...prev, stato: "pubblicato", wpPostId, wpLink } : null));
+          setSelectedPost(nextPost);
+          setIsEditing(false);
         }
-        setNotice(`✅ ${data.message || "Articolo approvato e pubblicato con successo!"}`);
+        setNotice(`✅ ${data.message || "Articolo approvato e pubblicato su WordPress!"}`);
       } else {
-        alert(`Errore pubblicazione: ${data.error || "Impossibile completare la pubblicazione"}`);
+        if (data.post) {
+          setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, ...data.post } : p)));
+          if (selectedPost?.id === postId) {
+            setSelectedPost((prev) => (prev ? { ...prev, ...data.post } : null));
+          }
+        }
+        setNotice(null);
+        alert(`Errore pubblicazione WordPress: ${data.error || `Impossibile pubblicare (HTTP ${res.status})`}`);
       }
     } catch (err: any) {
       console.error("Errore chiamata wp-posts:", err);
+      setNotice(null);
       alert(`Errore di connessione: ${err.message}`);
     } finally {
       setPublishingId(null);
@@ -495,15 +635,23 @@ export default function BlogApprovalAdminPage() {
     }
   };
 
-  const handleDeletePost = (postId: string) => {
-    if (confirm("Sei sicuro di voler eliminare questa bozza? L'azione non è reversibile.")) {
-      setPosts(prev => prev.filter(p => p.id !== postId));
-      if (selectedPost?.id === postId) {
-        setSelectedPost(null);
-      }
-      setNotice("🗑️ Bozza eliminata con successo dall'Ecosistema.");
-      setTimeout(() => setNotice(null), 3000);
+  const handleDeletePost = async (postId: string) => {
+    const target = posts.find((p) => p.id === postId);
+    if (!confirm("Sei sicuro di voler eliminare questa bozza? L'azione non è reversibile.")) return;
+    try {
+      const slugParam = target?.slug ? `&slug=${encodeURIComponent(target.slug)}` : "";
+      await fetch(`/api/admin/wp-posts?id=${encodeURIComponent(postId)}${slugParam}&permanent=1`, {
+        method: "DELETE",
+      });
+    } catch {
+      // ignore offline error
     }
+    setPosts(prev => prev.filter(p => p.id !== postId));
+    if (selectedPost?.id === postId) {
+      setSelectedPost(null);
+    }
+    setNotice("🗑️ Bozza eliminata con successo dall'Ecosistema.");
+    setTimeout(() => setNotice(null), 3000);
   };
 
   return (
@@ -537,7 +685,7 @@ export default function BlogApprovalAdminPage() {
       {/* Grid Bozze in Approvazione - Strict 2 Colonne */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "1.8rem", marginBottom: "3rem" }}>
         {posts.map((p) => {
-          const isPub = p.stato === "pubblicato";
+          const isPub = isTrulyLiveOnWp(p);
 
           return (
             <div key={p.id} style={{ background: "#ffffff", borderRadius: "24px", border: "1px solid #e8e2d9", overflow: "hidden", boxShadow: "0 12px 35px rgba(0,0,0,0.04)", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
@@ -663,7 +811,7 @@ export default function BlogApprovalAdminPage() {
                 ) : (
                   <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
                     <a
-                      href={p.wpLink || `https://www.laterradegliaranci.it/${p.slug}/`}
+                      href={p.wpLink}
                       target="_blank"
                       rel="noreferrer"
                       style={{
@@ -762,8 +910,8 @@ export default function BlogApprovalAdminPage() {
               <span style={{ fontSize: "0.78rem", textTransform: "uppercase", letterSpacing: "1.5px", color: "#e58c2c", fontWeight: 800 }}>
                 {selectedPost.categoria}
               </span>
-              <span style={{ fontSize: "0.75rem", background: selectedPost.stato === "pubblicato" ? "#f0fdf4" : "#fff7ed", color: selectedPost.stato === "pubblicato" ? "#166534" : "#c2410c", padding: "0.25rem 0.7rem", borderRadius: "12px", fontWeight: 700 }}>
-                {selectedPost.stato === "pubblicato" ? "Pubblicato su WordPress" : "Bozza / In Revisione Roberto"}
+              <span style={{ fontSize: "0.75rem", background: isTrulyLiveOnWp(selectedPost) ? "#f0fdf4" : "#fff7ed", color: isTrulyLiveOnWp(selectedPost) ? "#166534" : "#c2410c", padding: "0.25rem 0.7rem", borderRadius: "12px", fontWeight: 700 }}>
+                {isTrulyLiveOnWp(selectedPost) ? "✅ Pubblicato Live su WordPress" : "⏳ Bozza / In Revisione Roberto"}
               </span>
             </div>
 
@@ -782,19 +930,41 @@ export default function BlogApprovalAdminPage() {
                   <span>📅 {selectedPost.dataCreazione}</span>
                 </div>
 
-                {/* IMMAGINE IN EVIDENZA (FEATURED IMAGE) HERO */}
+                {/* IMMAGINE IN EVIDENZA (FEATURED IMAGE) HERO — MODIFICABILE CON 1 CLICK */}
                 <figure style={{ margin: "0 0 2.2rem 0" }}>
                   <div style={{ position: "relative", height: "380px", backgroundImage: `url('${editImage || selectedPost.immagine}')`, backgroundSize: "cover", backgroundPosition: "center", borderRadius: "20px", boxShadow: "0 12px 30px rgba(0,0,0,0.08)" }}>
-                    <div style={{ position: "absolute", bottom: "1rem", left: "1rem", background: "rgba(0,0,0,0.7)", backdropFilter: "blur(6px)", color: "#fff", padding: "0.4rem 0.9rem", borderRadius: "12px", fontSize: "0.8rem", fontWeight: 700 }}>
+                    <div style={{ position: "absolute", top: "1rem", left: "1rem", background: "rgba(0,0,0,0.7)", backdropFilter: "blur(6px)", color: "#fff", padding: "0.4rem 0.9rem", borderRadius: "12px", fontSize: "0.8rem", fontWeight: 700 }}>
                       🖼️ Immagine in Evidenza (Featured Image WP)
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditing(true)}
-                      style={{ position: "absolute", bottom: "1rem", right: "1rem", background: "#e58c2c", color: "#fff", border: "none", padding: "0.45rem 0.95rem", borderRadius: "12px", fontSize: "0.8rem", fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.25)" }}
-                    >
-                      ✏️ Cambia Foto o Sottotitolo
-                    </button>
+                    <div style={{ position: "absolute", bottom: "1rem", right: "1rem", left: "1rem", display: "flex", justifyContent: "flex-end", gap: "0.5rem", flexWrap: "wrap" }}>
+                      <label style={{ background: "#166534", color: "#fff", padding: "0.48rem 0.95rem", borderRadius: "12px", fontSize: "0.8rem", fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.28)", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
+                        {isLoadingMedia ? "⏳ Caricamento..." : "📤 Carica Foto dal PC"}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          style={{ display: "none" }}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) handleFileUpload(file, "copertina");
+                            e.currentTarget.value = "";
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenMediaPicker("copertina")}
+                        style={{ background: "#ffffff", color: "#1e1b18", border: "none", padding: "0.48rem 0.95rem", borderRadius: "12px", fontSize: "0.8rem", fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.25)" }}
+                      >
+                        🖼️ Libreria WP
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditorFocusedOn("editor-hero-image-section")}
+                        style={{ background: "#e58c2c", color: "#fff", border: "none", padding: "0.48rem 0.95rem", borderRadius: "12px", fontSize: "0.8rem", fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 12px rgba(0,0,0,0.25)" }}
+                      >
+                        ✏️ Sottotitolo & Alt SEO
+                      </button>
+                    </div>
                   </div>
                   {(editImageCaption || selectedPost.immagineCaption) && (
                     <figcaption style={{ fontSize: "0.85rem", color: "#78716c", textAlign: "center", marginTop: "0.6rem", fontStyle: "italic" }}>
@@ -824,13 +994,35 @@ export default function BlogApprovalAdminPage() {
                         <figure key={b.id} style={{ margin: "1.2rem 0", position: "relative" }}>
                           <div style={{ position: "relative" }}>
                             <img src={b.url} alt={b.alt || b.caption || "Foto Articolo TDA"} style={{ width: "100%", maxHeight: "420px", objectFit: "cover", borderRadius: "20px", boxShadow: "0 10px 25px rgba(0,0,0,0.08)" }} />
-                            <button
-                              type="button"
-                              onClick={() => setIsEditing(true)}
-                              style={{ position: "absolute", bottom: "0.85rem", right: "0.85rem", background: "rgba(30,27,24,0.82)", color: "#fff", border: "1px solid rgba(255,255,255,0.25)", padding: "0.35rem 0.8rem", borderRadius: "10px", fontSize: "0.76rem", fontWeight: 700, cursor: "pointer" }}
-                            >
-                              ✏️ Modifica Foto / Sottotitolo
-                            </button>
+                            <div style={{ position: "absolute", bottom: "0.85rem", right: "0.85rem", left: "0.85rem", display: "flex", justifyContent: "flex-end", gap: "0.45rem", flexWrap: "wrap" }}>
+                              <label style={{ background: "#166534", color: "#fff", border: "1px solid rgba(255,255,255,0.25)", padding: "0.38rem 0.85rem", borderRadius: "10px", fontSize: "0.76rem", fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 10px rgba(0,0,0,0.28)" }}>
+                                📤 Carica Foto
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  style={{ display: "none" }}
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) handleFileUpload(file, b.id);
+                                    e.currentTarget.value = "";
+                                  }}
+                                />
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenMediaPicker(b.id)}
+                                style={{ background: "rgba(255,255,255,0.95)", color: "#1e1b18", border: "none", padding: "0.38rem 0.85rem", borderRadius: "10px", fontSize: "0.76rem", fontWeight: 800, cursor: "pointer", boxShadow: "0 4px 10px rgba(0,0,0,0.22)" }}
+                              >
+                                🖼️ Libreria WP
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditorFocusedOn(`editor-block-${b.id}`)}
+                                style={{ background: "rgba(30,27,24,0.88)", color: "#fff", border: "1px solid rgba(255,255,255,0.25)", padding: "0.38rem 0.85rem", borderRadius: "10px", fontSize: "0.76rem", fontWeight: 700, cursor: "pointer" }}
+                              >
+                                ✏️ Sottotitolo
+                              </button>
+                            </div>
                           </div>
                           {visibleSubtitle && (
                             <figcaption style={{ fontSize: "0.84rem", color: "#57534e", textAlign: "center", display: "block", marginTop: "0.55rem", fontStyle: "italic" }}>
@@ -957,7 +1149,7 @@ export default function BlogApprovalAdminPage() {
                     ✏️ Modifica Testo, Rank Math SEO & FAQ
                   </button>
 
-                  {selectedPost.stato !== "pubblicato" ? (
+                  {!isTrulyLiveOnWp(selectedPost) ? (
                     <button
                       type="button"
                       disabled={publishingId === selectedPost.id}
@@ -969,7 +1161,7 @@ export default function BlogApprovalAdminPage() {
                   ) : (
                     <div style={{ display: "flex", gap: "0.9rem", alignItems: "center", flexWrap: "wrap" }}>
                       <a
-                        href={selectedPost.wpLink || `https://www.laterradegliaranci.it/${selectedPost.slug}/`}
+                        href={selectedPost.wpLink}
                         target="_blank"
                         rel="noreferrer"
                         style={{
@@ -1065,7 +1257,7 @@ export default function BlogApprovalAdminPage() {
                       style={{ width: "100%", padding: "0.7rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "1.05rem", fontWeight: 700, color: "#1e1b18", background: "#fff" }}
                     />
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.8rem" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: "0.8rem" }}>
                     <div>
                       <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.25rem" }}>Categoria WordPress</label>
                       <input
@@ -1081,6 +1273,15 @@ export default function BlogApprovalAdminPage() {
                         type="text"
                         value={editAuthor}
                         onChange={(e) => setEditAuthor(e.target.value)}
+                        style={{ width: "100%", padding: "0.6rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.88rem", background: "#fff" }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.25rem" }}>Data Articolo</label>
+                      <input
+                        type="text"
+                        value={editDataCreazione}
+                        onChange={(e) => setEditDataCreazione(e.target.value)}
                         style={{ width: "100%", padding: "0.6rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.88rem", background: "#fff" }}
                       />
                     </div>
@@ -1150,8 +1351,8 @@ export default function BlogApprovalAdminPage() {
                   </div>
                 </div>
 
-                {/* IMMAGINE IN EVIDENZA (FEATURED IMAGE) — FOTO, UPLOAD DIRETTO & SOTTOTITOLO */}
-                <div style={{ background: "#faf8f5", padding: "1.1rem 1.3rem", borderRadius: "16px", border: "1px solid #eee7de", display: "flex", gap: "1rem", alignItems: "flex-start", flexWrap: "wrap" }}>
+                {/* IMMAGINE IN EVIDENZA (FEATURED IMAGE) — FOTO, UPLOAD DIRETTO, URL & SOTTOTITOLO */}
+                <div id="editor-hero-image-section" style={{ background: "#faf8f5", padding: "1.1rem 1.3rem", borderRadius: "16px", border: "1px solid #eee7de", display: "flex", gap: "1rem", alignItems: "flex-start", flexWrap: "wrap" }}>
                   <div style={{ width: "150px", height: "100px", backgroundImage: `url('${editImage}')`, backgroundSize: "cover", backgroundPosition: "center", borderRadius: "12px", border: "1px solid #ddd", flexShrink: 0 }}></div>
                   <div style={{ flex: 1, minWidth: "260px", display: "flex", flexDirection: "column", gap: "0.55rem" }}>
                     <div>
@@ -1160,7 +1361,7 @@ export default function BlogApprovalAdminPage() {
                     </div>
                     <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
                       <label style={{ background: "#166534", color: "#fff", padding: "0.42rem 0.9rem", borderRadius: "8px", fontSize: "0.8rem", fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}>
-                        📤 Carica Nuova Foto dal PC
+                        {isLoadingMedia ? "⏳ Caricamento..." : "📤 Carica Nuova Foto dal PC"}
                         <input
                           type="file"
                           accept="image/*"
@@ -1179,6 +1380,16 @@ export default function BlogApprovalAdminPage() {
                       >
                         🖼️ Scegli da WP Media
                       </button>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: "0.75rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.2rem" }}>URL Foto Principale (modificabile direttamente)</label>
+                      <input
+                        type="url"
+                        value={editImage}
+                        onChange={(e) => setEditImage(e.target.value)}
+                        placeholder="https://..."
+                        style={{ width: "100%", padding: "0.45rem 0.65rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.8rem", fontFamily: "monospace", background: "#fff" }}
+                      />
                     </div>
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.6rem" }}>
                       <div>
@@ -1212,7 +1423,7 @@ export default function BlogApprovalAdminPage() {
                   </span>
 
                   {editBlocks.map((block, idx) => (
-                    <div key={block.id} style={{ background: "#ffffff", border: "1.5px solid #ded7cd", borderRadius: "16px", padding: "1.2rem", boxShadow: "0 4px 12px rgba(0,0,0,0.02)", position: "relative" }}>
+                    <div id={`editor-block-${block.id}`} key={block.id} style={{ background: "#ffffff", border: "1.5px solid #ded7cd", borderRadius: "16px", padding: "1.2rem", boxShadow: "0 4px 12px rgba(0,0,0,0.02)", position: "relative" }}>
                       
                       {/* Controls Bar Blocco */}
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.6rem", borderBottom: "1px solid #f0ede8", paddingBottom: "0.5rem" }}>
@@ -1241,6 +1452,24 @@ export default function BlogApprovalAdminPage() {
                               </button>
                             </>
                           )}
+                          <button
+                            type="button"
+                            title="Sposta blocco su"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveBlock(idx, -1)}
+                            style={{ background: "#f5f5f4", color: idx === 0 ? "#cbd5e1" : "#44403c", border: "none", padding: "0.25rem 0.5rem", borderRadius: "6px", fontWeight: 700, fontSize: "0.78rem", cursor: idx === 0 ? "default" : "pointer" }}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            title="Sposta blocco giù"
+                            disabled={idx === editBlocks.length - 1}
+                            onClick={() => handleMoveBlock(idx, 1)}
+                            style={{ background: "#f5f5f4", color: idx === editBlocks.length - 1 ? "#cbd5e1" : "#44403c", border: "none", padding: "0.25rem 0.5rem", borderRadius: "6px", fontWeight: 700, fontSize: "0.78rem", cursor: idx === editBlocks.length - 1 ? "default" : "pointer" }}
+                          >
+                            ↓
+                          </button>
                           <button
                             type="button"
                             onClick={() => handleDeleteBlock(block.id)}
@@ -1422,6 +1651,16 @@ export default function BlogApprovalAdminPage() {
                               </button>
                             </div>
                             <div>
+                              <label style={{ fontSize: "0.74rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.2rem" }}>URL Foto blocco (modificabile direttamente)</label>
+                              <input
+                                type="url"
+                                value={block.url ?? ""}
+                                onChange={(e) => setEditBlocks(prev => prev.map(b => b.id === block.id ? { ...b, url: e.target.value } : b))}
+                                placeholder="https://..."
+                                style={{ width: "100%", padding: "0.42rem 0.65rem", borderRadius: "8px", border: "1px solid #ded7cd", fontSize: "0.8rem", fontFamily: "monospace", background: "#fff" }}
+                              />
+                            </div>
+                            <div>
                               <label style={{ fontSize: "0.74rem", fontWeight: 700, color: "#444", display: "block", marginBottom: "0.2rem" }}>Sottotitolo / Didascalia visibile sotto la foto</label>
                               <input
                                 type="text"
@@ -1560,13 +1799,13 @@ export default function BlogApprovalAdminPage() {
                 borderRadius: "12px",
                 fontSize: "0.88rem",
                 fontWeight: 700,
-                cursor: "pointer",
+                cursor: isLoadingMedia ? "wait" : "pointer",
                 boxShadow: "0 4px 12px rgba(22,101,52,0.2)",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "0.5rem"
               }}>
-                📤 Carica Foto dal PC su WP
+                {isLoadingMedia ? "⏳ Ottimizzazione e caricamento..." : "📤 Carica Foto dal PC"}
                 <input
                   type="file"
                   accept="image/*"
@@ -1576,6 +1815,7 @@ export default function BlogApprovalAdminPage() {
                     if (file) {
                       handleFileUpload(file);
                     }
+                    e.currentTarget.value = "";
                   }}
                 />
               </label>

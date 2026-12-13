@@ -174,8 +174,10 @@ export async function POST(request: NextRequest) {
           htmlContent += `<!-- wp:paragraph -->\n<p>${b.text || ""}</p>\n<!-- /wp:paragraph -->\n\n`;
           break;
         case "image": {
+          const safeUrl = String(b.url || "").replace(/"/g, "&quot;");
+          const safeAlt = String(b.alt || b.caption || titolo).replace(/"/g, "&quot;");
           const imgCaption = b.caption ? `<figcaption class="wp-element-caption">${b.caption}</figcaption>` : "";
-          htmlContent += `<!-- wp:image -->\n<figure class="wp-block-image size-large"><img src="${b.url || ""}" alt="${b.alt || b.caption || titolo}" />${imgCaption}</figure>\n<!-- /wp:image -->\n\n`;
+          htmlContent += `<!-- wp:image -->\n<figure class="wp-block-image size-large"><img src="${safeUrl}" alt="${safeAlt}" />${imgCaption}</figure>\n<!-- /wp:image -->\n\n`;
           break;
         }
         case "quote":
@@ -238,27 +240,37 @@ export async function POST(request: NextRequest) {
       htmlContent += `<!-- wp:html -->\n<script type="application/ld+json">\n${JSON.stringify(faqSchema, null, 2)}\n</script>\n<!-- /wp:html -->\n`;
     }
 
-    // 4. Prepara oggetto Post per salvataggio locale & WordPress
-    const postRecord = {
-      id: id || `post-${Date.now()}`,
+    const sanitizeEnv = (v: string | undefined | null) =>
+      String(v || "").trim().replace(/^["']|["']$/g, "").trim();
+
+    await hydrateStoreFromCloud();
+    const existingLocal = getBlogPostsLocal().find(
+      (p: any) => p.id === body?.id || (slug && p.slug === slug)
+    );
+
+    // 4. Prepara oggetto Post base per salvataggio locale / WordPress (NO stato pubblicato finché WP non conferma 200 OK!)
+    const postBase = {
+      ...(existingLocal || {}),
+      id: id || existingLocal?.id || `post-${Date.now()}`,
       titolo,
       slug,
       estratto,
       immagine,
       immagineCaption,
       immagineAlt,
-      categoria: categoria || "Gastronomia & Menù",
+      categoria: categoria || existingLocal?.categoria || "Gastronomia & Menù",
       autore,
-      stato: "pubblicato" as const,
-      dataPubblicazione: new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
+      dataCreazione:
+        body?.dataCreazione ||
+        existingLocal?.dataCreazione ||
+        new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
       focusKeyword,
       seoTitle: seoTitle || titolo,
       seoDescription: seoDescription || estratto,
-      rankMathScore: 92,
+      rankMathScore: Number(body?.rankMathScore || existingLocal?.rankMathScore || 92),
       blocks,
       renderedHtml: htmlContent,
       faqsCount: collectedFaqs.length,
-      publishedAt: new Date().toISOString()
     };
 
     // Helper per mappare la categoria corretta su WordPress
@@ -349,105 +361,213 @@ export async function POST(request: NextRequest) {
       return null;
     }
 
-    // 5. Tentativo di pubblicazione reale su WordPress REST API
-    const wpUrl = process.env.WP_URL || "https://www.laterradegliaranci.it";
-    const wpUser = process.env.WP_USERNAME || "Mario";
-    const wpPass = process.env.WP_APPLICATION_PASSWORD || process.env.WP_APP_PASSWORD || "";
-
-    let wpResult: any = null;
-    let publishMode: "wordpress_live" | "ecosystem_approved" = "ecosystem_approved";
-    let statusMessage = "";
-
-    if (wpUser && wpPass) {
-      try {
-        const credentials = Buffer.from(`${wpUser}:${wpPass}`).toString("base64");
-
-        // Risolvi o importa l'immagine in evidenza (featured_media)
-        let featuredMediaId: number | null = null;
-        if (immagine) {
-          featuredMediaId = await getOrCreateWpMediaId(immagine, wpUrl, credentials);
-        }
-
-        const wpPayload: any = {
-          title: titolo,
-          slug,
-          content: htmlContent,
-          excerpt: estratto,
-          status: "publish",
-          categories: getWpCategoryId(categoria),
-          meta: {
-            rank_math_title: seoTitle || titolo,
-            rank_math_description: seoDescription || estratto,
-            rank_math_focus_keyword: focusKeyword
-          }
-        };
-
-        if (featuredMediaId) {
-          wpPayload.featured_media = featuredMediaId;
-        }
-
-        // Verifica se il post esiste già su WP per aggiornarlo anziché duplicarlo
-        let targetPostId = body.wpPostId;
-        if (!targetPostId) {
-          try {
-            const checkRes = await fetch(`${wpUrl}/wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&status=any`, {
-              headers: {
-                Authorization: `Basic ${credentials}`,
-                "User-Agent": "AntigravityEcosystemBridge/1.0"
-              }
-            });
-            if (checkRes.ok) {
-              const existingList = await checkRes.json();
-              if (Array.isArray(existingList) && existingList.length > 0) {
-                targetPostId = existingList[0].id;
-              }
-            }
-          } catch {
-            // ignore
-          }
-        }
-
-        const endpoint = targetPostId
-          ? `${wpUrl}/wp-json/wp/v2/posts/${targetPostId}`
-          : `${wpUrl}/wp-json/wp/v2/posts`;
-
-        const wpResponse = await fetch(endpoint, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Basic ${credentials}`,
-            "User-Agent": "AntigravityEcosystemBridge/1.0"
-          },
-          body: JSON.stringify(wpPayload)
-        });
-
-        if (wpResponse.ok) {
-          wpResult = await wpResponse.json();
-          publishMode = "wordpress_live";
-          statusMessage = `Articolo '${titolo}' PUBBLICATO su www.laterradegliaranci.it (ID WP: ${wpResult.id}) con Rank Math SEO e FAQ Schema!`;
-        } else {
-          const errText = await wpResponse.text();
-          console.warn(`WP REST API risposta non-200 (${wpResponse.status}):`, errText);
-          statusMessage = `Articolo approvato nell'Ecosistema TDA. Salvato in locale (WP ha risposto con stato ${wpResponse.status}).`;
-        }
-      } catch (wpErr: any) {
-        console.warn("Errore connessione WP REST API:", wpErr.message);
-        statusMessage = `Articolo approvato nell'Ecosistema TDA. Memorizzato con successo in locale (WP offline o protetto da firewall).`;
+    // Helper per preservare le modifiche in bozza (MAI marchiare pubblicato senza risposta reale di WordPress!)
+    async function saveDraftFallback() {
+      const hasRealWpPost = Boolean(existingLocal?.wpPostId && existingLocal?.stato === "pubblicato");
+      const fallbackRecord: any = {
+        ...postBase,
+        stato: hasRealWpPost ? "pubblicato" : "in_revisione",
+      };
+      if (hasRealWpPost) {
+        fallbackRecord.wpPostId = existingLocal.wpPostId;
+        fallbackRecord.wpLink = existingLocal.wpLink;
+        fallbackRecord.publishMode = "wordpress_live";
+      } else {
+        delete fallbackRecord.wpPostId;
+        delete fallbackRecord.wpLink;
+        delete fallbackRecord.publishMode;
+        delete fallbackRecord.publishedAt;
+        delete fallbackRecord.dataPubblicazione;
       }
-    } else {
-      statusMessage = `Articolo approvato con successo e memorizzato nell'Ecosistema TDA con Rank Math SEO e FAQ Schema (pronto per invio WP).`;
+      try {
+        const saved = saveBlogPostLocal(fallbackRecord);
+        await persistStoreToCloud();
+        return saved;
+      } catch (localDbErr: any) {
+        console.warn("Avviso salvataggio bozza fallback:", localDbErr?.message);
+        return fallbackRecord;
+      }
     }
 
-    // 6. Salvataggio locale garantito (Resilienza R5 / Multi-Master)
+    // 5. Tentativo di pubblicazione reale su WordPress REST API (Fail-Closed: zero link 404 finti)
+    const wpUrl = sanitizeEnv(process.env.WP_URL) || "https://www.laterradegliaranci.it";
+    const wpUser = sanitizeEnv(process.env.WP_USERNAME) || "Mario";
+    const wpPass =
+      sanitizeEnv(process.env.WP_APPLICATION_PASSWORD) ||
+      sanitizeEnv(process.env.WP_APP_PASSWORD);
+
+    if (!wpUser || !wpPass) {
+      const savedDraft = await saveDraftFallback();
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "Credenziali WordPress non configurate sul server. Le modifiche sono state comunque salvate in bozza nell'Ecosistema.",
+          post: savedDraft,
+        },
+        { status: 503 }
+      );
+    }
+
+    let wpResult: any = null;
+    let wpFailureStatus: number | null = null;
+    let wpFailureDetail = "";
+
+    try {
+      const credentials = Buffer.from(`${wpUser}:${wpPass}`).toString("base64");
+
+      // Risolvi o importa l'immagine in evidenza (featured_media)
+      let featuredMediaId: number | null = null;
+      if (immagine) {
+        featuredMediaId = await getOrCreateWpMediaId(immagine, wpUrl, credentials);
+        if (featuredMediaId && (immagineAlt || immagineCaption)) {
+          try {
+            await fetch(`${wpUrl}/wp-json/wp/v2/media/${featuredMediaId}`, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Basic ${credentials}`,
+                "User-Agent": "AntigravityEcosystemBridge/1.0",
+              },
+              body: JSON.stringify({
+                ...(immagineAlt ? { alt_text: immagineAlt } : {}),
+                ...(immagineCaption ? { caption: immagineCaption } : {}),
+              }),
+            });
+          } catch {
+            // non bloccante
+          }
+        }
+      }
+
+      const wpPayload: any = {
+        title: titolo,
+        slug,
+        content: htmlContent,
+        excerpt: estratto,
+        status: "publish",
+        categories: getWpCategoryId(categoria),
+        meta: {
+          rank_math_title: seoTitle || titolo,
+          rank_math_description: seoDescription || estratto,
+          rank_math_focus_keyword: focusKeyword,
+        },
+      };
+
+      if (featuredMediaId) {
+        wpPayload.featured_media = featuredMediaId;
+      }
+
+      // Verifica se il post esiste già su WP per aggiornarlo anziché duplicarlo
+      let targetPostId = body.wpPostId || existingLocal?.wpPostId;
+      if (!targetPostId) {
+        try {
+          const checkRes = await fetch(`${wpUrl}/wp-json/wp/v2/posts?slug=${encodeURIComponent(slug)}&status=any`, {
+            headers: {
+              Authorization: `Basic ${credentials}`,
+              "User-Agent": "AntigravityEcosystemBridge/1.0",
+            },
+          });
+          if (checkRes.ok) {
+            const existingList = await checkRes.json();
+            if (Array.isArray(existingList) && existingList.length > 0) {
+              targetPostId = existingList[0].id;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      const endpoint = targetPostId
+        ? `${wpUrl}/wp-json/wp/v2/posts/${targetPostId}`
+        : `${wpUrl}/wp-json/wp/v2/posts`;
+
+      let wpResponse = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Basic ${credentials}`,
+          "User-Agent": "AntigravityEcosystemBridge/1.0",
+        },
+        body: JSON.stringify(wpPayload),
+      });
+
+      // Fallback automatico se WP rifiuta campi custom `meta` (Rank Math non registrato su REST API)
+      if (!wpResponse.ok && (wpResponse.status === 400 || wpResponse.status === 403)) {
+        const firstErrText = await wpResponse.text();
+        if (/meta|rank_math/i.test(firstErrText)) {
+          console.warn("WP REST ha rifiutato `meta` Rank Math, ritento pubblicazione senza `meta`:", firstErrText.slice(0, 200));
+          const { meta: _omittedMeta, ...payloadWithoutMeta } = wpPayload;
+          wpResponse = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Basic ${credentials}`,
+              "User-Agent": "AntigravityEcosystemBridge/1.0",
+            },
+            body: JSON.stringify(payloadWithoutMeta),
+          });
+        } else {
+          wpFailureStatus = wpResponse.status;
+          try {
+            const parsedErr = JSON.parse(firstErrText);
+            wpFailureDetail = parsedErr?.message || parsedErr?.code || firstErrText.slice(0, 200);
+          } catch {
+            wpFailureDetail = firstErrText.slice(0, 200);
+          }
+        }
+      }
+
+      if (wpResponse.ok) {
+        const candidate = await wpResponse.json();
+        if (candidate?.id && candidate?.link) {
+          wpResult = candidate;
+        } else {
+          wpFailureStatus = 502;
+          wpFailureDetail = "WordPress ha risposto senza ID o permalink pubblico valido.";
+        }
+      } else if (!wpFailureStatus) {
+        wpFailureStatus = wpResponse.status;
+        const errText = await wpResponse.text();
+        try {
+          const parsedErr = JSON.parse(errText);
+          wpFailureDetail = parsedErr?.message || parsedErr?.code || errText.slice(0, 200);
+        } catch {
+          wpFailureDetail = errText.slice(0, 200);
+        }
+      }
+    } catch (wpErr: any) {
+      wpFailureStatus = 502;
+      wpFailureDetail = wpErr?.message || "Errore di connessione verso WordPress.";
+    }
+
+    if (!wpResult) {
+      console.warn(`Pubblicazione WP fallita (HTTP ${wpFailureStatus}):`, wpFailureDetail);
+      const savedDraft = await saveDraftFallback();
+      return NextResponse.json(
+        {
+          success: false,
+          wpStatus: wpFailureStatus,
+          error: `Pubblicazione su WordPress non riuscita (HTTP ${wpFailureStatus || 502}): ${wpFailureDetail.replace(/<[^>]+>/g, "").trim() || "verifica credenziali WP"}. Tutte le tue modifiche restano salvate in bozza nell'Ecosistema.`,
+          post: savedDraft,
+        },
+        { status: 502 }
+      );
+    }
+
+    // 6. Salvataggio locale & R2 SOLO con vero wpPostId e vero wpResult.link
     let savedLocal: any = {
-      ...postRecord,
-      wpPostId: wpResult?.id || undefined,
-      wpLink: wpResult?.link || `https://www.laterradegliaranci.it/${slug}/`,
-      publishMode
+      ...postBase,
+      stato: "pubblicato" as const,
+      dataPubblicazione: new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
+      publishedAt: new Date().toISOString(),
+      wpPostId: wpResult.id,
+      wpLink: wpResult.link,
+      publishMode: "wordpress_live" as const,
     };
 
     try {
-      await hydrateStoreFromCloud();
       savedLocal = saveBlogPostLocal(savedLocal);
       await persistStoreToCloud();
     } catch (localDbErr: any) {
@@ -456,10 +576,10 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      mode: publishMode,
-      message: statusMessage,
+      mode: "wordpress_live",
+      message: `Articolo '${titolo}' PUBBLICATO su www.laterradegliaranci.it (ID WP: ${wpResult.id})!`,
       post: savedLocal,
-      wpResult: wpResult ? { id: wpResult.id, link: wpResult.link } : null
+      wpResult: { id: wpResult.id, link: wpResult.link },
     });
   } catch (error: any) {
     console.error("Errore salvataggio post:", error);
@@ -487,26 +607,45 @@ export async function PATCH(request: NextRequest) {
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "");
 
-    const saved = saveBlogPostLocal({
+    const existing = getBlogPostsLocal().find((p: any) => p.id === id || (slug && p.slug === slug));
+    const resetPublishState = Boolean(body?.resetPublishState);
+    const nextStato = body?.stato || existing?.stato || "in_revisione";
+
+    const draftPayload: any = {
+      ...(existing || {}),
       id,
       titolo,
       slug,
-      estratto: String(body?.estratto || ""),
-      immagine: String(body?.immagine || ""),
-      immagineCaption: String(body?.immagineCaption || ""),
-      immagineAlt: String(body?.immagineAlt || ""),
-      categoria: String(body?.categoria || "I Nostri Ricevimenti"),
-      autore: String(body?.autore || "Roberto Sola & Redazione TDA"),
-      stato: body?.stato || "in_revisione",
-      dataCreazione: body?.dataCreazione || new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
-      focusKeyword: String(body?.focusKeyword || ""),
-      seoTitle: String(body?.seoTitle || titolo),
-      seoDescription: String(body?.seoDescription || body?.estratto || ""),
-      rankMathScore: Number(body?.rankMathScore || 92),
-      blocks: Array.isArray(body?.blocks) ? body.blocks : [],
-      wpPostId: body?.wpPostId,
-      wpLink: body?.wpLink,
-    });
+      estratto: String(body?.estratto ?? existing?.estratto ?? ""),
+      immagine: String(body?.immagine ?? existing?.immagine ?? ""),
+      immagineCaption: String(body?.immagineCaption ?? existing?.immagineCaption ?? ""),
+      immagineAlt: String(body?.immagineAlt ?? existing?.immagineAlt ?? ""),
+      categoria: String(body?.categoria || existing?.categoria || "I Nostri Ricevimenti"),
+      autore: String(body?.autore || existing?.autore || "Roberto Sola & Redazione TDA"),
+      stato: nextStato,
+      dataCreazione:
+        body?.dataCreazione ||
+        existing?.dataCreazione ||
+        new Date().toLocaleDateString("it-IT", { day: "numeric", month: "long", year: "numeric" }),
+      focusKeyword: String(body?.focusKeyword ?? existing?.focusKeyword ?? ""),
+      seoTitle: String(body?.seoTitle || existing?.seoTitle || titolo),
+      seoDescription: String(body?.seoDescription ?? existing?.seoDescription ?? body?.estratto ?? ""),
+      rankMathScore: Number(body?.rankMathScore || existing?.rankMathScore || 92),
+      blocks: Array.isArray(body?.blocks) ? body.blocks : existing?.blocks || [],
+    };
+
+    if (resetPublishState || nextStato !== "pubblicato") {
+      delete draftPayload.wpPostId;
+      delete draftPayload.wpLink;
+      delete draftPayload.publishMode;
+      delete draftPayload.publishedAt;
+      delete draftPayload.dataPubblicazione;
+    } else if (body?.wpPostId !== undefined) {
+      draftPayload.wpPostId = body.wpPostId;
+      draftPayload.wpLink = body.wpLink;
+    }
+
+    const saved = saveBlogPostLocal(draftPayload);
 
     await persistStoreToCloud();
 
@@ -544,9 +683,13 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ success: true, message: "Bozza eliminata definitivamente." });
     }
 
-    const wpUrl = process.env.WP_URL || "https://www.laterradegliaranci.it";
-    const wpUser = process.env.WP_USERNAME || "Mario";
-    const wpPass = process.env.WP_APPLICATION_PASSWORD || process.env.WP_APP_PASSWORD || "";
+    const sanitizeEnv = (v: string | undefined | null) =>
+      String(v || "").trim().replace(/^["']|["']$/g, "").trim();
+    const wpUrl = sanitizeEnv(process.env.WP_URL) || "https://www.laterradegliaranci.it";
+    const wpUser = sanitizeEnv(process.env.WP_USERNAME) || "Mario";
+    const wpPass =
+      sanitizeEnv(process.env.WP_APPLICATION_PASSWORD) ||
+      sanitizeEnv(process.env.WP_APP_PASSWORD);
 
     let wpDeleted = false;
 
@@ -568,16 +711,23 @@ export async function DELETE(request: NextRequest) {
       }
     }
 
-    // Aggiorna stato locale a in_revisione
-    if (id) {
+    // Aggiorna stato locale a in_revisione PRESERVANDO tutti i testi, le foto e i blocchi dell'articolo!
+    if (id || slug) {
       try {
-        saveBlogPostLocal({
-          id,
-          stato: "in_revisione",
-          wpPostId: undefined,
-          wpLink: undefined
-        });
-        await persistStoreToCloud();
+        const existing = getBlogPostsLocal().find((p: any) => (id && p.id === id) || (slug && p.slug === slug));
+        if (existing) {
+          const reverted: any = {
+            ...existing,
+            stato: "in_revisione",
+          };
+          delete reverted.wpPostId;
+          delete reverted.wpLink;
+          delete reverted.publishMode;
+          delete reverted.publishedAt;
+          delete reverted.dataPubblicazione;
+          saveBlogPostLocal(reverted);
+          await persistStoreToCloud();
+        }
       } catch (e: any) {
         console.warn("Avviso aggiornamento locale DELETE:", e.message);
       }
