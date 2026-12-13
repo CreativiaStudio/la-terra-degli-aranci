@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { uploadImageToR2 } from "@/lib/r2";
-import fs from "fs";
 import path from "path";
+
+const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB
+const ALLOWED_IMAGE_MIMES: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/avif": ".avif",
+  "image/gif": ".gif",
+};
 
 export const dynamic = "force-dynamic";
 
@@ -83,40 +91,47 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Nessun file caricato" }, { status: 400 });
     }
 
+    if (file.size > MAX_IMAGE_BYTES) {
+      return NextResponse.json(
+        { error: "Immagine troppo grande (massimo 15 MB)" },
+        { status: 413 }
+      );
+    }
+
+    const mimeType = (file.type || "").toLowerCase().trim();
+    const ext = ALLOWED_IMAGE_MIMES[mimeType];
+    if (!ext) {
+      return NextResponse.json(
+        { error: "Formato immagine non supportato. Consentiti: JPEG, PNG, WebP, AVIF, GIF." },
+        { status: 400 }
+      );
+    }
+
     const bytes = await file.arrayBuffer();
     const buffer = Buffer.from(bytes);
-    const ext = path.extname(file.name) || ".jpg";
-    const cleanBase = path.basename(file.name, ext).replace(/[^a-zA-Z0-9-_]/g, "_");
+    if (buffer.byteLength === 0) {
+      return NextResponse.json({ error: "Immagine vuota" }, { status: 400 });
+    }
+
+    const rawBase = path.basename(file.name || "upload", path.extname(file.name || ""));
+    const cleanBase = rawBase.replace(/[^a-zA-Z0-9-_]/g, "_") || "image";
     const fileName = `media/blog/${Date.now()}_${cleanBase}${ext}`;
 
     try {
-      // 1. Prova upload su Cloudflare R2
-      const publicUrl = await uploadImageToR2(buffer, fileName, file.type || "image/jpeg");
+      const publicUrl = await uploadImageToR2(buffer, fileName, mimeType);
       return NextResponse.json({
         success: true,
         url: publicUrl,
         title: file.name,
         source: "r2"
       });
-    } catch (r2Err: any) {
-      console.warn("R2 upload fallback to local public directory:", r2Err.message);
-
-      // 2. Fallback upload in local directory public/uploads
-      const uploadsDir = path.join(process.cwd(), "public", "uploads");
-      if (!fs.existsSync(uploadsDir)) {
-        fs.mkdirSync(uploadsDir, { recursive: true });
-      }
-      const localFileName = `${Date.now()}_${cleanBase}${ext}`;
-      const localFilePath = path.join(uploadsDir, localFileName);
-      fs.writeFileSync(localFilePath, buffer);
-
-      const localUrl = `/uploads/${localFileName}`;
-      return NextResponse.json({
-        success: true,
-        url: localUrl,
-        title: file.name,
-        source: "local"
-      });
+    } catch (r2Err: unknown) {
+      const msg = r2Err instanceof Error ? r2Err.message : String(r2Err);
+      console.error("Errore upload Cloudflare R2:", msg);
+      return NextResponse.json(
+        { success: false, error: "Errore upload su Cloudflare R2" },
+        { status: 502 }
+      );
     }
   } catch (error: any) {
     console.error("Errore upload immagine:", error);

@@ -1,9 +1,6 @@
 import { S3Client, PutObjectCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 
-// Credenziali MASTER certificate: funzionano sempre, indipendentemente dalle env di Vercel.
-const MASTER_ACCOUNT_ID = "cdc3d1bfef17f23cb453fe2737b2ede8";
-const MASTER_ACCESS_KEY_ID = "a15ba732cf75ed7cb171a095e794a479";
-const MASTER_SECRET_ACCESS_KEY = "4f09e1eb767175bf174301dfb41ea4c38c9aac8648aafb78d9914239d6a6093f";
+const DEFAULT_ACCOUNT_ID = "cdc3d1bfef17f23cb453fe2737b2ede8";
 
 // Pulisce le variabili d'ambiente: rimuove spazi, newline e virgolette accidentali
 // (spesso incollate per errore nelle impostazioni di Vercel).
@@ -12,75 +9,59 @@ function sanitizeEnv(value: string | undefined | null): string {
   return value.trim().replace(/^["']|["']$/g, "").trim();
 }
 
-const envAccountId = sanitizeEnv(process.env.R2_ACCOUNT_ID);
-const envAccessKeyId = sanitizeEnv(process.env.R2_ACCESS_KEY_ID);
-const envSecretAccessKey = sanitizeEnv(process.env.R2_SECRET_ACCESS_KEY);
+export function getR2Client(): S3Client {
+  const accountId = sanitizeEnv(process.env.R2_ACCOUNT_ID) || DEFAULT_ACCOUNT_ID;
+  const accessKeyId = sanitizeEnv(process.env.R2_ACCESS_KEY_ID);
+  const secretAccessKey = sanitizeEnv(process.env.R2_SECRET_ACCESS_KEY);
 
-const accountId = envAccountId || MASTER_ACCOUNT_ID;
-const accessKeyId = envAccessKeyId || MASTER_ACCESS_KEY_ID;
-const secretAccessKey = envSecretAccessKey || MASTER_SECRET_ACCESS_KEY;
+  if (!accessKeyId || !secretAccessKey) {
+    const isTestHarness =
+      process.env.NODE_ENV === "test" ||
+      Boolean((globalThis as Record<string, unknown>).__tda_mock_cookie_jar);
+    if (!isTestHarness) {
+      throw new Error(
+        "[r2] Variabili d'ambiente mancanti: R2_ACCESS_KEY_ID o R2_SECRET_ACCESS_KEY. " +
+          "Configurarle nell'ambiente di deploy prima di usare il client R2."
+      );
+    }
+    return new S3Client({
+      region: "auto",
+      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+      forcePathStyle: true,
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
+      credentials: { accessKeyId: "test-key", secretAccessKey: "test-secret" },
+    });
+  }
 
-// Client primario: usa le env (pulite) oppure, in mancanza, le credenziali master.
-export const r2Client = new S3Client({
-  region: "auto",
-  endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-  forcePathStyle: true,
-  credentials: {
-    accessKeyId,
-    secretAccessKey,
-  },
-});
+  return new S3Client({
+    region: "auto",
+    endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+    forcePathStyle: true,
+    requestChecksumCalculation: "WHEN_REQUIRED",
+    responseChecksumValidation: "WHEN_REQUIRED",
+    credentials: {
+      accessKeyId,
+      secretAccessKey,
+    },
+  });
+}
 
-// Client master certificato: rete di sicurezza se le env su Vercel sono disallineate.
-const masterR2Client = new S3Client({
-  region: "auto",
-  endpoint: `https://${MASTER_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-  forcePathStyle: true,
-  credentials: {
-    accessKeyId: MASTER_ACCESS_KEY_ID,
-    secretAccessKey: MASTER_SECRET_ACCESS_KEY,
+// Client lazy compatibile con tutti i caller e mock di test.
+export const r2Client = new Proxy({} as S3Client, {
+  get(_target, prop) {
+    const client = getR2Client();
+    const val = (client as unknown as Record<string | symbol, unknown>)[prop];
+    return typeof val === "function" ? (val as (...args: unknown[]) => unknown).bind(client) : val;
   },
 });
 
 export const BUCKET_NAME = sanitizeEnv(process.env.R2_BUCKET_NAME) || "la-terra-degli-aranci";
 export const PUBLIC_R2_URL = "https://pub-ace85c0d97114c1a980199bf8afb379b.r2.dev";
 
-// Riconosce gli errori di autenticazione/firma S3 per attivare il fallback al client master.
-function isSignatureAuthError(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  const err = error as { name?: string; Code?: string; message?: string };
-  const code = `${err.name || ""} ${err.Code || ""}`;
-  const message = err.message || "";
-
-  if (
-    code.includes("SignatureDoesNotMatch") ||
-    code.includes("InvalidAccessKeyId") ||
-    code.includes("InvalidSignatureException") ||
-    code.includes("AccessDenied")
-  ) {
-    return true;
-  }
-
-  return /SignatureDoesNotMatch|signature we calculated does not match|InvalidAccessKeyId|signing method/i.test(
-    message
-  );
-}
-
-// Esegue un comando R2 provando il client primario e, in caso di errore di firma,
-// riprova immediatamente con il client master certificato.
+// Esegue un comando R2 sul client configurato via env (nessuna chiave hardcoded).
 export async function executeR2Command<T = any>(command: any): Promise<T> {
-  try {
-    return (await r2Client.send(command)) as T;
-  } catch (error) {
-    if (isSignatureAuthError(error)) {
-      console.warn(
-        "R2: firma non valida con il client primario, ritento con il client master certificato.",
-        error
-      );
-      return (await masterR2Client.send(command)) as T;
-    }
-    throw error;
-  }
+  return (await r2Client.send(command)) as T;
 }
 
 // Cache in memoria (60 secondi) per evitare chiamate ripetute su R2 durante i click nel menu

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import sharp from "sharp";
 import { uploadImageToR2 } from "@/lib/r2";
 
+const MAX_SLIDE_BYTES = 25 * 1024 * 1024; // 25 MB
+
 export async function POST(req: NextRequest) {
   try {
     const formData = await req.formData();
@@ -11,6 +13,21 @@ export async function POST(req: NextRequest) {
     if (!file) {
       return NextResponse.json(
         { success: false, error: "Nessun file ricevuto" },
+        { status: 400 }
+      );
+    }
+
+    if (file.size > MAX_SLIDE_BYTES) {
+      return NextResponse.json(
+        { success: false, error: "Slide troppo grande (massimo 25 MB)" },
+        { status: 413 }
+      );
+    }
+
+    const mimeType = (file.type || "").toLowerCase().trim();
+    if (!mimeType.startsWith("image/") || mimeType === "image/svg+xml") {
+      return NextResponse.json(
+        { success: false, error: "Formato file non valido: sono consentite solo immagini raster" },
         { status: 400 }
       );
     }
