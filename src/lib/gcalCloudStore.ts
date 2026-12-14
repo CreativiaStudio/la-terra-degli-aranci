@@ -408,10 +408,27 @@ async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<vo
       try {
         const sbReport = await syncGCalStateToSupabase(normalized);
         if (!sbReport.ok && sbReport.errors.length > 0) {
-          console.warn("[gcalCloudStore] Avvisi parziali sync Supabase:", sbReport.errors.slice(0, 3).join(" | "));
+          const snippet = sbReport.errors.slice(0, 3).join(" | ");
+          console.warn("[gcalCloudStore] Avvisi parziali sync Supabase:", snippet);
+          void import("./blackbox")
+            .then(({ logError }) =>
+              logError(
+                "EVENTI",
+                "Google Calendar Sync",
+                "GCAL_SUPABASE_SYNC_PARZIALE",
+                new Error(snippet),
+                { errorsCount: sbReport.errors.length }
+              )
+            )
+            .catch(() => undefined);
         }
       } catch (err: any) {
         console.warn("[gcalCloudStore] Avviso scrittura primaria Supabase:", err?.message || err);
+        void import("./blackbox")
+          .then(({ logError }) =>
+            logError("EVENTI", "Google Calendar Sync", "GCAL_SUPABASE_SYNC_ERRORE", err)
+          )
+          .catch(() => undefined);
       }
     }
     // 2. Backup cifrato AES-256-GCM GDPR su Cloudflare R2

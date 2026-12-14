@@ -303,5 +303,16 @@ describe("Test 16: Notifiche Pagamenti Clienti (Caparra/-6 mesi/Saldo), Finestra
         `Il modulo ${rel} deve registrare attività/errori nella Scatola Nera`
       );
     }
+
+    const gcalStoreSrc = fs.readFileSync(path.join(projectRoot, "src", "lib", "gcalCloudStore.ts"), "utf8");
+    assert.ok(gcalStoreSrc.includes("GCAL_SUPABASE_SYNC_ERRORE"), "gcalCloudStore deve tracciare errori sync Supabase nella Scatola Nera");
+
+    const layoutSrc = fs.readFileSync(path.join(projectRoot, "src", "app", "admin", "layout.tsx"), "utf8");
+    assert.strictEqual(layoutSrc.includes("Open Day Live"), false, "La tab 'Open Day Live' va rimossa dalla sidebar admin");
+
+    const clientiPageSrc = fs.readFileSync(path.join(projectRoot, "src", "app", "admin", "clienti", "page.tsx"), "utf8");
+    const clientiClientSrc = fs.readFileSync(path.join(projectRoot, "src", "app", "admin", "clienti", "ClientiClient.tsx"), "utf8");
+    assert.ok(clientiPageSrc.includes("getOpenDayAdminData"), "Clienti & Eventi (CRM) deve includere gli iscritti Open Day");
+    assert.ok(clientiClientSrc.includes('selectedStage === "openday"'), "ClientiClient deve preservare il filtro 'Registrati Open Day'");
   });
 });

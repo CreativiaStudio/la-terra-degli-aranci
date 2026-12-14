@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { after } from "next/server";
 import {
   getGoogleCalendarEventsLocal,
   saveGoogleCalendarEventsLocal,
@@ -1316,7 +1317,10 @@ export async function ensureGCalFreshSync(maxAgeMs: number = 10 * 60_000): Promi
     const startBgSync = () => {
       if (!bgGCalSyncInFlight) {
         bgGCalSyncInFlight = syncGoogleCalendarLive()
-          .catch(() => ({ success: false }))
+          .catch((err) => {
+            logError("EVENTI", "Google Calendar Sync", "GCAL_BG_SYNC_ERRORE", err);
+            return { success: false };
+          })
           .finally(() => {
             bgGCalSyncInFlight = null;
           });
@@ -1333,8 +1337,12 @@ export async function ensureGCalFreshSync(maxAgeMs: number = 10 * 60_000): Promi
       return { synced: true, auth: freshAuth, state: freshState };
     }
 
-    // Abbiamo già dati reali: aggiorniamo in background senza rallentare il click dell'utente
-    void startBgSync();
+    // Abbiamo già dati reali: aggiorniamo in background con `after()` senza rallentare il click dell'utente
+    try {
+      after(() => startBgSync());
+    } catch {
+      void startBgSync();
+    }
   }
 
   return { synced: false, auth, state };
