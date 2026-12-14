@@ -72,11 +72,21 @@ function relativeTime(iso: string): string {
   return `${days} g fa`;
 }
 
+const ROME_DATETIME_FMT = new Intl.DateTimeFormat("it-IT", {
+  timeZone: "Europe/Rome",
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
 function formatDateTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const parts = ROME_DATETIME_FMT.formatToParts(d);
+  const pick = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value || "00";
+  return `${pick("day")}/${pick("month")} ${pick("hour")}:${pick("minute")}`;
 }
 
 function actorIcon(actor: string): string {
@@ -410,8 +420,10 @@ export default function BlackboxClient({ entries, stats, archiveSummary }: Black
                   >
                     {/* Orario */}
                     <div style={{ fontSize: "0.82rem", color: "#6b6560", lineHeight: 1.35 }}>
-                      <div style={{ fontWeight: 600, color: "#3f3a34" }}>{relativeTime(entry.timestamp)}</div>
-                      <div>{formatDateTime(entry.timestamp)}</div>
+                      <div suppressHydrationWarning style={{ fontWeight: 600, color: "#3f3a34" }}>
+                        {relativeTime(entry.timestamp)}
+                      </div>
+                      <div suppressHydrationWarning>{formatDateTime(entry.timestamp)}</div>
                     </div>
 
                     {/* Livello */}
