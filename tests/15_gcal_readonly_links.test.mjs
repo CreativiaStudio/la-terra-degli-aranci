@@ -83,6 +83,7 @@ test("CalendarioClient & EventRegiaClient enforce read-only lock and Brand Vault
   assert.match(calendarioSrc, /disabled=\{isReadOnlyGCalEvent\}/);
   assert.match(calendarioSrc, /Apri Evento su Google Calendar/);
   assert.match(calendarioSrc, /Blocca Data \/ Fissa Opzione/);
+  assert.doesNotMatch(calendarioSrc, /📅 Apri Google Calendar/);
   assert.match(regiaSrc, /isReadOnlyGCalSchedule/);
   assert.match(regiaSrc, /Sposta \/ Modifica su GCal/);
 

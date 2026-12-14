@@ -2575,46 +2575,6 @@ export default function CalendarioClient({
                 {isSyncingGCal ? "⏳ Sync…" : "🔄 Sincronizza"}
               </button>
             )}
-
-            <a
-              href={buildGoogleCalendarDayUrl({
-                date:
-                  viewMode === "giorno"
-                    ? selectedDayIso
-                    : highlightIso || format(currentMonth, "yyyy-MM-dd"),
-                accountEmail: gcalAccountEmail,
-              })}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => {
-                e.preventDefault();
-                const targetIso =
-                  viewMode === "giorno"
-                    ? selectedDayIso
-                    : highlightIso || format(currentMonth, "yyyy-MM-dd");
-                handleOpenGoogleCalendar(
-                  buildGoogleCalendarDayUrl({
-                    date: targetIso,
-                    accountEmail: gcalAccountEmail,
-                  }),
-                  "📅 Google Calendar aperto: ogni modifica fatta lì verrà sincronizzata al rientro."
-                );
-              }}
-              title="Apri Google Calendar in una finestra popup senza uscire dal gestionale"
-              style={{
-                padding: "0.34rem 0.75rem",
-                borderRadius: "999px",
-                border: "1px solid #bfdbfe",
-                background: "#eff6ff",
-                color: "#1d4ed8",
-                fontSize: "0.74rem",
-                fontWeight: 800,
-                textDecoration: "none",
-                whiteSpace: "nowrap",
-              }}
-            >
-              📅 Apri Google Calendar
-            </a>
           </div>
         </div>
 
