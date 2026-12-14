@@ -3275,8 +3275,10 @@ export default function CalendarioClient({
                 <span style={{ background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px dashed ${OPTION_LIGHT_BORDER}`, padding: "2px 8px", borderRadius: "999px" }}>
                   🟡 Opzione (?)
                 </span>
-                <span style={{ background: VISIT_BG, color: VISIT_TEXT, border: `1px solid ${VISIT_BORDER}`, padding: "2px 8px", borderRadius: "999px" }}>
-                  🔵 Visita
+                <span style={{ background: VISIT_BG, color: VISIT_TEXT, border: `1px solid ${VISIT_BORDER}`, padding: "2px 8px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                  <span style={{ width: "7px", height: "7px", borderRadius: "999px", background: TDA_CONFIRMED_BG, display: "inline-block" }} />
+                  <span style={{ width: "7px", height: "7px", borderRadius: "999px", background: PAGODINA_BG, display: "inline-block" }} />
+                  Visite (TDA / Pagodina)
                 </span>
               </div>
             </div>
@@ -4025,7 +4027,15 @@ export default function CalendarioClient({
                             if (isInternal) {
                               pillStyle = { ...pillStyle, background: "#f3f4f6", border: "1px solid #cbd5e1", color: "#475569", fontWeight: 600 };
                             } else if (isVisita) {
-                              pillStyle = { ...pillStyle, background: VISIT_BG, border: `1px solid ${VISIT_BORDER}`, color: VISIT_TEXT };
+                              pillStyle = {
+                                ...pillStyle,
+                                background: VISIT_BG,
+                                border: `1px solid ${VISIT_BORDER}`,
+                                color: VISIT_TEXT,
+                                display: "flex",
+                                alignItems: "center",
+                                gap: "4px",
+                              };
                             } else if (isVP && isPending) {
                               pillStyle = { ...pillStyle, background: OPTION_LIGHT_BG, border: `1.5px dashed ${PAGODINA_BORDER}`, color: PAGODINA_SOFT_TEXT };
                             } else if (isVP) {
@@ -4048,7 +4058,7 @@ export default function CalendarioClient({
                             const prefix = isInternal
                               ? "📝 "
                               : isVisita
-                                ? `🕒 ${evt.ora !== "Intera giornata" ? evt.ora + " " : ""}`
+                                ? `${evt.ora && evt.ora !== "Intera giornata" ? evt.ora + " " : "🕒 "}`
                                 : isVP
                                   ? `${isPending ? "❓ " : turnoGlyph}VP · `
                                   : isGarden
@@ -4068,10 +4078,32 @@ export default function CalendarioClient({
                                   setSelectedDayIso(plan.iso);
                                   handleOpenEdit(evt);
                                 }}
-                                title={`${evt.title}${evt.ora ? ` (${evt.ora})` : ""}`}
+                                title={`${evt.title}${evt.ora ? ` (${evt.ora})` : ""}${isVisita ? ` · ${isVP ? "Villa Pagodina" : "La Terra degli Aranci"}` : ""}`}
                                 style={pillStyle}
                               >
-                                {prefix}{evt.clientName}
+                                {isVisita && (
+                                  <span
+                                    aria-hidden="true"
+                                    data-visit-location={isVP ? "villa_pagodina" : "laterradegliaranci"}
+                                    style={{
+                                      width: "8px",
+                                      height: "8px",
+                                      borderRadius: "999px",
+                                      flexShrink: 0,
+                                      background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
+                                      border: "1px solid rgba(255,255,255,0.9)",
+                                    }}
+                                  />
+                                )}
+                                <span
+                                  style={
+                                    isVisita
+                                      ? { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
+                                      : undefined
+                                  }
+                                >
+                                  {prefix}{evt.clientName}
+                                </span>
                               </button>
                             );
                           })}
@@ -4324,6 +4356,7 @@ export default function CalendarioClient({
                             key={v.id}
                             type="button"
                             onClick={() => handleOpenEdit(v)}
+                            title={`${v.title}${isVP ? " · Villa Pagodina" : " · La Terra degli Aranci"}`}
                             style={{
                               display: "flex",
                               alignItems: "center",
@@ -4340,11 +4373,23 @@ export default function CalendarioClient({
                               fontFamily: "inherit",
                             }}
                           >
+                            <span
+                              aria-hidden="true"
+                              data-visit-location={isVP ? "villa_pagodina" : "laterradegliaranci"}
+                              style={{
+                                width: "9px",
+                                height: "9px",
+                                borderRadius: "999px",
+                                flexShrink: 0,
+                                background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
+                                border: "1px solid rgba(255,255,255,0.9)",
+                              }}
+                            />
                             <span style={{ fontSize: "0.74rem", fontWeight: 800, whiteSpace: "nowrap" }}>
-                              🕒 {v.ora !== "Intera giornata" ? v.ora : "Visita"}
+                              {v.ora !== "Intera giornata" ? v.ora : "Visita"}
                             </span>
                             <span style={{ fontSize: "0.75rem", fontWeight: 700, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {isVP ? "🏡 VP · " : ""}{v.clientName}
+                              {isVP ? "VP · " : "TDA · "}{v.clientName}
                             </span>
                           </button>
                         );

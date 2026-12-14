@@ -258,6 +258,9 @@ test("CalendarioClient shows all events without + altri truncation, split Pranzo
   assert.match(calSrc, /Dettaglio Giorno/);
   assert.doesNotMatch(calSrc, /tda-cal-split/);
   assert.match(calSrc, /zIndex:\s*600/);
+  // Pallino rotondo arancione (TDA) vs verde (Villa Pagodina) davanti alle visite blu
+  assert.match(calSrc, /data-visit-location=\{isVP \? "villa_pagodina" : "laterradegliaranci"\}/);
+  assert.match(calSrc, /background:\s*isVP \? PAGODINA_BG : TDA_CONFIRMED_BG/);
   // Zero violazioni Brand Vault
   assert.doesNotMatch(calSrc, /Revoca opzione|Revoca Contratto|Banquetting|celiachia/i);
 });
