@@ -10,6 +10,12 @@ const {
   buildGoogleCalendarDayUrl,
 } = loadModule("src/lib/gcalUrl.ts");
 const { deriveEventStage } = loadModule("src/lib/eventStage.ts");
+const {
+  isOptionDeadlineRecord,
+  extractTargetDateFromDeadlineSummary,
+  classifyClientOptionQuote,
+  isConfirmedRealEvent,
+} = loadModule("src/lib/clientJourneyHelper.ts");
 
 function decodeEid(eid) {
   const b64 = eid.replace(/-/g, "+").replace(/_/g, "/");
@@ -110,4 +116,116 @@ test("EventRegiaClient removes fake 1500 caparra fallback, Ilaria Pellegrino, an
   assert.match(regiaSrc, /rows=\{8\}/);
   assert.match(regiaSrc, /minHeight:\s*"200px"/);
   assert.match(regiaSrc, /saveCoccolaCustomTextAction/);
+});
+
+test("clientJourneyHelper: Carmine Preziosi option deadlines stay in Storia Cliente while keeping 1 confirmed event", () => {
+  const confirmed = {
+    id: "gcal-ev-2or086mj34klv8uj0le41a9b4r",
+    status: "firmato",
+    data_evento: "2027-10-09",
+    is_option_deadline: false,
+    gcal_raw_summary: "Ricevimento prenotato Carmine Preziosi 3895050485",
+  };
+  const deadline1 = {
+    id: "gcal-ev-6hj3edj6ccs3cb9mc5ijeb9k71gjcbb2cli68bb4cgsm2phhccpjecr3ck",
+    status: "opzione",
+    data_evento: "2026-09-18",
+    is_verbal_confirmation: true,
+    is_option_deadline: true,
+    gcal_raw_summary: "Scadenza opzione 9.10.27 +39 389 505 0485 Carmine Preziosi",
+  };
+  const deadline2 = {
+    id: "gcal-ev-6phj8o9mchhm6b9g6ti62b9k64o32b9o6orjab9jc8q3ce346pij0cho6k",
+    status: "opzione",
+    data_evento: "2026-09-26",
+    is_verbal_confirmation: true,
+    is_option_deadline: true,
+    gcal_raw_summary: "Scadenza opzione 9.10.27 +39 389 505 0485 Carmine Preziosi",
+  };
+
+  assert.equal(isOptionDeadlineRecord(deadline1), true);
+  assert.equal(isOptionDeadlineRecord(confirmed), false);
+  assert.equal(isConfirmedRealEvent(confirmed, true), true);
+  assert.equal(isConfirmedRealEvent(deadline1, true), false);
+  assert.equal(extractTargetDateFromDeadlineSummary(deadline1.gcal_raw_summary), "2027-10-09");
+
+  const c1 = classifyClientOptionQuote(deadline1, [confirmed], "2026-12-14");
+  const c2 = classifyClientOptionQuote(deadline2, [confirmed], "2026-12-14");
+  assert.equal(c1.role, "timeline_only");
+  assert.equal(c1.outcome, "confirmed");
+  assert.equal(c1.linkedEventDate, "2027-10-09");
+  assert.equal(c2.role, "timeline_only");
+  assert.equal(c2.outcome, "confirmed");
+  assert.equal(c2.linkedEventDate, "2027-10-09");
+});
+
+test("clientJourneyHelper distinguishes expired past options vs active future options", () => {
+  const pastUnconfirmed = {
+    id: "gcal-ev-past-opt",
+    status: "opzione",
+    data_evento: "2025-05-27",
+    is_verbal_confirmation: true,
+    is_option_deadline: false,
+    gcal_raw_summary: "? Comunione sala bianca Daniele",
+  };
+  const futureActive = {
+    id: "gcal-ev-fut-opt",
+    status: "opzione",
+    data_evento: "2027-05-22",
+    is_verbal_confirmation: true,
+    is_option_deadline: false,
+    gcal_raw_summary: "? Comunione Alessandro",
+  };
+
+  const cPast = classifyClientOptionQuote(pastUnconfirmed, [], "2026-12-14");
+  const cFut = classifyClientOptionQuote(futureActive, [], "2026-12-14");
+  assert.equal(cPast.role, "timeline_only");
+  assert.equal(cPast.outcome, "expired");
+  assert.equal(cFut.role, "active_event");
+  assert.equal(cFut.outcome, "active_option");
+});
+
+test("ClientiClient paginates 50 rows with prefetch=false and supabaseDb supports MAX_PAGES = 50", () => {
+  const clientiSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/clienti/ClientiClient.tsx"),
+    "utf8"
+  );
+  const sbSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/lib/supabaseDb.ts"),
+    "utf8"
+  );
+  assert.match(clientiSrc, /CLIENTS_PAGE_SIZE\s*=\s*50/);
+  assert.match(clientiSrc, /prefetch=\{false\}/);
+  assert.match(clientiSrc, /paginatedClients\.map/);
+  assert.match(sbSrc, /MAX_PAGES\s*=\s*50/);
+});
+
+test("Maria Antonietta Ferraioli Scad opzione variants stay timeline_only + AdminLayout provides instant nav banner", () => {
+  const confirmedFerraioli = [
+    {
+      id: "gcal-ev-45pgmhfa9tgvk6jmtgqqbu2j5n",
+      status: "firmato",
+      data_evento: "2027-05-23",
+      contract_code: "19.27",
+    },
+  ];
+  const scadAbbrev = {
+    id: "gcal-ev-60sm",
+    status: "opzione",
+    data_evento: "2026-10-11",
+    is_option_deadline: false,
+    gcal_raw_summary: "Scad opzione 23.05.27 +39 333 918 0139",
+  };
+  assert.equal(isOptionDeadlineRecord(scadAbbrev), true);
+  const cls = classifyClientOptionQuote(scadAbbrev, confirmedFerraioli, "2026-12-14");
+  assert.equal(cls.role, "timeline_only");
+  assert.equal(cls.outcome, "confirmed");
+  assert.equal(cls.linkedEventDate, "2027-05-23");
+
+  const layoutSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/layout.tsx"),
+    "utf8"
+  );
+  assert.match(layoutSrc, /navigatingHref/);
+  assert.match(layoutSrc, /pendingNavItem/);
 });

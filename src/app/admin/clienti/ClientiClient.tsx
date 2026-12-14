@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState, useTransition } from "react";
+import React, { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -9,6 +9,8 @@ import {
   type ClientiFormula,
 } from "./actions";
 import TagEditorModal, { TAG_STYLES } from "./TagEditorModal";
+
+const CLIENTS_PAGE_SIZE = 50;
 
 export interface ClienteEventoRow {
   id: string;
@@ -369,6 +371,12 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
   const [formTipo, setFormTipo] = useState<"wedding" | "eventi">("wedding");
   const [error, setError] = useState("");
   const [pending, startTransition] = useTransition();
+  const [currentPage, setCurrentPage] = useState(1);
+  const tableTopRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, selectedMonth, selectedType, selectedStage]);
 
   /** Mesi (YYYY-MM) in cui esiste almeno un evento, in ordine cronologico. */
   const monthOptions = useMemo(() => {
@@ -420,6 +428,20 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       return true;
     });
   }, [clienti, search, selectedMonth, selectedType, selectedStage]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / CLIENTS_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStartIdx = (safePage - 1) * CLIENTS_PAGE_SIZE;
+  const paginatedClients = useMemo(
+    () => filtered.slice(pageStartIdx, pageStartIdx + CLIENTS_PAGE_SIZE),
+    [filtered, pageStartIdx]
+  );
+
+  const handleChangePage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(totalPages, nextPage));
+    setCurrentPage(clamped);
+    tableTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   const totalClients = clienti.length;
   const clubMembers = clienti.filter((c) => c.isClub).length;
@@ -701,7 +723,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       </div>
 
       {/* Tabella Clienti */}
-      <div className="premium-card" style={{ padding: "1rem", overflowX: "auto" }}>
+      <div ref={tableTopRef} className="premium-card" style={{ padding: "1rem", overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
           <thead>
             <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
@@ -712,20 +734,21 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
             </tr>
           </thead>
           <tbody>
-            {filtered.length === 0 ? (
+            {paginatedClients.length === 0 ? (
               <tr>
                 <td colSpan={4} style={{ padding: "2.5rem", textAlign: "center", color: "#94a3b8" }}>
                   Nessun cliente trovato con i criteri di ricerca.
                 </td>
               </tr>
             ) : (
-              filtered.map((c) => (
+              paginatedClients.map((c) => (
                 <tr key={c.id} style={{ borderBottom: "1px solid #f0eee9", verticalAlign: "top" }}>
                   <td style={{ padding: "0.9rem 0.7rem" }}>
                     <div>
                       <div style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                         <Link
                           href={`/admin/clienti/${c.id}`}
+                          prefetch={false}
                           style={{
                             fontSize: "0.95rem",
                             color: c.nome === "Cliente da definire" ? "#9a3412" : "#1e1b18",
@@ -990,6 +1013,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                   <td style={{ padding: "0.9rem 0.7rem", textAlign: "right", whiteSpace: "nowrap" }}>
                     <Link
                       href={`/admin/clienti/${c.id}`}
+                      prefetch={false}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
@@ -1013,6 +1037,68 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
             )}
           </tbody>
         </table>
+
+        {filtered.length > CLIENTS_PAGE_SIZE && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "0.75rem",
+              padding: "1rem 0.5rem 0.35rem 0.5rem",
+              borderTop: "1px solid #f0eee9",
+              marginTop: "0.5rem",
+            }}
+          >
+            <div style={{ fontSize: "0.82rem", color: "#78716c", fontWeight: 600 }}>
+              Mostrati <strong>{pageStartIdx + 1}</strong>–
+              <strong>{Math.min(pageStartIdx + CLIENTS_PAGE_SIZE, filtered.length)}</strong> di{" "}
+              <strong>{filtered.length}</strong> clienti
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => handleChangePage(safePage - 1)}
+                style={{
+                  padding: "0.45rem 0.85rem",
+                  borderRadius: "8px",
+                  border: "1px solid #e2d9cd",
+                  background: safePage <= 1 ? "#faf8f5" : "#ffffff",
+                  color: safePage <= 1 ? "#b8b0a6" : "#1e1b18",
+                  fontWeight: 700,
+                  fontSize: "0.82rem",
+                  cursor: safePage <= 1 ? "not-allowed" : "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                ← Precedente
+              </button>
+              <span style={{ fontSize: "0.82rem", fontWeight: 700, color: "#514d48", padding: "0 0.4rem" }}>
+                Pagina {safePage} di {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => handleChangePage(safePage + 1)}
+                style={{
+                  padding: "0.45rem 0.85rem",
+                  borderRadius: "8px",
+                  border: "1px solid #e2d9cd",
+                  background: safePage >= totalPages ? "#faf8f5" : "#ffffff",
+                  color: safePage >= totalPages ? "#b8b0a6" : "#1e1b18",
+                  fontWeight: 700,
+                  fontSize: "0.82rem",
+                  cursor: safePage >= totalPages ? "not-allowed" : "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                Successiva →
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* MODALE NUOVO EVENTO */}

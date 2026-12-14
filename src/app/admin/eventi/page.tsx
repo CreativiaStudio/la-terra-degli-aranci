@@ -5,6 +5,7 @@ import { getMergedRealQuotes } from "@/lib/gcalProjection";
 import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger, type Payment, type Quote } from "@/lib/eventLedger";
 import { deriveEventStage, getTurnoTime } from "@/lib/eventStage";
+import { isOptionDeadlineRecord } from "@/lib/clientJourneyHelper";
 import EventiClient, { type EventoRow } from "./EventiClient";
 
 export const dynamic = "force-dynamic";
@@ -109,6 +110,7 @@ export default async function EventiPage() {
   const eventi: EventoRow[] = (quotes as EventQuote[])
     .filter((q) => {
       if (!q || !q.id) return false;
+      if (isOptionDeadlineRecord(q)) return false;
       const isSigned = isQuoteSigned(q);
       if (isSigned) return true;
       return SIGNED_STAGES.includes(deriveEventStage(q, { isSigned }).stage);

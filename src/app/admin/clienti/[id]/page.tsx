@@ -7,6 +7,11 @@ import { getGCalClientsMap, getMergedRealAppointments, getMergedRealQuotes } fro
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
+import {
+  classifyClientOptionQuote,
+  isConfirmedRealEvent,
+  isOptionDeadlineRecord,
+} from "@/lib/clientJourneyHelper";
 import ClienteDettaglioClient from "./ClienteDettaglioClient";
 import type {
   ClienteDetail,
@@ -253,6 +258,7 @@ export default async function ClienteDettaglioPage({
   const linkedQuotes = quotes.filter(isLinkedQuote);
 
   const ricevimenti: ClienteRicevimentoRow[] = [];
+  const optionHistoryTimeline: ClienteTimelineItem[] = [];
   let ltvRicevimenti = 0;
   let incassatoReale = 0;
   let hasWedding = false;
@@ -260,24 +266,59 @@ export default async function ClienteDettaglioPage({
   let hasPast = false;
   let earliestEvent = "";
 
-  for (const q of linkedQuotes) {
+  const quoteSignedFlags = linkedQuotes.map((q) =>
+    Boolean(
+      q.status === "firmato" ||
+        q.data_firma ||
+        q.signed_at ||
+        signedContracts.some((record: any) => matchesSignedContract(record, q))
+    )
+  );
+  const confirmedQuotesForClient = linkedQuotes.filter((q, idx) =>
+    isConfirmedRealEvent(q, quoteSignedFlags[idx])
+  );
+
+  for (let qi = 0; qi < linkedQuotes.length; qi++) {
+    const q = linkedQuotes[qi];
+    const isSigned = quoteSignedFlags[qi];
     const qid = String(q.id || "").toLowerCase();
     const payments = paymentsByQuote.get(qid) || [];
     const changes = changesByQuote.get(qid) || [];
     const confirmed = changes.filter((c: any) => c?.status === "confermato");
     const pending = changes.filter((c: any) => c?.status === "pending");
 
-    const isSigned =
-      q.status === "firmato" ||
-      Boolean(q.data_firma) ||
-      Boolean(q.signed_at) ||
-      signedContracts.some((record: any) => matchesSignedContract(record, q));
+    const data = onlyDate(q.data_evento);
+    if (isOptionDeadlineRecord(q) || (!isSigned && (String(q.status || "").toLowerCase() === "opzione" || Boolean(q.is_verbal_confirmation)))) {
+      const optCls = classifyClientOptionQuote(q, confirmedQuotesForClient, today);
+      if (optCls.role === "timeline_only") {
+        const subTitle = String(q.gcal_raw_summary || q.titolo || q.sotto_tipo_evento || "Opzione").trim();
+        const linkedDateLabel = optCls.linkedEventDate
+          ? `${optCls.linkedEventDate.slice(8, 10)}/${optCls.linkedEventDate.slice(5, 7)}/${optCls.linkedEventDate.slice(0, 4)}`
+          : "";
+        optionHistoryTimeline.push({
+          id: String(q.id || `opt-${qi}`),
+          kind: "opzione",
+          data: data || "",
+          titolo: isOptionDeadlineRecord(q)
+            ? `Scadenza opzione · ${String(q.gcal_raw_summary || "").replace(/^scad(?:enza|\.)?\s+op[zt]ion[ei]?\s*/i, "").trim() || formatEventCode(String(q.id || ""), q.contract_code)}`
+            : `Opzione · ${String(q.sotto_tipo_evento || (q.tipo_evento === "wedding" ? "Matrimonio" : "Evento"))}`,
+          dettaglio:
+            optCls.outcome === "confirmed" && linkedDateLabel
+              ? `Confluita nell'evento confermato del ${linkedDateLabel} · ${subTitle}`
+              : subTitle,
+          badgeColor: optCls.badgeColor,
+          badgeLabel: optCls.badgeLabel,
+        });
+        const created = onlyDate(q.created_at) || data;
+        if (created && (!earliestEvent || created < earliestEvent)) earliestEvent = created;
+        continue;
+      }
+    }
 
     const ledger = computeEventLedger(q, payments, confirmed, pending, today);
     ltvRicevimenti += ledger.concordato_cents / 100;
     incassatoReale += ledger.incassato_cents / 100;
 
-    const data = onlyDate(q.data_evento);
     if (data && data < today) hasPast = true;
     if (q.tipo_evento === "wedding") hasWedding = true;
     else hasPrivato = true;
@@ -388,6 +429,9 @@ export default async function ClienteDettaglioPage({
       badgeColor: isDef ? "#7c3aed" : "#2563eb",
       badgeLabel: isDef ? "Definizione" : "Appuntamento",
     });
+  }
+  for (const optStep of optionHistoryTimeline) {
+    timeline.push(optStep);
   }
   for (const r of ricevimenti) {
     timeline.push({

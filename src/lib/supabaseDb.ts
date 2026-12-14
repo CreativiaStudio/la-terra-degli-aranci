@@ -51,7 +51,7 @@ export interface SupabaseSchemaCapabilities {
 const CAPABILITY_TTL_MS = 5 * 60_000;
 const READ_CACHE_TTL_MS = 180_000; // 3 minuti (invalidata all'istante su ogni scrittura/sync) -> egress < 3% quota Free
 const PAGE_SIZE = 1000;
-const MAX_PAGES = 20;
+const MAX_PAGES = 50; // Fino a 50.000 righe/tabella (esce subito appena data.length < PAGE_SIZE)
 const UPSERT_CHUNK_SIZE = 200;
 
 const CLIENT_BASE_COLUMNS =
@@ -85,6 +85,7 @@ let capabilitiesCache: SupabaseSchemaCapabilities | null = null;
 let capabilitiesInFlight: Promise<SupabaseSchemaCapabilities> | null = null;
 
 const readCache = new Map<string, { data: any; ts: number }>();
+const readInFlight = new Map<string, Promise<any>>();
 
 type SupabaseFactory = () => any;
 let customSupabaseFactory: SupabaseFactory | null = null;
@@ -124,9 +125,11 @@ export type SupabaseCacheScope =
 export function invalidateSupabaseDbCache(scope?: SupabaseCacheScope): void {
   if (!scope) {
     readCache.clear();
+    readInFlight.clear();
     return;
   }
   readCache.delete(scope);
+  readInFlight.delete(scope);
 }
 
 export function isSupabasePrimaryEnabled(): boolean {
@@ -984,15 +987,28 @@ export async function fetchAllClientsFromSupabase(force = false): Promise<any[]>
   if (!force && cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
     return cached.data;
   }
+  if (!force) {
+    const existing = readInFlight.get("clients");
+    if (existing) return existing;
+  }
 
-  const caps = await probeSupabaseRelationalSchema();
-  if (!caps.hasClientsBase) return [];
+  const p = (async () => {
+    const caps = await probeSupabaseRelationalSchema();
+    if (!caps.hasClientsBase) return [];
 
-  const cols = caps.hasClientsExtended ? CLIENT_EXTENDED_COLUMNS : CLIENT_BASE_COLUMNS;
-  const rows = await fetchAllRowsPaginated("clients", cols, { column: "created_at", ascending: false });
-  const mapped = rows.map(mapSupabaseRowToClient);
-  readCache.set("clients", { data: mapped, ts: Date.now() });
-  return mapped;
+    const cols = caps.hasClientsExtended ? CLIENT_EXTENDED_COLUMNS : CLIENT_BASE_COLUMNS;
+    const rows = await fetchAllRowsPaginated("clients", cols, { column: "created_at", ascending: false });
+    const mapped = rows.map(mapSupabaseRowToClient);
+    readCache.set("clients", { data: mapped, ts: Date.now() });
+    return mapped;
+  })();
+
+  if (!force) readInFlight.set("clients", p);
+  try {
+    return await p;
+  } finally {
+    if (readInFlight.get("clients") === p) readInFlight.delete("clients");
+  }
 }
 
 export async function getClientByIdFromSupabase(clientId: string): Promise<any | null> {
@@ -1037,39 +1053,52 @@ export async function fetchAllQuotesFromSupabase(force = false): Promise<any[]> 
   if (!force && cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
     return cached.data;
   }
-
-  const caps = await probeSupabaseRelationalSchema();
-  if (!caps.hasQuotesBase) return [];
-
-  const qCols = caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS;
-  const [quoteRows, clients] = await Promise.all([
-    fetchAllRowsPaginated("quotes", qCols, { column: "created_at", ascending: false }),
-    fetchAllClientsFromSupabase(force).catch(() => []),
-  ]);
-
-  const clientsById = new Map<string, any>();
-  for (const c of clients) {
-    if (c?.id) clientsById.set(String(c.id), c);
+  if (!force) {
+    const existing = readInFlight.get("quotes");
+    if (existing) return existing;
   }
 
-  // Join applicativo deterministico in RAM (zero duplicazione dei campi cliente sul wire = egress minimo!)
-  const enriched = quoteRows.map((q: any) => {
-    const cid = String(q.client_id || "").trim();
-    const linkedClient = cid ? clientsById.get(cid) || null : null;
-    const isGcal =
-      String(q.source || "") === "google_calendar" ||
-      String(q.id || "").startsWith("gcal-ev-") ||
-      Boolean(q.gcal_id);
-    return {
-      ...q,
-      codice_evento: q.codice_evento || formatEventCode(String(q.id || ""), q.contract_code),
-      ...(isGcal ? { is_gcal_projected: true, source: q.source || "google_calendar" } : {}),
-      clients: linkedClient,
-    };
-  });
+  const p = (async () => {
+    const caps = await probeSupabaseRelationalSchema();
+    if (!caps.hasQuotesBase) return [];
 
-  readCache.set("quotes", { data: enriched, ts: Date.now() });
-  return enriched;
+    const qCols = caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS;
+    const [quoteRows, clients] = await Promise.all([
+      fetchAllRowsPaginated("quotes", qCols, { column: "created_at", ascending: false }),
+      fetchAllClientsFromSupabase(force).catch(() => []),
+    ]);
+
+    const clientsById = new Map<string, any>();
+    for (const c of clients) {
+      if (c?.id) clientsById.set(String(c.id), c);
+    }
+
+    // Join applicativo deterministico in RAM (zero duplicazione dei campi cliente sul wire = egress minimo!)
+    const enriched = quoteRows.map((q: any) => {
+      const cid = String(q.client_id || "").trim();
+      const linkedClient = cid ? clientsById.get(cid) || null : null;
+      const isGcal =
+        String(q.source || "") === "google_calendar" ||
+        String(q.id || "").startsWith("gcal-ev-") ||
+        Boolean(q.gcal_id);
+      return {
+        ...q,
+        codice_evento: q.codice_evento || formatEventCode(String(q.id || ""), q.contract_code),
+        ...(isGcal ? { is_gcal_projected: true, source: q.source || "google_calendar" } : {}),
+        clients: linkedClient,
+      };
+    });
+
+    readCache.set("quotes", { data: enriched, ts: Date.now() });
+    return enriched;
+  })();
+
+  if (!force) readInFlight.set("quotes", p);
+  try {
+    return await p;
+  } finally {
+    if (readInFlight.get("quotes") === p) readInFlight.delete("quotes");
+  }
 }
 
 export async function upsertQuotesToSupabase(
@@ -1242,11 +1271,17 @@ export async function readGCalStateFromSupabase(): Promise<GCalCloudSyncState | 
   if (!caps.hasGCalEventsTable) return null;
 
   try {
+    const supabase = getClient();
     const [eventRows, clients, metaRows] = await Promise.all([
       fetchAllRowsPaginated("gcal_events", GCAL_EVENT_COLUMNS, { column: "start_at", ascending: true }),
       fetchAllClientsFromSupabase(),
       caps.hasGCalSyncMetaTable
-        ? fetchAllRowsPaginated("gcal_sync_meta", "key,payload,updated_at").catch(() => [])
+        ? supabase
+            .from("gcal_sync_meta")
+            .select("key,payload,updated_at")
+            .in("key", ["sync_links", "anomalies", MANUAL_OVERRIDES_META_KEY])
+            .then((r: any) => (Array.isArray(r?.data) ? r.data : []))
+            .catch(() => [])
         : Promise.resolve([]),
     ]);
 

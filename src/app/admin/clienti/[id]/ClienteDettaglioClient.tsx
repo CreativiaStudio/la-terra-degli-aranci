@@ -1286,7 +1286,13 @@ export default function ClienteDettaglioClient({
                   >
                     <span>
                       {showAltriRicevimenti ? "▾" : "▸"} Storico precedente · {altriRicevimenti.length}{" "}
-                      {altriRicevimenti.length === 1 ? "ricevimento" : "ricevimenti"}
+                      {altriRicevimenti.every((item) => !item.isSigned)
+                        ? altriRicevimenti.length === 1
+                          ? "opzione attiva"
+                          : "opzioni attive"
+                        : altriRicevimenti.length === 1
+                          ? "ricevimento"
+                          : "ricevimenti"}
                     </span>
                     <span style={{ color: "#c2410c" }}>{showAltriRicevimenti ? "Riduci" : "Apri l'elenco"}</span>
                   </button>

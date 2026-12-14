@@ -6,6 +6,11 @@ import { getGCalClientsMap } from "@/lib/gcalProjection";
 import { DEFAULT_UNKNOWN_CLIENT_NAME, formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
+import {
+  classifyClientOptionQuote,
+  isConfirmedRealEvent,
+  isOptionDeadlineRecord,
+} from "@/lib/clientJourneyHelper";
 import ClientiClient, { type ClienteRow, type ClienteEventoRow } from "./ClientiClient";
 
 export const dynamic = "force-dynamic";
@@ -243,8 +248,20 @@ export default async function ClientiPage() {
       if (g?.tda_entity_id) gcalByQuoteId.set(String(g.tda_entity_id).toLowerCase(), g);
     }
     const seenEventIds = new Set<string>();
+    const cQuoteSignedFlags = cQuotes.map((q) =>
+      Boolean(
+        q.status === "firmato" ||
+          q.data_firma ||
+          q.signed_at ||
+          signedContracts.some((record: any) => matchesSignedContract(record, q))
+      )
+    );
+    const confirmedQuotesForClient = cQuotes.filter((q, idx) =>
+      isConfirmedRealEvent(q, cQuoteSignedFlags[idx])
+    );
 
-    for (const q of cQuotes) {
+    for (let qi = 0; qi < cQuotes.length; qi++) {
+      const q = cQuotes[qi];
       const qid = String(q.id || "").toLowerCase();
       seenEventIds.add(qid);
       if (q.gcal_id) seenEventIds.add(`gcal-ev-${String(q.gcal_id).toLowerCase()}`);
@@ -263,11 +280,13 @@ export default async function ClientiPage() {
       const confirmed = changes.filter((c) => c?.status === "confermato");
       const pending = changes.filter((c) => c?.status === "pending");
 
-      const isSigned =
-        enrichedQ.status === "firmato" ||
-        Boolean(enrichedQ.data_firma) ||
-        Boolean(enrichedQ.signed_at) ||
-        signedContracts.some((record: any) => matchesSignedContract(record, enrichedQ));
+      const isSigned = cQuoteSignedFlags[qi];
+      if (isOptionDeadlineRecord(enrichedQ) || (!isSigned && (String(enrichedQ.status || "").toLowerCase() === "opzione" || Boolean(enrichedQ.is_verbal_confirmation)))) {
+        const optCls = classifyClientOptionQuote(enrichedQ, confirmedQuotesForClient, today);
+        if (optCls.role === "timeline_only") {
+          continue;
+        }
+      }
 
       const ledger = computeEventLedger(enrichedQ, payments, confirmed, pending, today);
       ltvCents += ledger.concordato_cents;
@@ -294,6 +313,7 @@ export default async function ClientiPage() {
        (soprattutto gli appuntamenti/visite) evitando ogni duplicazione con `public.quotes` Supabase. */
     for (const g of gcalEventsByClient.get(cid) || []) {
       if (!g || g.event_kind === "interno") continue;
+      if (isOptionDeadlineRecord(g)) continue;
       const data = onlyDate(g?.start);
       if (!data) continue;
       const isAppointment = g?.event_kind === "appuntamento";
@@ -310,9 +330,17 @@ export default async function ClientiPage() {
 
       const summaryText = `${g?.summary || ""} ${g?.description || ""}`.toLowerCase();
       const isWedding = g?.tipo_evento === "wedding" || /\b(matrimonio|sposi|nozze|wedding)\b/.test(summaryText);
+      const isVerbal = Boolean(g?.is_verbal_confirmation) && !isAppointment;
+      if (!isAppointment && isVerbal) {
+        const gOptCls = classifyClientOptionQuote(
+          { ...g, data_evento: data },
+          confirmedQuotesForClient,
+          today
+        );
+        if (gOptCls.role === "timeline_only") continue;
+      }
       if (isWedding) hasWedding = true;
       else if (!isAppointment) hasPrivato = true;
-      const isVerbal = Boolean(g?.is_verbal_confirmation) && !isAppointment;
       const pseudoQuote = {
         id: eventId,
         status: isAppointment ? "bozza" : isVerbal ? "opzione" : "firmato",

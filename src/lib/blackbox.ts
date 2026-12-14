@@ -169,7 +169,7 @@ function readEntriesFile(filePath: string): BlackboxEntry[] {
 /** Scrittura atomica sincrona: file temporaneo nella stessa dir + rename. */
 function writeEntriesFile(filePath: string, entries: BlackboxEntry[]): void {
   ensureDataDir();
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
     fs.writeFileSync(tmp, JSON.stringify(entries, null, 2), 'utf8');
     fs.renameSync(tmp, filePath);

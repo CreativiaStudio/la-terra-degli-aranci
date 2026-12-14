@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import AdminNotificationCenter from "@/components/AdminNotificationCenter";
@@ -38,17 +38,38 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
   const [query, setQuery] = useState("");
+  const [navigatingHref, setNavigatingHref] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNavigatingHref(null);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!navigatingHref) return;
+    const timer = setTimeout(() => setNavigatingHref(null), 15_000);
+    return () => clearTimeout(timer);
+  }, [navigatingHref]);
+
+  const pendingNavItem = navigatingHref
+    ? [...PILLARS, ...SETTINGS].find((item) => item.href === navigatingHref) || null
+    : null;
 
   const isActive = (item: NavItem) =>
     pathname === item.href || (item.href !== "/admin" && pathname.startsWith(item.href));
 
   const renderItem = (item: NavItem) => {
-    const active = isActive(item);
+    const pending = navigatingHref === item.href;
+    const active = isActive(item) || pending;
     return (
       <Link
         key={item.href}
         href={item.href}
         prefetch={false}
+        onClick={() => {
+          if (pathname !== item.href) {
+            setNavigatingHref(item.href);
+          }
+        }}
         title={collapsed ? item.label : undefined}
         style={{
           display: "flex",
@@ -68,7 +89,14 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         }}
       >
         <span style={{ fontSize: "1.15rem", flexShrink: 0 }}>{item.icon}</span>
-        {!collapsed && <span>{item.label}</span>}
+        {!collapsed && (
+          <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
+            {item.label}
+          </span>
+        )}
+        {!collapsed && pending && (
+          <span style={{ fontSize: "0.72rem", opacity: 0.9, flexShrink: 0 }}>⏳</span>
+        )}
       </Link>
     );
   };
@@ -274,7 +302,46 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         }}
       >
         <AdminNotificationCenter />
-        {children}
+        {pendingNavItem && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              position: "sticky",
+              top: "0.75rem",
+              zIndex: 90,
+              marginBottom: "1rem",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.75rem",
+              padding: "0.75rem 1.1rem",
+              borderRadius: "12px",
+              background: "linear-gradient(90deg, #1e1b18 0%, #2f2822 100%)",
+              color: "#ffffff",
+              boxShadow: "0 10px 28px rgba(30,27,24,0.18)",
+              border: "1px solid rgba(229,140,44,0.45)",
+              fontSize: "0.88rem",
+              fontWeight: 600,
+            }}
+          >
+            <span>
+              ⏳ Apertura <strong style={{ color: "#f6b25e" }}>{pendingNavItem.icon} {pendingNavItem.label}</strong> in corso...
+            </span>
+            <span style={{ fontSize: "0.76rem", color: "#d6cec4", fontWeight: 500 }}>
+              Caricamento schermata...
+            </span>
+          </div>
+        )}
+        <div
+          style={{
+            opacity: pendingNavItem ? 0.55 : 1,
+            transition: "opacity 0.15s ease",
+            pointerEvents: pendingNavItem ? "none" : "auto",
+          }}
+        >
+          {children}
+        </div>
         <DemoRoleSwitcher />
       </main>
     </div>

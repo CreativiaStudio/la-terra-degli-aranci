@@ -152,7 +152,7 @@ export async function getWeddingDiariesFast(): Promise<any[]> {
       .from('wedding_diaries')
       .select(DIARY_COLUMNS)
       .order('updated_at', { ascending: false })
-      .limit(500)
+      .limit(2000)
       .abortSignal(controller.signal);
 
     clearTimeout(timeoutId);
