@@ -6,6 +6,7 @@ import {
   SESSION_MAX_AGE,
   getHomeUrlForRole,
 } from "@/lib/auth";
+import { logActivity, logError } from "@/lib/blackbox";
 
 export async function POST(req: NextRequest) {
   try {
@@ -21,6 +22,14 @@ export async function POST(req: NextRequest) {
 
     const user = authenticateCredentials(username, password);
     if (!user) {
+      logActivity({
+        level: "WARN",
+        category: "SISTEMA",
+        actor: "Accesso Gestionale",
+        action: "LOGIN_FALLITO",
+        message: `Tentativo di accesso non riuscito per utente "${String(username).trim()}"`,
+        metadata: { username: String(username).trim() },
+      });
       return NextResponse.json(
         {
           success: false,
@@ -32,6 +41,14 @@ export async function POST(req: NextRequest) {
 
     const token = await signSessionToken(user, SESSION_MAX_AGE);
     const redirectUrl = user.defaultRedirect || getHomeUrlForRole(user.role, user.clientId);
+
+    logActivity({
+      category: "SISTEMA",
+      actor: user.displayName || user.username,
+      action: "LOGIN_RIUSCITO",
+      message: `Accesso effettuato al gestionale (${user.role})`,
+      metadata: { username: user.username, role: user.role },
+    });
 
     const response = NextResponse.json({
       success: true,
@@ -52,6 +69,7 @@ export async function POST(req: NextRequest) {
     return response;
   } catch (error) {
     console.error("Login error:", error);
+    logError("SISTEMA", "Accesso Gestionale", "LOGIN_ERRORE", error);
     return NextResponse.json(
       { success: false, error: "Errore interno durante il login." },
       { status: 500 }

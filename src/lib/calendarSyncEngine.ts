@@ -27,6 +27,9 @@ import {
 } from "./supabaseDb";
 import { invalidateDataCache } from "./dataHelper";
 import { logActivity, logError } from "./blackbox";
+
+let lastGCalSuccessLogAt = 0;
+const GCAL_SUCCESS_LOG_THROTTLE_MS = 5 * 60_000;
 import {
   DEFAULT_UNKNOWN_CLIENT_NAME,
   extractNameFromEmail,
@@ -1077,6 +1080,13 @@ async function fetchCalendarEventsWindow(
     });
 
     if (!res.ok) {
+      logError(
+        "EVENTI",
+        "Google Calendar Sync",
+        "GCAL_API_HTTP_ERRORE",
+        new Error(`Google Calendar API HTTP ${res.status} (${calendar.summary})`),
+        { calendarId: calendar.id, calendarName: calendar.summary, status: res.status, page }
+      );
       return page === 0 ? null : collected;
     }
 
@@ -1120,119 +1130,165 @@ export async function syncGoogleCalendarLive(options?: {
   }
 
   if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    logError(
+      "EVENTI",
+      "Google Calendar Sync",
+      "GCAL_OAUTH_CONFIG_MANCANTE",
+      new Error("Credenziali GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET mancanti")
+    );
     return { success: false, error: "configurazione_oauth_mancante" };
   }
 
-  const tokenInfo = await getValidGCalAccessToken(auth);
-  if (!tokenInfo) {
-    return { success: false, error: "refresh_token_fallito" };
-  }
-
-  let calendars =
-    Array.isArray(auth.selected_calendars) && auth.selected_calendars.length > 0
-      ? auth.selected_calendars
-      : await discoverUserCalendars(tokenInfo.accessToken);
-
-  if (calendars.length === 0) {
-    calendars = [{ id: "primary", summary: "La Terra degli Aranci", role: "tda", primary: true }];
-  }
-
-  const now = new Date();
-  // Finestra 4 anni indietro + 3 anni avanti per importare tutto lo storico clienti nel CRM Club TDA
-  const timeMin = addDaysIso(now, -365 * 4);
-  const timeMax = addDaysIso(now, 365 * 3);
-
-  const allItems: GoogleCalendarApiEvent[] = [];
-  const syncedCalendarIds: string[] = [];
-
-  for (const cal of calendars) {
-    const items = await fetchCalendarEventsWindow(tokenInfo.accessToken, cal, timeMin, timeMax);
-    if (items === null) {
-      if (cal.primary || calendars.length === 1) {
-        return { success: false, error: "download_eventi_fallito" };
-      }
-      continue;
-    }
-    syncedCalendarIds.push(cal.id);
-    allItems.push(...items);
-  }
-
-  const sbManualOverrides = await readManualEventOverridesFromSupabase().catch(() => ({}));
-
-  const outcome = await mutateGCalSyncStateCloud(async (cloudState) => {
-    const store = getStore();
-    const res = reconcileInboundGCalItems({
-      items: allItems,
-      currentState: cloudState,
-      localClients: Array.isArray(store.clients) ? store.clients : [],
-      localQuotes: Array.isArray(store.quotes) ? store.quotes : [],
-      localAppointments: Array.isArray(store.appointments) ? store.appointments : [],
-      syncedCalendarIds,
-      syncWindowMinIso: timeMin,
-      manualOverrides: {
-        ...(cloudState.manualOverrides || {}),
-        ...(sbManualOverrides || {}),
-      },
-      now,
-    });
-
-    // Applica eventuali modifiche rilevate su Google Calendar verso il gestionale (solo inbound)
-    for (const upd of res.linkedUpdates) {
-      if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
-        updateQuoteScheduleLocal(upd.entityId, {
-          data_evento: upd.newStart.slice(0, 10),
-        });
-      } else if (upd.entityType === "appointment" && upd.newStart) {
-        const dataAppuntamento = upd.newStart.slice(0, 10);
-        const orarioAppuntamento = upd.newStart.includes("T") ? upd.newStart.slice(11, 16) : undefined;
-        updateAppointmentLocal(upd.entityId, {
-          dataOra: upd.newStart.slice(0, 16),
-          dataAppuntamento,
-          ...(orarioAppuntamento ? { orarioAppuntamento } : {}),
-        });
-      }
-    }
-
-    // Scrive la lista clienti aggiornata nello store locale e aggiorna lo state cloud
-    const latestStore = getStore();
-    latestStore.clients = res.mergedClients;
-    saveStore(latestStore);
-
-    cloudState.events = res.nextState.events;
-    cloudState.clients = res.nextState.clients;
-    cloudState.syncLinks = res.nextState.syncLinks;
-    cloudState.anomalies = res.nextState.anomalies;
-    cloudState.syncWindowMinIso = res.nextState.syncWindowMinIso;
-    cloudState.manualOverrides = res.nextState.manualOverrides;
-
-    for (const anomaly of res.newAnomalies) {
+  try {
+    const tokenInfo = await getValidGCalAccessToken(auth);
+    if (!tokenInfo) {
       logError(
         "EVENTI",
         "Google Calendar Sync",
-        "EVENTO_MANCANTE_SU_GCAL",
-        new Error(`Evento rimosso su Google Calendar: ${anomaly.summary}`),
-        { entityType: anomaly.entityType, entityId: anomaly.entityId, gcalEventId: anomaly.gcalEventId }
+        "GCAL_TOKEN_REFRESH_FALLITO",
+        new Error("Rinnovo token OAuth Google Calendar fallito")
       );
+      return { success: false, error: "refresh_token_fallito" };
     }
 
-    return res;
-  });
+    let calendars =
+      Array.isArray(auth.selected_calendars) && auth.selected_calendars.length > 0
+        ? auth.selected_calendars
+        : await discoverUserCalendars(tokenInfo.accessToken);
 
-  await saveGCalAuthCloud({
-    ...auth,
-    selected_calendars: calendars,
-    access_token: tokenInfo.accessToken,
-    expires_at: tokenInfo.expiresAt,
-    last_synced_at: now.toISOString(),
-  });
+    if (calendars.length === 0) {
+      calendars = [{ id: "primary", summary: "La Terra degli Aranci", role: "tda", primary: true }];
+    }
 
-  invalidateDataCache();
+    const now = new Date();
+    // Finestra 4 anni indietro + 3 anni avanti per importare tutto lo storico clienti nel CRM Club TDA
+    const timeMin = addDaysIso(now, -365 * 4);
+    const timeMax = addDaysIso(now, 365 * 3);
 
-  return {
-    success: true,
-    count: outcome.nativeEventsCount,
-    anomaliesCount: (outcome.nextState.anomalies || []).filter((a) => !a.dismissed).length,
-  };
+    const allItems: GoogleCalendarApiEvent[] = [];
+    const syncedCalendarIds: string[] = [];
+
+    for (const cal of calendars) {
+      const items = await fetchCalendarEventsWindow(tokenInfo.accessToken, cal, timeMin, timeMax);
+      if (items === null) {
+        if (cal.primary || calendars.length === 1) {
+          logError(
+            "EVENTI",
+            "Google Calendar Sync",
+            "GCAL_DOWNLOAD_EVENTI_FALLITO",
+            new Error(`Download eventi fallito per calendario ${cal.summary}`),
+            { calendarId: cal.id }
+          );
+          return { success: false, error: "download_eventi_fallito" };
+        }
+        continue;
+      }
+      syncedCalendarIds.push(cal.id);
+      allItems.push(...items);
+    }
+
+    const sbManualOverrides = await readManualEventOverridesFromSupabase().catch(() => ({}));
+
+    const outcome = await mutateGCalSyncStateCloud(async (cloudState) => {
+      const store = getStore();
+      const res = reconcileInboundGCalItems({
+        items: allItems,
+        currentState: cloudState,
+        localClients: Array.isArray(store.clients) ? store.clients : [],
+        localQuotes: Array.isArray(store.quotes) ? store.quotes : [],
+        localAppointments: Array.isArray(store.appointments) ? store.appointments : [],
+        syncedCalendarIds,
+        syncWindowMinIso: timeMin,
+        manualOverrides: {
+          ...(cloudState.manualOverrides || {}),
+          ...(sbManualOverrides || {}),
+        },
+        now,
+      });
+
+      // Applica eventuali modifiche rilevate su Google Calendar verso il gestionale (solo inbound)
+      for (const upd of res.linkedUpdates) {
+        if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
+          updateQuoteScheduleLocal(upd.entityId, {
+            data_evento: upd.newStart.slice(0, 10),
+          });
+        } else if (upd.entityType === "appointment" && upd.newStart) {
+          const dataAppuntamento = upd.newStart.slice(0, 10);
+          const orarioAppuntamento = upd.newStart.includes("T") ? upd.newStart.slice(11, 16) : undefined;
+          updateAppointmentLocal(upd.entityId, {
+            dataOra: upd.newStart.slice(0, 16),
+            dataAppuntamento,
+            ...(orarioAppuntamento ? { orarioAppuntamento } : {}),
+          });
+        }
+      }
+
+      // Scrive la lista clienti aggiornata nello store locale e aggiorna lo state cloud
+      const latestStore = getStore();
+      latestStore.clients = res.mergedClients;
+      saveStore(latestStore);
+
+      cloudState.events = res.nextState.events;
+      cloudState.clients = res.nextState.clients;
+      cloudState.syncLinks = res.nextState.syncLinks;
+      cloudState.anomalies = res.nextState.anomalies;
+      cloudState.syncWindowMinIso = res.nextState.syncWindowMinIso;
+      cloudState.manualOverrides = res.nextState.manualOverrides;
+
+      for (const anomaly of res.newAnomalies) {
+        logError(
+          "EVENTI",
+          "Google Calendar Sync",
+          "EVENTO_MANCANTE_SU_GCAL",
+          new Error(`Evento rimosso su Google Calendar: ${anomaly.summary}`),
+          { entityType: anomaly.entityType, entityId: anomaly.entityId, gcalEventId: anomaly.gcalEventId }
+        );
+      }
+
+      return res;
+    });
+
+    await saveGCalAuthCloud({
+      ...auth,
+      selected_calendars: calendars,
+      access_token: tokenInfo.accessToken,
+      expires_at: tokenInfo.expiresAt,
+      last_synced_at: now.toISOString(),
+    });
+
+    invalidateDataCache();
+
+    const anomaliesCount = (outcome.nextState.anomalies || []).filter((a) => !a.dismissed).length;
+    const nowMs = Date.now();
+    if (options?.force || anomaliesCount > 0 || nowMs - lastGCalSuccessLogAt >= GCAL_SUCCESS_LOG_THROTTLE_MS) {
+      lastGCalSuccessLogAt = nowMs;
+      logActivity({
+        level: anomaliesCount > 0 ? "WARN" : "INFO",
+        category: "EVENTI",
+        actor: "Google Calendar Sync",
+        action: "GCAL_SYNC_COMPLETATA",
+        message: `Sync Google Calendar completata: ${outcome.nativeEventsCount} eventi (${calendars.length} calendari)${anomaliesCount > 0 ? ` · ${anomaliesCount} anomalie` : ""}`,
+        metadata: {
+          eventsCount: outcome.nativeEventsCount,
+          calendars: calendars.map((c) => c.summary),
+          anomaliesCount,
+          forced: Boolean(options?.force),
+        },
+      });
+    }
+
+    return {
+      success: true,
+      count: outcome.nativeEventsCount,
+      anomaliesCount,
+    };
+  } catch (err) {
+    logError("EVENTI", "Google Calendar Sync", "GCAL_SYNC_ERRORE", err);
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "errore_sync_google_calendar",
+    };
+  }
 }
 
 /** Auto-sync intelligente con TTL (default 2 minuti) e timeout protetto per SSR. */

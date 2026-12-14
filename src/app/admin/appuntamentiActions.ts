@@ -114,6 +114,7 @@ export async function createAppointmentAction(
     return { success: true, appointment };
   } catch (error) {
     console.error("Errore createAppointmentAction:", error);
+    logBlackboxAction({ level: "ERROR", category: "LEAD_VISITA", actor: "Segreteria TDA", action: "APPUNTAMENTO_CREATO_ERRORE", message: error instanceof Error ? error.message : String(error) });
     return {
       success: false,
       error: error instanceof Error ? error.message : "Errore durante il salvataggio dell'appuntamento.",
@@ -156,6 +157,7 @@ export async function updateAppointmentStatusAction(
     return { success: true };
   } catch (error) {
     console.error("Errore updateAppointmentStatusAction:", error);
+    logBlackboxAction({ level: "ERROR", category: "LEAD_VISITA", actor: "Segreteria TDA", action: "APPUNTAMENTO_STATO_ERRORE", message: error instanceof Error ? error.message : String(error), metadata: { id, stato } });
     return {
       success: false,
       error: error instanceof Error ? error.message : "Errore durante l'aggiornamento dello stato.",
@@ -202,6 +204,7 @@ export async function updateAppointmentAction(
     return { success: true, appointment: updated };
   } catch (error) {
     console.error("Errore updateAppointmentAction:", error);
+    logBlackboxAction({ level: "ERROR", category: "LEAD_VISITA", actor: "Segreteria TDA", action: "APPUNTAMENTO_MODIFICA_ERRORE", message: error instanceof Error ? error.message : String(error), metadata: { id } });
     return {
       success: false,
       error: error instanceof Error ? error.message : "Errore durante la modifica dell'appuntamento.",
@@ -233,6 +236,7 @@ export async function deleteAppointmentAction(id: string): Promise<{ success: bo
     return { success: true };
   } catch (error) {
     console.error("Errore deleteAppointmentAction:", error);
+    logBlackboxAction({ level: "ERROR", category: "LEAD_VISITA", actor: "Segreteria TDA", action: "APPUNTAMENTO_ELIMINA_ERRORE", message: error instanceof Error ? error.message : String(error), metadata: { id } });
     return {
       success: false,
       error: error instanceof Error ? error.message : "Errore durante l'eliminazione dell'appuntamento.",

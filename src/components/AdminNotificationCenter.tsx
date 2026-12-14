@@ -17,6 +17,23 @@ import {
 
 const STORAGE_KEY = "tda_admin_notifications_read";
 const POLL_INTERVAL_MS = 30_000;
+const READ_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
+
+/** Rimuove dalla mappa locale le ricevute di lettura più vecchie di 60 giorni. */
+function pruneStaleReadMap(
+  map: Record<string, number>,
+  activeIds?: Set<string>
+): Record<string, number> {
+  const cutoff = Date.now() - READ_RETENTION_MS;
+  const cleaned: Record<string, number> = {};
+  for (const [id, ts] of Object.entries(map)) {
+    if (!id || !Number.isFinite(ts) || ts <= 0) continue;
+    if (ts >= cutoff || (activeIds && activeIds.has(id))) {
+      cleaned[id] = ts;
+    }
+  }
+  return cleaned;
+}
 
 const TYPE_META: Record<AdminNotification["tipo"], { icon: string; label: string }> = {
   ticket_servizi: { icon: "🎫", label: "Ticket Servizi" },
@@ -124,7 +141,7 @@ export default function AdminNotificationCenter() {
           for (const id of parsed) {
             if (id) migrated[String(id)] = nowTs;
           }
-          setReadMap(migrated);
+          setReadMap(pruneStaleReadMap(migrated));
         } else if (parsed && typeof parsed === "object") {
           const clean: Record<string, number> = {};
           for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -133,7 +150,7 @@ export default function AdminNotificationCenter() {
               clean[k] = num;
             }
           }
-          setReadMap(clean);
+          setReadMap(pruneStaleReadMap(clean));
         }
       } catch {
         // localStorage non disponibile: si riparte da zero.
@@ -146,14 +163,19 @@ export default function AdminNotificationCenter() {
     };
   }, []);
 
-  const persistRead = useCallback((next: Record<string, number>) => {
-    setReadMap(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignora errori di quota / privacy mode.
-    }
-  }, []);
+  const persistRead = useCallback(
+    (next: Record<string, number>) => {
+      const activeIds = new Set(notifications.map((n) => n.id));
+      const pruned = pruneStaleReadMap(next, activeIds);
+      setReadMap(pruned);
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(pruned));
+      } catch {
+        // Ignora errori di quota / privacy mode.
+      }
+    },
+    [notifications]
+  );
 
   /* --- Fetch iniziale + polling ----------------------------------- */
   const fetchNotifications = useCallback(async () => {
@@ -578,7 +600,9 @@ export default function AdminNotificationCenter() {
                                 whiteSpace: "nowrap",
                               }}
                             >
-                              💬 Contatta su WhatsApp
+                              {notification.tipo === "scadenza_rata"
+                                ? "💬 Ricorda su WhatsApp"
+                                : "💬 Contatta su WhatsApp"}
                             </a>
                           )}
                         </span>

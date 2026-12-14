@@ -20,6 +20,8 @@
 
 import fs from 'fs';
 import path from 'path';
+import { after } from 'next/server';
+import { archiveDispatchLogToR2 } from './r2Archive';
 import type { ServiceTicket, ServiceTicketItem } from '@/lib/localDb';
 
 /* ------------------------------------------------------------------ */
@@ -349,8 +351,8 @@ export async function dispatchServiceTicketNotification(
     );
   }
 
-  // Audit append-only: nessuna notifica va mai persa.
-  const auditFile = appendAuditLog({
+  // Audit append-only su disco + archivio permanente mensile su Cloudflare R2 (`archivio/dispatch_log/`).
+  const auditEntry = {
     timestamp: new Date().toISOString(),
     ticket_id: ticket?.id || null,
     quote_id: ticket?.quote_id || null,
@@ -362,7 +364,13 @@ export async function dispatchServiceTicketNotification(
     message: messageText,
     ticket,
     details,
-  });
+  };
+  const auditFile = appendAuditLog(auditEntry);
+  try {
+    after(() => archiveDispatchLogToR2(auditEntry).catch(() => undefined));
+  } catch {
+    void archiveDispatchLogToR2(auditEntry).catch(() => undefined);
+  }
 
   if (auditFile) details.audit_file = auditFile;
 

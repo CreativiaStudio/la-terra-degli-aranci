@@ -19,8 +19,19 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { after } from 'next/server';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { executeR2Command, BUCKET_NAME } from '@/lib/r2';
+import { archiveBlackboxEntriesToR2 } from '@/lib/r2Archive';
+
+function runInBackground(task: () => Promise<unknown>): void {
+  try {
+    after(() => task().catch(() => undefined));
+  } catch {
+    // Fuori dal request scope Next.js (es. unit test o CLI): esecuzione immediata.
+    void task().catch(() => undefined);
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* Tipi pubblici                                                       */
@@ -74,7 +85,7 @@ export interface BlackboxLogInput {
 export interface BlackboxFilters {
   category?: string;
   level?: string;
-  days?: number; // default: 30 giorni
+  days?: number; // default: 60 giorni
   limit?: number; // default: 500
   search?: string;
 }
@@ -83,9 +94,10 @@ export interface BlackboxFilters {
 /* Costanti e percorsi                                                 */
 /* ------------------------------------------------------------------ */
 
-export const RETENTION_DAYS = 30; // Finestra attiva (cruscotto hot)
-export const MAX_ARCHIVE_DAYS = 180; // 6 mesi di storico massimo (Warm archive anti-bloat)
-const DEFAULT_DAYS = 30;
+export const RETENTION_DAYS = 60; // Finestra attiva 60 giorni (2 mesi su cruscotto hot)
+export const SUPABASE_RETENTION_DAYS = 60; // 2 mesi di storico hot su DB PostgreSQL
+export const MAX_ARCHIVE_DAYS = 180; // 6 mesi di storico massimo locale (Warm archive anti-bloat)
+const DEFAULT_DAYS = 60;
 const DEFAULT_LIMIT = 500;
 const MAX_ACTIVE_ENTRIES = 2000;
 const MAX_R2_FEED_ENTRIES = 500;
@@ -333,10 +345,10 @@ let lastSupabasePurgeTimestamp = 0;
 const PURGE_SUPABASE_INTERVAL_MS = 24 * 60 * 60 * 1000; // una volta ogni 24 ore
 
 /**
- * Elimina le entry di telemetria più vecchie di 180 giorni (6 mesi) da Supabase,
- * proteggendo la quota di storage del database PostgreSQL.
+ * Elimina le entry di telemetria più vecchie di 60 giorni (2 mesi) da Supabase
+ * per mantenere leggero il database (lo storico permanente resta su Cloudflare R2 `archivio/`).
  */
-export async function purgeExpiredSupabaseLogs(maxDays = MAX_ARCHIVE_DAYS): Promise<boolean> {
+export async function purgeExpiredSupabaseLogs(maxDays = SUPABASE_RETENTION_DAYS): Promise<boolean> {
   try {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     if (!supabaseUrl) return false;
@@ -362,30 +374,28 @@ function mirrorToSupabase(entry: BlackboxEntry): void {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     if (!supabaseUrl) return;
 
-    void import('@/lib/supabase')
-      .then(({ getServiceSupabase }) => {
-        const supabase = getServiceSupabase();
-        return supabase.from('blackbox_logs').insert({
-          id: entry.id,
-          timestamp: entry.timestamp,
-          level: entry.level,
-          category: entry.category,
-          actor: entry.actor,
-          action: entry.action,
-          message: entry.message,
-          metadata: entry.metadata ?? null,
-          error_details: entry.errorDetails ?? null,
-        });
-      })
-      .then(() => {
-        // Auto-purge rolling su Supabase ogni 24h per record > 180 giorni
-        const now = Date.now();
-        if (now - lastSupabasePurgeTimestamp > PURGE_SUPABASE_INTERVAL_MS) {
-          lastSupabasePurgeTimestamp = now;
-          void purgeExpiredSupabaseLogs();
-        }
-      })
-      .catch(() => {});
+    runInBackground(async () => {
+      const { getServiceSupabase } = await import('@/lib/supabase');
+      const supabase = getServiceSupabase();
+      await supabase.from('blackbox_logs').insert({
+        id: entry.id,
+        timestamp: entry.timestamp,
+        level: entry.level,
+        category: entry.category,
+        actor: entry.actor,
+        action: entry.action,
+        message: entry.message,
+        metadata: entry.metadata ?? null,
+        error_details: entry.errorDetails ?? null,
+      });
+
+      // Auto-purge rolling su Supabase ogni 24h per record > 60 giorni
+      const now = Date.now();
+      if (now - lastSupabasePurgeTimestamp > PURGE_SUPABASE_INTERVAL_MS) {
+        lastSupabasePurgeTimestamp = now;
+        await purgeExpiredSupabaseLogs(SUPABASE_RETENTION_DAYS);
+      }
+    });
   } catch {
     // ignore: il mirroring è puramente opportunistico
   }
@@ -445,14 +455,17 @@ async function flushR2FeedQueue(): Promise<void> {
         .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
         .slice(0, MAX_R2_FEED_ENTRIES);
 
-      await executeR2Command(
-        new PutObjectCommand({
-          Bucket: BUCKET_NAME,
-          Key: R2_FEED_KEY,
-          Body: JSON.stringify(merged),
-          ContentType: 'application/json',
-        })
-      );
+      await Promise.all([
+        executeR2Command(
+          new PutObjectCommand({
+            Bucket: BUCKET_NAME,
+            Key: R2_FEED_KEY,
+            Body: JSON.stringify(merged),
+            ContentType: 'application/json',
+          })
+        ),
+        archiveBlackboxEntriesToR2(batch),
+      ]);
 
       r2FeedCache = { entries: merged, timestamp: Date.now() };
     }
@@ -465,15 +478,21 @@ async function flushR2FeedQueue(): Promise<void> {
 
 /**
  * Sincronizza la entry nel ring-buffer cloud R2 (`blackbox/recent_feed.json`,
- * max 500 eventi, rotazione 30gg) senza creare infiniti file singoli su R2.
+ * max 500 eventi, rotazione 60gg) e archivia in modo permanente nel file mensile
+ * cifrato `archivio/scatola_nera/YYYY_MM.enc.json` tramite Next.js `after()`.
  */
 function mirrorToR2(entry: BlackboxEntry): void {
   try {
     pendingR2Entries.push(entry);
-    void flushR2FeedQueue();
+    runInBackground(() => flushR2FeedQueue());
   } catch {
     // ignore
   }
+}
+
+/** Svuota esplicitamente la coda R2 della Scatola Nera (utile nei cron o test end-to-end). */
+export async function flushBlackboxR2Queue(): Promise<void> {
+  await flushR2FeedQueue();
 }
 
 async function readR2FeedSafe(timeoutMs = 1500): Promise<BlackboxEntry[]> {

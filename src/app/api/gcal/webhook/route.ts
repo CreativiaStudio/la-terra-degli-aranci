@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getGCalAuthCloud } from "@/lib/gcalCloudStore";
 import { syncGoogleCalendarLive } from "@/lib/calendarSyncEngine";
+import { logActivity, logError } from "@/lib/blackbox";
 
 export const dynamic = "force-dynamic";
 
@@ -16,6 +17,14 @@ export async function POST(req: NextRequest) {
 
     const auth = await getGCalAuthCloud();
     if (!auth.connected || !auth.webhook_token || channelToken !== auth.webhook_token) {
+      logActivity({
+        level: "WARN",
+        category: "EVENTI",
+        actor: "Google Calendar Webhook",
+        action: "GCAL_WEBHOOK_TOKEN_INVALIDO",
+        message: "Chiamata webhook Google Calendar rifiutata: token canale non valido",
+        metadata: { resourceState },
+      });
       return NextResponse.json({ error: "Token canale non valido" }, { status: 401 });
     }
 
@@ -24,6 +33,23 @@ export async function POST(req: NextRequest) {
     }
 
     const result = await syncGoogleCalendarLive({ force: true });
+    if (result.success) {
+      logActivity({
+        category: "EVENTI",
+        actor: "Google Calendar Webhook",
+        action: "GCAL_WEBHOOK_RICEVUTO",
+        message: `Webhook push Google Calendar elaborato (${resourceState || "exists"}): ${result.count ?? 0} eventi`,
+        metadata: { resourceState, count: result.count ?? 0, anomaliesCount: result.anomaliesCount ?? 0 },
+      });
+    } else {
+      logError(
+        "EVENTI",
+        "Google Calendar Webhook",
+        "GCAL_WEBHOOK_SYNC_ERRORE",
+        new Error(result.error || "Sync webhook Google Calendar fallita"),
+        { resourceState }
+      );
+    }
     return NextResponse.json({
       ok: Boolean(result.success),
       count: result.count ?? 0,
@@ -32,6 +58,7 @@ export async function POST(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("[gcal/webhook] Errore ricezione notifica push:", err);
+    logError("EVENTI", "Google Calendar Webhook", "GCAL_WEBHOOK_ERRORE", err);
     return NextResponse.json(
       { ok: false, error: err?.message || "Errore interno webhook" },
       { status: 500 }

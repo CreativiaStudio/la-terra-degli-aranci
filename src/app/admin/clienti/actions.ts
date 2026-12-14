@@ -29,6 +29,7 @@ import {
   upsertQuotesToSupabase,
 } from '@/lib/supabaseDb';
 import { persistStoreToCloud } from '@/lib/cloudStoreSync';
+import { logActivity, logError } from '@/lib/blackbox';
 
 /**
  * Risolve un cliente dall'anagrafica primaria (Supabase EU -> store locale -> GCal)
@@ -199,9 +200,18 @@ export async function createEventForClientAction(
     const tipoContratto = tipoEvento === 'eventi' ? 'eventi' : 'wedding';
     const contractUrl = `/contratti/${tipoContratto}?prezzo=${prezzo}&preventivo=${preventivo}&sig=${sig}`;
 
+    logActivity({
+      category: 'CLIENTI',
+      actor: 'Direzione Roberto',
+      action: 'EVENTO_CREATO_DA_CLIENTE',
+      message: `Nuovo evento (${tipoEvento}) creato da scheda cliente ${client.nome || ''} ${client.cognome || ''}`.trim(),
+      metadata: { clientId, quoteId: saved.quoteId, tipoEvento, dataEvento },
+    });
+
     return { success: true, quoteId: saved.quoteId, contractUrl };
   } catch (err: unknown) {
     console.error('Errore in createEventForClientAction:', err);
+    logError('CLIENTI', 'Direzione Roberto', 'EVENTO_DA_CLIENTE_ERRORE', err, { clientId: input?.clientId });
     const message = err instanceof Error && err.message ? err.message : 'Errore inatteso';
     return { success: false, error: message };
   }
@@ -251,9 +261,17 @@ export async function updateClientAction(
     invalidateGCalProjectionCache();
 
     revalidateCliente(id);
+    logActivity({
+      category: 'CLIENTI',
+      actor: 'Direzione Roberto',
+      action: 'CLIENTE_AGGIORNATO',
+      message: `Anagrafica cliente aggiornata: ${updated.nome || existing.nome || id} ${updated.cognome || existing.cognome || ''}`.trim(),
+      metadata: { clientId: id, fields: Object.keys(patch) },
+    });
     return { success: true };
   } catch (err: unknown) {
     console.error('Errore in updateClientAction:', err);
+    logError('CLIENTI', 'Direzione Roberto', 'CLIENTE_AGGIORNAMENTO_ERRORE', err, { clientId });
     const message = err instanceof Error && err.message ? err.message : 'Errore inatteso';
     return { success: false, error: message };
   }
@@ -304,9 +322,17 @@ export async function updateClientTagsAction(
 
     revalidateCliente(id);
     revalidatePath('/admin/clienti');
+    logActivity({
+      category: 'CLIENTI',
+      actor: 'Direzione Roberto',
+      action: 'CLIENTE_TAG_AGGIORNATI',
+      message: `Etichette cliente aggiornate (${cleanTags.join(', ') || 'nessuna'})`,
+      metadata: { clientId: id, tags: cleanTags },
+    });
     return { success: true };
   } catch (err: unknown) {
     console.error('Errore in updateClientTagsAction:', err);
+    logError('CLIENTI', 'Direzione Roberto', 'CLIENTE_TAG_ERRORE', err, { clientId });
     const message = err instanceof Error && err.message ? err.message : 'Errore inatteso';
     return { success: false, error: message };
   }
@@ -477,9 +503,18 @@ export async function purgeDemoDataAction(): Promise<{
     revalidatePath('/admin/contratti');
     revalidatePath('/admin/preventivi');
     revalidatePath('/admin/dashboard');
+    logActivity({
+      level: 'WARN',
+      category: 'SISTEMA',
+      actor: 'Direzione Roberto',
+      action: 'DATI_DEMO_PULITI',
+      message: `Pulizia dati demo eseguita: rimossi ${res.removedClients} clienti, ${res.removedQuotes} preventivi, ${res.removedPayments} incassi`,
+      metadata: res,
+    });
     return { success: true, removed: res };
   } catch (err: unknown) {
     console.error('Errore in purgeDemoDataAction:', err);
+    logError('SISTEMA', 'Direzione Roberto', 'DATI_DEMO_PULIZIA_ERRORE', err);
     const message = err instanceof Error && err.message ? err.message : 'Errore inatteso';
     return { success: false, error: message };
   }
@@ -726,6 +761,13 @@ export async function mergeClientIntoTargetAction(input: {
     revalidateCliente(sourceId);
     revalidatePath('/admin/eventi');
     revalidatePath('/admin/statistiche');
+    logActivity({
+      category: 'CLIENTI',
+      actor: 'Direzione Roberto',
+      action: 'CLIENTI_UNITI',
+      message: `Profilo duplicato ${sourceId.slice(0, 8)} unito in ${targetId.slice(0, 8)} (${quotesToMove.length} eventi, ${apptsToMove.length} visite)`,
+      metadata: { sourceId, targetId, movedQuotesCount: quotesToMove.length, movedAppointmentsCount: apptsToMove.length },
+    });
 
     return {
       success: true,
@@ -734,6 +776,7 @@ export async function mergeClientIntoTargetAction(input: {
     };
   } catch (err: unknown) {
     console.error('Errore in mergeClientIntoTargetAction:', err);
+    logError('CLIENTI', 'Direzione Roberto', 'CLIENTI_UNIONE_ERRORE', err, { input });
     return {
       success: false,
       error: err instanceof Error && err.message ? err.message : 'Errore durante unione profili.',

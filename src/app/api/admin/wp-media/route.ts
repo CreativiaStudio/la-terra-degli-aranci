@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { uploadImageToR2 } from "@/lib/r2";
+import { logActivity, logError } from "@/lib/blackbox";
 import path from "path";
 
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -144,6 +145,13 @@ export async function POST(request: NextRequest) {
 
     try {
       const publicUrl = await uploadImageToR2(buffer, fileName, resolvedFormat.contentType);
+      logActivity({
+        category: "SISTEMA",
+        actor: "Blog & Contenuti",
+        action: "MEDIA_CARICATO",
+        message: `Immagine caricata su R2: ${file.name || fileName}`,
+        metadata: { fileName, sizeBytes: buffer.byteLength, contentType: resolvedFormat.contentType, url: publicUrl },
+      });
       return NextResponse.json({
         success: true,
         url: publicUrl,
@@ -153,6 +161,7 @@ export async function POST(request: NextRequest) {
     } catch (r2Err: unknown) {
       const msg = r2Err instanceof Error ? r2Err.message : String(r2Err);
       console.error("Errore upload Cloudflare R2:", msg);
+      logError("SISTEMA", "Blog & Contenuti", "MEDIA_UPLOAD_ERRORE", r2Err, { fileName });
       return NextResponse.json(
         { success: false, error: "Errore upload su Cloudflare R2" },
         { status: 502 }
@@ -160,6 +169,7 @@ export async function POST(request: NextRequest) {
     }
   } catch (error: any) {
     console.error("Errore upload immagine:", error);
+    logError("SISTEMA", "Blog & Contenuti", "MEDIA_UPLOAD_ERRORE", error);
     return NextResponse.json({ error: error.message || "Errore durante il caricamento" }, { status: 500 });
   }
 }

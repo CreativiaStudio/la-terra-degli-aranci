@@ -13,18 +13,25 @@
  * La funzione è di sola lettura: non muta mai lo store.
  */
 
+import { after } from "next/server";
 import { getQuickCalendarOptionsLocal, getStore, type LocalStore } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getOpenDayCloudState } from "@/lib/openDayCloudSync";
 import { computeDiaryProgress } from "@/app/cliente/components/weddingDiaryFields";
 import { createDiaryShareToken } from "@/lib/magicLinkAuth";
-import { computeEventLedger } from "@/lib/eventLedger";
 import { formatEuro } from "@/lib/contractPayments";
 import { getServiceSupabase } from "@/lib/supabase";
-import { isSupabasePrimaryEnabled } from "@/lib/supabaseDb";
+import { fetchAllPaymentsFromSupabase, isSupabasePrimaryEnabled } from "@/lib/supabaseDb";
+import type { Payment } from "@/lib/eventLedger";
 import {
   buildOptionExpiryNotifications,
   type OptionAlertGCalInput,
 } from "@/lib/optionExpiryAlerts";
+import {
+  buildPaymentExpiryNotifications,
+  type PaymentAlertQuoteLike,
+} from "@/lib/paymentExpiryAlerts";
+import { archiveNotificationsToR2 } from "@/lib/r2Archive";
 
 /* ------------------------------------------------------------------ */
 /* Tipi pubblici                                                       */
@@ -46,6 +53,7 @@ export interface AdminNotification {
 }
 
 const OPTION_ALERTS_CACHE_TTL_MS = 5 * 60_000;
+const PAYMENT_ALERTS_CACHE_TTL_MS = 5 * 60_000;
 let optionAlertsCache: {
   ts: number;
   gcalOptions: OptionAlertGCalInput[];
@@ -55,6 +63,20 @@ let optionAlertsInFlight: Promise<{
   gcalOptions: OptionAlertGCalInput[];
   confirmedQuotes: Array<{ client_id?: string | null; data_evento?: string | null; status?: string | null; is_option_deadline?: boolean | null }>;
 }> | null = null;
+
+interface LivePaymentAlertInputs {
+  quotes: PaymentAlertQuoteLike[];
+  payments: Payment[];
+  quoteChanges: any[];
+  clientsById: Map<string, any>;
+}
+
+let paymentAlertsCache: { ts: number; data: LivePaymentAlertInputs } | null = null;
+let paymentAlertsInFlight: Promise<LivePaymentAlertInputs> | null = null;
+
+function emptyPaymentInputs(): LivePaymentAlertInputs {
+  return { quotes: [], payments: [], quoteChanges: [], clientsById: new Map() };
+}
 
 async function getCachedLiveOptionAlertInputs(todayIso: string) {
   if (!isSupabasePrimaryEnabled()) {
@@ -72,7 +94,7 @@ async function getCachedLiveOptionAlertInputs(todayIso: string) {
   optionAlertsInFlight = (async () => {
     try {
       const sb = getServiceSupabase();
-      const minus31Iso = new Date(Date.now() - 31 * 86_400_000).toISOString().slice(0, 10);
+      const minus61Iso = new Date(Date.now() - 61 * 86_400_000).toISOString().slice(0, 10);
       const [gcalRes, confRes] = await Promise.all([
         sb
           .from("gcal_events")
@@ -80,7 +102,7 @@ async function getCachedLiveOptionAlertInputs(todayIso: string) {
             "id,gcal_id,client_id,summary,start_at,is_verbal_confirmation,is_option_deadline,client_nome,client_cognome,client_telefono,location,gcal_updated_at,imported_at"
           )
           .or("is_verbal_confirmation.eq.true,is_option_deadline.eq.true")
-          .gte("start_at", minus31Iso),
+          .gte("start_at", minus61Iso),
         sb
           .from("quotes")
           .select("client_id,data_evento,status,is_option_deadline")
@@ -108,13 +130,89 @@ async function getCachedLiveOptionAlertInputs(todayIso: string) {
   return optionAlertsInFlight;
 }
 
+/**
+ * Carica da Supabase (cache 5 min, zero egress superflui) solo i preventivi/contratti
+ * con valore economico > 0 (o non GCal), gli incassi e le variazioni confermate,
+ * evitando di scaricare i 1.000+ record GCal storici a € 0.
+ */
+async function getCachedLivePaymentAlertInputs(): Promise<LivePaymentAlertInputs> {
+  if (!isSupabasePrimaryEnabled()) return emptyPaymentInputs();
+  const now = Date.now();
+  if (paymentAlertsCache && now - paymentAlertsCache.ts < PAYMENT_ALERTS_CACHE_TTL_MS) {
+    return paymentAlertsCache.data;
+  }
+  if (paymentAlertsInFlight) return paymentAlertsInFlight;
+
+  paymentAlertsInFlight = (async () => {
+    try {
+      const sb = getServiceSupabase();
+      const [pricedRes, sbPayments, changesRes] = await Promise.all([
+        sb
+          .from("quotes")
+          .select(
+            "id,client_id,status,tipo_evento,data_evento,prezzo,totale_calcolato,importo_caparra,importo_secondo_acconto,data_firma,items,created_at,source,contract_code"
+          )
+          .or("prezzo.gt.0,totale_calcolato.gt.0,importo_caparra.gt.0,importo_secondo_acconto.gt.0")
+          .limit(500),
+        fetchAllPaymentsFromSupabase().catch(() => null),
+        sb
+          .from("quote_changes")
+          .select("id,quote_id,status,totale_before,totale_after,created_at,confirmed_at")
+          .eq("status", "confermato")
+          .limit(500),
+      ]);
+
+      const pricedQuotes = Array.isArray(pricedRes.data) ? (pricedRes.data as PaymentAlertQuoteLike[]) : [];
+      const payments = Array.isArray(sbPayments) ? sbPayments : [];
+      const quoteChanges = Array.isArray(changesRes.data) ? changesRes.data : [];
+
+      const clientIds = Array.from(
+        new Set(
+          pricedQuotes
+            .map((q) => String(q.client_id || "").trim())
+            .filter(Boolean)
+        )
+      );
+
+      const clientsById = new Map<string, any>();
+      if (clientIds.length > 0) {
+        for (let i = 0; i < clientIds.length; i += 200) {
+          const chunk = clientIds.slice(i, i + 200);
+          const { data: cRows } = await sb
+            .from("clients")
+            .select("id,nome,cognome,ragione_sociale,telefono")
+            .in("id", chunk);
+          for (const c of cRows || []) {
+            if (c?.id) clientsById.set(String(c.id), c);
+          }
+        }
+      }
+
+      const data: LivePaymentAlertInputs = {
+        quotes: pricedQuotes,
+        payments,
+        quoteChanges,
+        clientsById,
+      };
+      paymentAlertsCache = { ts: Date.now(), data };
+      return data;
+    } catch {
+      return paymentAlertsCache ? paymentAlertsCache.data : emptyPaymentInputs();
+    } finally {
+      paymentAlertsInFlight = null;
+    }
+  })();
+
+  return paymentAlertsInFlight;
+}
+
 /* ------------------------------------------------------------------ */
 /* Configurazione                                                      */
 /* ------------------------------------------------------------------ */
 
-/** Finestra temporale (giorni) per considerare "recente" una firma. */
-const RECENT_DAYS = 30;
-/** Finestra temporale (giorni) per considerare "recente" un Diary. */
+/** Finestra temporale (giorni) per mantenere visibili firme/scadenze chiuse in campanella (2 mesi). */
+const RECENT_DAYS = 60;
+/** Finestra temporale (giorni) per considerare "recente" un Diary o Open Day. */
 const DIARY_RECENT_DAYS = 7;
 
 /* ------------------------------------------------------------------ */
@@ -268,13 +366,17 @@ function resolveDiaryLink(store: LocalStore, diary: any): string {
  */
 export async function getAdminNotificationsAction(): Promise<AdminNotification[]> {
   const todayIso = new Date().toISOString().slice(0, 10);
-  const [store, cloudState, liveOptionInputs] = await Promise.all([
+  if (process.env.NODE_ENV !== "test") {
+    await hydrateStoreFromCloud().catch(() => undefined);
+  }
+  const [store, cloudState, liveOptionInputs, livePaymentInputs] = await Promise.all([
     Promise.resolve(getStore()),
     getOpenDayCloudState().catch(() => ({ leads: [] })),
     getCachedLiveOptionAlertInputs(todayIso).catch(() => ({
       gcalOptions: [] as OptionAlertGCalInput[],
       confirmedQuotes: [],
     })),
+    getCachedLivePaymentAlertInputs().catch(() => emptyPaymentInputs()),
   ]);
   const openDayLeads = Array.isArray(cloudState?.leads) ? cloudState.leads : [];
   const notifications: AdminNotification[] = [];
@@ -384,6 +486,8 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
 
     const status = String(change.status || "").toLowerCase();
     if (status !== "pending" && status !== "confermato") continue;
+    const changeDate = (status === "pending" ? change.created_at : change.confirmed_at || change.created_at) || "";
+    if (status === "confermato" && changeDate && !isRecent(changeDate, RECENT_DAYS)) continue;
 
     const quoteId = String(change.quote_id || "").trim();
     const name = resolveQuoteName(store, quoteId);
@@ -529,71 +633,28 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
     });
   }
 
-  /* 7) Scadenze Rate e Acconti (Cassa & Calendario Pagamenti) --------- */
-  const allPayments = Array.isArray(store.payments) ? store.payments : [];
-  const confirmedQuotesList = quotes.filter((q) => {
-    const status = String(q?.status || "").toLowerCase();
-    const idKey = String(q?.id || "").toLowerCase();
-    return (
-      status === "firmato" ||
-      status === "confermato" ||
-      signedQuoteIds.has(idKey)
-    );
-  });
-
-  for (const quote of confirmedQuotesList) {
-    if (!quote?.id) continue;
-    const qid = String(quote.id);
-    const qidLower = qid.toLowerCase();
-    const evPayments = allPayments.filter(
-      (p) => p && p.quote_id && p.quote_id.toLowerCase() === qidLower
-    );
-    const evChanges = quoteChanges.filter(
-      (c) => c && c.quote_id && String(c.quote_id).toLowerCase() === qidLower && c.status === "confermato"
-    );
-
-    const ledger = computeEventLedger(quote as any, evPayments, evChanges, [], todayIso);
-    const coupleName = resolveQuoteName(store, qid, "Coppia Sposi");
-
-    for (const rata of ledger.rate) {
-      if (rata.stato === "saldata" || !rata.scadenza) continue;
-      const scadenzaTime = new Date(rata.scadenza).getTime();
-      const todayTime = new Date(todayIso).getTime();
-      const diffDays = Math.ceil((scadenzaTime - todayTime) / (1000 * 3600 * 24));
-      const residuoRataEuro = Math.max(0, (rata.importo_cents - rata.coperto_cents) / 100);
-
-      // Scadenza superata (in ritardo)
-      if (diffDays < 0) {
-        notifications.push({
-          id: `scadenza-overdue:${qid}:${rata.key}`,
-          tipo: "scadenza_rata",
-          titolo: "🚨 Scadenza Rata Superata",
-          messaggio: `${coupleName}: ${rata.label} di € ${formatEuro(residuoRataEuro)} scaduta da ${Math.abs(diffDays)} giorni!`,
-          data: String(rata.scadenza),
-          link: `/admin/eventi/${qid}?tab=cassa`,
-          badgeLabel: "Scaduta",
-          badgeColor: "#b91c1c",
-          badgeBg: "#fee2e2",
-          priorita: "alta",
-        });
-      }
-      // Scadenza imminente entro 30 giorni
-      else if (diffDays <= 30) {
-        const isVeryUrgent = diffDays <= 7;
-        notifications.push({
-          id: `scadenza-upcoming:${qid}:${rata.key}`,
-          tipo: "scadenza_rata",
-          titolo: diffDays === 0 ? "📅 Scadenza Rata OGGI" : `⏳ Scadenza Rata tra ${diffDays} giorni`,
-          messaggio: `${coupleName}: ${rata.label} di € ${formatEuro(residuoRataEuro)} in scadenza il ${rata.scadenza}`,
-          data: String(rata.scadenza),
-          link: `/admin/eventi/${qid}?tab=cassa`,
-          badgeLabel: isVeryUrgent ? "Urgente" : "In scadenza",
-          badgeColor: isVeryUrgent ? "#c2410c" : "#d97706",
-          badgeBg: isVeryUrgent ? "#ffedd5" : "#fef3c7",
-          priorita: diffDays <= 15 ? "alta" : "media",
-        });
-      }
+  /* 7) Scadenze Rate e Acconti (Cassa & Calendario Pagamenti Live + Locale) */
+  const clientsById = new Map<string, any>(livePaymentInputs.clientsById || []);
+  for (const c of getClients(store)) {
+    const cid = String(c?.id || "").trim();
+    if (cid && !clientsById.has(cid)) {
+      clientsById.set(cid, c);
     }
+  }
+
+  const localPayments = Array.isArray(store.payments) ? (store.payments as Payment[]) : [];
+  const paymentAlerts = buildPaymentExpiryNotifications({
+    localQuotes: quotes as PaymentAlertQuoteLike[],
+    supabaseQuotes: livePaymentInputs.quotes,
+    payments: [...(livePaymentInputs.payments || []), ...localPayments],
+    quoteChanges: [...(livePaymentInputs.quoteChanges || []), ...quoteChanges],
+    signedContracts,
+    clientsById,
+    signedQuoteIds,
+    todayIso,
+  });
+  for (const payAlert of paymentAlerts) {
+    notifications.push(payAlert);
   }
 
   /* 8) Promemoria Opzioni in Scadenza / Scadute (7gg Google Calendar & Locali) */
@@ -625,5 +686,14 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
   }
 
   /* Ordinamento: dalla più recente alla più vecchia ----------------- */
-  return notifications.sort((a, b) => toTime(b.data) - toTime(a.data));
+  const sorted = notifications.sort((a, b) => toTime(b.data) - toTime(a.data));
+
+  /* Archiviazione permanente su Cloudflare R2 (`archivio/notifiche/YYYY_MM.enc.json`) */
+  try {
+    after(() => archiveNotificationsToR2(sorted).catch(() => undefined));
+  } catch {
+    void archiveNotificationsToR2(sorted).catch(() => undefined);
+  }
+
+  return sorted;
 }

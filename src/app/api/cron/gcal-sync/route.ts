@@ -4,6 +4,7 @@ import {
   renewExpiringGCalWatchChannels,
   syncGoogleCalendarLive,
 } from "@/lib/calendarSyncEngine";
+import { logActivity, logError } from "@/lib/blackbox";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,24 @@ export async function GET(req: NextRequest) {
     await renewExpiringGCalWatchChannels(origin).catch(() => undefined);
     const syncRes = await syncGoogleCalendarLive({ force: true });
 
+    if (!syncRes.success) {
+      logError(
+        "EVENTI",
+        "Google Calendar Cron",
+        "GCAL_CRON_ERRORE",
+        new Error(syncRes.error || "Sync cron Google Calendar non riuscita"),
+        { error: syncRes.error }
+      );
+    } else {
+      logActivity({
+        category: "EVENTI",
+        actor: "Google Calendar Cron",
+        action: "GCAL_CRON_COMPLETATO",
+        message: `Cron sync Google Calendar completato: ${syncRes.count ?? 0} eventi elaborati`,
+        metadata: { count: syncRes.count ?? 0, anomaliesCount: syncRes.anomaliesCount ?? 0 },
+      });
+    }
+
     return NextResponse.json({
       success: syncRes.success,
       count: syncRes.count ?? 0,
@@ -35,6 +54,7 @@ export async function GET(req: NextRequest) {
     });
   } catch (err: any) {
     console.error("[cron/gcal-sync] Errore cron sync:", err);
+    logError("EVENTI", "Google Calendar Cron", "GCAL_CRON_ERRORE", err);
     return NextResponse.json(
       { success: false, error: err?.message || "Errore cron sync" },
       { status: 500 }

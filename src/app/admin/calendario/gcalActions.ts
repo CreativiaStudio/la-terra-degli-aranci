@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { logActivity, logError } from "@/lib/blackbox";
 import {
   getOrSeedGCalEvents,
   associateGCalEventToClient,
@@ -28,6 +29,9 @@ import {
 
 export async function syncGCalLiveAction() {
   const result = await syncGoogleCalendarLive({ force: true });
+  if (!result.success) {
+    logError("EVENTI", "Direzione Roberto", "GCAL_SYNC_MANUALE_ERRORE", new Error(result.error || "Sync manuale fallita"));
+  }
   invalidateDataCache();
   invalidateGCalProjectionCache();
   revalidatePath("/admin");
@@ -46,6 +50,13 @@ export async function disconnectGCalAction() {
     // Non bloccante se la sessione Google è già scaduta
   }
   await clearGCalAuthCloud();
+  logActivity({
+    level: "WARN",
+    category: "SISTEMA",
+    actor: "Direzione Roberto",
+    action: "GCAL_DISCONNESSIONE",
+    message: "Account Google Calendar scollegato dal gestionale",
+  });
   revalidatePath("/admin/calendario");
   return { success: true };
 }
@@ -142,6 +153,21 @@ export async function associateGCalAction(
 
     invalidateDataCache();
     invalidateGCalProjectionCache();
+    logActivity({
+      category: "CLIENTI",
+      actor: "Direzione TDA",
+      action: "GCAL_ASSOCIAZIONE_CLIENTE",
+      message: `Evento Google Calendar associato al profilo ${clientData.nome} ${clientData.cognome}`.trim(),
+      metadata: { eventId, clientId: result.clientId },
+    });
+  } else if (!result.success) {
+    logError(
+      "CLIENTI",
+      "Direzione TDA",
+      "GCAL_ASSOCIAZIONE_ERRORE",
+      new Error((result as any).error || "Associazione GCal non riuscita"),
+      { eventId }
+    );
   }
   revalidatePath("/admin/calendario");
   revalidatePath("/admin/clienti");

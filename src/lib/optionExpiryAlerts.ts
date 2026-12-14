@@ -16,8 +16,8 @@ import {
 
 export const OPTION_DEFAULT_DAYS = 7;
 const UPCOMING_NOTIFY_DAYS = 3;
-const PAST_DEADLINE_WINDOW_DAYS = 30;
-const PAST_VERBAL_WINDOW_DAYS = 45;
+export const PAST_DEADLINE_WINDOW_DAYS = 60; // 2 mesi di visibilità attiva in campanella
+export const PAST_VERBAL_WINDOW_DAYS = 60; // 2 mesi di visibilità attiva per opzioni "?"
 const MAX_OPTION_ALERTS = 15;
 
 export interface OptionAlertGCalInput {

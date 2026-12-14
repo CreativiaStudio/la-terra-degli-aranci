@@ -33,6 +33,7 @@ import {
   upsertQuotesToSupabase,
   writeMetaPayloadToSupabase,
 } from '@/lib/supabaseDb';
+import { logActivity, logError } from '@/lib/blackbox';
 
 export interface RescheduleEventInput {
   quoteId: string;
@@ -129,9 +130,17 @@ export async function rescheduleEventAction(
     revalidatePath('/admin/eventi');
     revalidatePath(`/admin/eventi/${quote.id}`);
     revalidatePath('/admin/calendario');
+    logActivity({
+      category: 'EVENTI',
+      actor: 'Direzione Roberto',
+      action: 'EVENTO_RIPROGRAMMATO',
+      message: `Evento ${quote.id} riprogrammato al ${dataEvento} (${turno}, ${formula})`,
+      metadata: { quoteId: quote.id, dataEvento, turno, formula },
+    });
     return { success: true };
   } catch (err: unknown) {
     console.error('Errore in rescheduleEventAction:', err);
+    logError('EVENTI', 'Direzione Roberto', 'EVENTO_RIPROGRAMMAZIONE_ERRORE', err, { input });
     return { success: false, error: err instanceof Error ? err.message : 'Errore inatteso' };
   }
 }
@@ -173,9 +182,18 @@ export async function updateServiceTicketStatusAction(
       revalidatePath('/cliente');
     }
 
+    logActivity({
+      category: 'EVENTI',
+      actor: 'Direzione Roberto',
+      action: 'TICKET_STATO_AGGIORNATO',
+      message: `Ticket ${ticketId} aggiornato a "${input.status}"`,
+      metadata: { ticketId, status: input.status, quoteId: input.quoteId },
+    });
+
     return { success: true, ticket };
   } catch (err: unknown) {
     console.error('Errore in updateServiceTicketStatusAction:', err);
+    logError('EVENTI', 'Direzione Roberto', 'TICKET_STATO_ERRORE', err, { input });
     return { success: false, error: err instanceof Error ? err.message : 'Errore inatteso' };
   }
 }
@@ -296,8 +314,16 @@ export async function logCoccolaSentAction(input: {
     }
 
     revalidatePath(`/admin/eventi/${quoteId}`);
+    logActivity({
+      category: 'EVENTI',
+      actor: 'Direzione Roberto',
+      action: 'COCCOLA_INVIATA',
+      message: `Coccola "${input.templateKey}" registrata per evento ${quoteId.slice(0, 8)}`,
+      metadata: { quoteId, templateKey: input.templateKey, channel: input.channel },
+    });
     return { success: true, entry };
   } catch (err: any) {
+    logError('EVENTI', 'Direzione Roberto', 'COCCOLA_ERRORE', err, { quoteId: input?.quoteId });
     return { success: false, error: err?.message || 'Errore tracciamento coccola.' };
   }
 }
@@ -544,13 +570,23 @@ export async function reassignEventClientAction(input: {
     revalidatePath('/admin/statistiche');
     revalidatePath('/admin/calendario');
 
+    const displayAssigned = newPartner ? `${newClientName} & ${newPartner}` : newClientName;
+    logActivity({
+      category: 'EVENTI',
+      actor: 'Direzione Roberto',
+      action: 'EVENTO_RIASSEGNATO_CLIENTE',
+      message: `Evento ${quote.id} riassegnato a ${displayAssigned}`,
+      metadata: { quoteId: quote.id, oldClientId, newClientId },
+    });
+
     return {
       success: true,
       newClientId,
-      newClientName: newPartner ? `${newClientName} & ${newPartner}` : newClientName,
+      newClientName: displayAssigned,
     };
   } catch (err: any) {
     console.error('Errore in reassignEventClientAction:', err);
+    logError('EVENTI', 'Direzione Roberto', 'EVENTO_RIASSEGNAZIONE_ERRORE', err, { input });
     return { success: false, error: err?.message || 'Errore durante la riassociazione del cliente.' };
   }
 }
@@ -671,10 +707,18 @@ export async function updateEventCategoryAction(input: {
     revalidatePath('/admin/statistiche');
     revalidatePath('/admin/clienti');
     revalidatePath('/admin/calendario');
+    logActivity({
+      category: 'EVENTI',
+      actor: 'Direzione Roberto',
+      action: 'EVENTO_TIPOLOGIA_AGGIORNATA',
+      message: `Tipologia evento ${quote.id} impostata su "${sottoTipo}"`,
+      metadata: { quoteId: quote.id, sottoTipoEvento: sottoTipo },
+    });
 
     return { success: true, sottoTipoEvento: sottoTipo };
   } catch (err: any) {
     console.error('Errore in updateEventCategoryAction:', err);
+    logError('EVENTI', 'Direzione Roberto', 'EVENTO_TIPOLOGIA_ERRORE', err, { input });
     return { success: false, error: err?.message || 'Errore aggiornamento tipologia evento.' };
   }
 }

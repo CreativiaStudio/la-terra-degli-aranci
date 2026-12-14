@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getBlogPostsLocal, saveBlogPostLocal, getStore, saveStore } from "@/lib/localDb";
 import { EDITORIAL_DRAFTS } from "@/lib/editorialDrafts";
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { logActivity, logError } from "@/lib/blackbox";
 
 export const dynamic = "force-dynamic";
 
@@ -400,6 +401,7 @@ export async function POST(request: NextRequest) {
       sanitizeEnv(process.env.WP_APP_PASSWORD);
 
     if (!wpUser || !wpPass) {
+      logError("SISTEMA", "Blog & Contenuti", "BLOG_CREDENZIALI_MANCANTI", new Error("Credenziali WP assenti sul server"), { slug });
       const savedDraft = await saveDraftFallback();
       return NextResponse.json(
         {
@@ -549,6 +551,13 @@ export async function POST(request: NextRequest) {
 
     if (!wpResult) {
       console.warn(`Pubblicazione WP fallita (HTTP ${wpFailureStatus}):`, wpFailureDetail);
+      logError(
+        "SISTEMA",
+        "Blog & Contenuti",
+        "BLOG_PUBBLICAZIONE_ERRORE",
+        new Error(wpFailureDetail || `WordPress HTTP ${wpFailureStatus || 502}`),
+        { slug, wpStatus: wpFailureStatus }
+      );
       const savedDraft = await saveDraftFallback();
       return NextResponse.json(
         {
@@ -588,6 +597,16 @@ export async function POST(request: NextRequest) {
       console.warn("Avviso salvataggio locale post:", localDbErr?.message);
     }
 
+    logActivity({
+      category: "SISTEMA",
+      actor: "Direzione Roberto",
+      action: isWpDraftOnly ? "BLOG_BOZZA_WP_SALVATA" : "BLOG_ARTICOLO_PUBBLICATO",
+      message: isWpDraftOnly
+        ? `Bozza WordPress salvata: "${titolo}"`
+        : `Articolo pubblicato su laterradegliaranci.it: "${titolo}"`,
+      metadata: { wpPostId: wpResult.id, slug, wpLink: wpResult.link, wpStatus: wpResult.status },
+    });
+
     return NextResponse.json({
       success: true,
       mode: isWpDraftOnly ? "wordpress_draft" : "wordpress_live",
@@ -604,6 +623,7 @@ export async function POST(request: NextRequest) {
     });
   } catch (error: any) {
     console.error("Errore salvataggio post:", error);
+    logError("SISTEMA", "Blog & Contenuti", "BLOG_POST_ERRORE", error);
     return NextResponse.json({ error: error.message || "Errore durante la pubblicazione" }, { status: 500 });
   }
 }
@@ -671,6 +691,14 @@ export async function PATCH(request: NextRequest) {
 
     await persistStoreToCloud();
 
+    logActivity({
+      category: "SISTEMA",
+      actor: "Direzione Roberto",
+      action: "BLOG_BOZZA_SALVATA",
+      message: `Bozza articolo salvata: "${titolo}"`,
+      metadata: { id: saved?.id || id, slug },
+    });
+
     return NextResponse.json({
       success: true,
       post: saved,
@@ -678,6 +706,7 @@ export async function PATCH(request: NextRequest) {
     });
   } catch (error: any) {
     console.error("Errore salvataggio bozza PATCH:", error);
+    logError("SISTEMA", "Blog & Contenuti", "BLOG_BOZZA_ERRORE", error);
     return NextResponse.json({ error: error.message || "Errore durante il salvataggio bozza" }, { status: 500 });
   }
 }
@@ -702,6 +731,13 @@ export async function DELETE(request: NextRequest) {
       }
       saveStore(store);
       await persistStoreToCloud();
+      logActivity({
+        category: "SISTEMA",
+        actor: "Direzione Roberto",
+        action: "BLOG_ARTICOLO_ELIMINATO",
+        message: `Bozza articolo eliminata (${slug || id})`,
+        metadata: { id, slug, permanent: true },
+      });
       return NextResponse.json({ success: true, message: "Bozza eliminata definitivamente." });
     }
 
@@ -755,6 +791,14 @@ export async function DELETE(request: NextRequest) {
       }
     }
 
+    logActivity({
+      category: "SISTEMA",
+      actor: "Direzione Roberto",
+      action: "BLOG_ARTICOLO_RIPRISTINATO",
+      message: `Articolo riportato in bozza (${slug || id || wpPostId})`,
+      metadata: { id, slug, wpPostId, wpDeleted },
+    });
+
     return NextResponse.json({
       success: true,
       wpDeleted,
@@ -762,6 +806,7 @@ export async function DELETE(request: NextRequest) {
     });
   } catch (error: any) {
     console.error("Errore revert articolo:", error);
+    logError("SISTEMA", "Blog & Contenuti", "BLOG_DELETE_ERRORE", error);
     return NextResponse.json({ error: error.message || "Errore durante il ripristino" }, { status: 500 });
   }
 }

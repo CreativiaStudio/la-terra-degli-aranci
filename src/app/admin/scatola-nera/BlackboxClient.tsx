@@ -8,6 +8,8 @@ import type {
   BlackboxStats,
 } from "@/lib/blackbox";
 
+import type { ArchiveSummary } from "@/lib/r2Archive";
+
 /* ------------------------------------------------------------------ */
 /* Tipi e costanti di presentazione                                    */
 /* ------------------------------------------------------------------ */
@@ -15,6 +17,7 @@ import type {
 interface BlackboxClientProps {
   entries: BlackboxEntry[];
   stats: BlackboxStats;
+  archiveSummary?: ArchiveSummary | null;
 }
 
 type FilterKey = "ALL" | "ERRORS" | BlackboxCategory;
@@ -94,7 +97,7 @@ function isErrorLevel(level: BlackboxLevel): boolean {
 /* Componente                                                          */
 /* ------------------------------------------------------------------ */
 
-export default function BlackboxClient({ entries, stats }: BlackboxClientProps) {
+export default function BlackboxClient({ entries, stats, archiveSummary }: BlackboxClientProps) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterKey>("ALL");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -161,9 +164,11 @@ export default function BlackboxClient({ entries, stats }: BlackboxClientProps) 
       icon: "⚠️",
     },
     {
-      label: "Ritenzione Attiva",
-      value: "30 Giorni",
-      hint: "Archivio Storico Attivo",
+      label: "Pulizia & Archivio R2",
+      value: "60 Giorni",
+      hint: archiveSummary
+        ? `${archiveSummary.totalFiles} file cifrati in archivio/`
+        : "Archivio permanente R2",
       color: "#7c3aed",
       icon: "🗄️",
     },
@@ -242,6 +247,35 @@ export default function BlackboxClient({ entries, stats }: BlackboxClientProps) 
           </div>
         ))}
       </div>
+
+      {/* Stato Cartella Archivio Permanente Cloudflare R2 */}
+      {archiveSummary && (
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.75rem",
+            padding: "0.85rem 1.15rem",
+            borderRadius: "12px",
+            marginBottom: "1.5rem",
+            background: "#faf5ff",
+            border: "1px solid #e9d5ff",
+            color: "#581c87",
+            fontSize: "0.85rem",
+          }}
+        >
+          <div>
+            <strong>🗄️ Cartella Archivio R2 (AES-256-GCM · GDPR):</strong>{" "}
+            <code>archivio/</code> · Scatola Nera ({archiveSummary.streams.scatola_nera}) · Notifiche (
+            {archiveSummary.streams.notifiche}) · Invii ({archiveSummary.streams.dispatch_log})
+          </div>
+          <div style={{ fontSize: "0.78rem", color: "#6b21a8", fontWeight: 600 }}>
+            Pulizia notifiche/DB ogni 60 gg · Storico mensile permanente su R2
+          </div>
+        </div>
+      )}
 
       {/* Barra filtri & ricerca */}
       <div

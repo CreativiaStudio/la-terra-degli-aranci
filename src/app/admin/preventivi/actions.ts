@@ -13,6 +13,7 @@ import {
   writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
 import { formatEventCode } from "@/lib/gcalSmartParser";
+import { logActivity, logError } from "@/lib/blackbox";
 
 export async function createQuote(formData: any) {
   const nowIso = new Date().toISOString();
@@ -142,6 +143,7 @@ export async function createQuote(formData: any) {
     savedToSupabase = true;
   } catch (error: any) {
     console.warn("Supabase avviso salvataggio preventivo, fallback locale attivo:", error?.message || error);
+    logError("CONTRATTI", "Preventivatore", "PREVENTIVO_SUPABASE_ERRORE", error, { quoteId, clientId });
     saveQuoteLocal({
       ...formData,
       id: quoteId,
@@ -167,7 +169,16 @@ export async function createQuote(formData: any) {
     );
   } catch (r2Error) {
     console.warn("Avviso backup R2 preventivo:", r2Error);
+    logError("CONTRATTI", "Preventivatore", "PREVENTIVO_R2_ERRORE", r2Error, { quoteId });
   }
+
+  logActivity({
+    category: "CONTRATTI",
+    actor: String(formData?.predisposto_da || "Direzione Roberto"),
+    action: "PREVENTIVO_CREATO",
+    message: `Preventivo ${quotePayload.codice_evento} creato per ${clientPayload.nome} ${clientPayload.cognome} (€ ${totaleNetto.toLocaleString("it-IT")})`.trim(),
+    metadata: { quoteId, clientId, tipoEvento, totaleNetto, savedToSupabase },
+  });
 
   invalidateDataCache();
   revalidatePath("/admin");
