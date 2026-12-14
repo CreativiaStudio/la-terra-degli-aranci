@@ -41,7 +41,7 @@ export default async function CalendarioPage({
       ? String(params.date).trim()
       : undefined;
   const initialView =
-    params?.view === "matrice" || params?.view === "giorno" || params?.view === "griglia"
+    params?.view === "giorno" || params?.view === "griglia"
       ? params.view
       : undefined;
   const initialMonth = params?.month || (initialDate ? initialDate.slice(0, 7) : undefined);

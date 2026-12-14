@@ -190,7 +190,7 @@ const ADMIN_MEMO_NOISE_RE = /^(?:fare\s+fattur|chiamare\s+|manutenzion|ii\s*acco
 /* ------------------------------------------------------------------ */
 /* Tipi di supporto per il "colpo d'occhio"                            */
 /* ------------------------------------------------------------------ */
-type ViewMode = "griglia" | "matrice" | "giorno";
+type ViewMode = "griglia" | "giorno";
 type MacroSpace = "bianca" | "tufo";
 type OccupantTone = "free" | "option" | "signed";
 type TurnoKey = "pranzo" | "cena";
@@ -418,48 +418,6 @@ const FREE_HINT_CHIP: CSSProperties = {
   border: `1px solid ${GREEN_BORDER}`,
   borderRadius: "999px",
   padding: "1px 7px",
-  whiteSpace: "nowrap",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-};
-const MATRIX_TH: CSSProperties = {
-  padding: "0.7rem 0.6rem",
-  fontSize: "0.7rem",
-  fontWeight: 800,
-  textTransform: "uppercase",
-  letterSpacing: "0.4px",
-  color: "#78716c",
-  textAlign: "center",
-  background: "#faf7f2",
-  borderBottom: `2px solid ${GOLD_BORDER}`,
-  whiteSpace: "nowrap",
-};
-const MATRIX_TD: CSSProperties = {
-  padding: "0.45rem 0.5rem",
-  verticalAlign: "middle",
-  minWidth: "150px",
-  borderBottom: "1px solid #f0ece4",
-  textAlign: "center",
-};
-const MATRIX_DAY_TD: CSSProperties = {
-  padding: "0.45rem 0.7rem",
-  verticalAlign: "middle",
-  whiteSpace: "nowrap",
-  borderBottom: "1px solid #f0ece4",
-  textAlign: "left",
-};
-const MATRIX_OCC_BTN: CSSProperties = {
-  display: "block",
-  width: "100%",
-  background: "transparent",
-  border: "none",
-  padding: 0,
-  margin: "1px 0",
-  fontFamily: "inherit",
-  fontSize: "0.72rem",
-  fontWeight: 700,
-  cursor: "pointer",
-  textAlign: "center",
   whiteSpace: "nowrap",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -1932,7 +1890,6 @@ export default function CalendarioClient({
   const [gcalPanelOpen, setGcalPanelOpen] = useState<boolean>(
     () => !gcalAuth?.connected || gcalAnomalies.length > 0 || Boolean(initialBannerMessage)
   );
-  const [kpiPanelOpen, setKpiPanelOpen] = useState<boolean>(false);
 
   // Conferma esplicita annullamento evento
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState<boolean>(false);
@@ -2248,15 +2205,6 @@ export default function CalendarioClient({
   // Il 1° del mese deve cadere sulla colonna giusta (settimana da Lunedì).
   const leadingBlanks = days.length ? (days[0].getDay() + 6) % 7 : 0;
 
-  // --- Statistiche / KPI ---
-  const totalWeddings = eventsList.filter(e => e.tipo === "wedding" && e.status === "firmato").length;
-  const totalPrivate = eventsList.filter(e => e.tipo === "privato" && e.status === "firmato").length;
-  const totalVisits = eventsList.filter(e => e.tipo === "visita").length;
-  const totalExclusives = eventsList.filter(
-    e => e.status === "firmato" && (e.tipoEsclusiva === "esclusiva" || e.sala === "esclusiva_villa")
-  ).length;
-  const totalPendingActive = eventsList.filter(e => e.isPending && !e.scaduta).length;
-
   /** Tutti gli eventi del giorno, indipendentemente dal filtro attivo. */
   const getEventsForDayRaw = (day: Date) => {
     return eventsList.filter(e => {
@@ -2483,131 +2431,6 @@ export default function CalendarioClient({
         {renderSpaceRow(plan, tp.bianca, "bianca", turno)}
         {renderSpaceRow(plan, tp.tufo, "tufo", turno)}
       </div>
-    );
-  };
-
-  /* ------------------ Render: celle matrice (Tab 2) ------------------ */
-  const renderSlotCell = (plan: DayPlan, tp: TurnoPlan, turno: TurnoKey, macro: MacroSpace) => {
-    const slot = macro === "bianca" ? tp.bianca : tp.tufo;
-
-    if (tp.exclusive) {
-      const occ = tp.exclusive;
-      const isOption = tp.bianca.tone === "option";
-      return (
-        <td
-          style={{
-            ...MATRIX_TD,
-            background: isOption ? AMBER_BG : RED_BG,
-            border: `1px solid ${isOption ? AMBER_BORDER : RED_BORDER}`,
-          }}
-        >
-          <div style={{ fontWeight: 800, fontSize: "0.72rem", color: isOption ? AMBER_TEXT : GOLD_TEXT }}>
-            {isOption && occ.isQuickOption
-              ? optionStatusLabel(occ)
-              : isOption
-                ? `👑 ESCLUSIVA · OPZIONE · ${exclusiveTurnoLabel(occ, turno)}`
-                : `👑 ESCLUSIVA VILLA · ${exclusiveTurnoLabel(occ, turno)}`}
-          </div>
-          <button
-            type="button"
-            onClick={() => handleOpenEdit(occ)}
-            title={occupantTitle(occ, isOption)}
-            style={{ ...MATRIX_OCC_BTN, color: isOption ? AMBER_TEXT : RED_TEXT }}
-          >
-            {occ.isAmici && <AmiciPill compact />} {occ.clientName}
-          </button>
-        </td>
-      );
-    }
-
-    if (!slot.occupant) {
-      return (
-        <td style={{ ...MATRIX_TD, background: GREEN_BG, border: `1px solid ${GREEN_BORDER}` }}>
-          <div style={{ fontWeight: 800, fontSize: "0.72rem", color: GREEN_TEXT }}>🟢 LIBERO</div>
-          <BloccaLink
-            iso={plan.iso}
-            turno={turno}
-            compact
-            formula={macro === "tufo" ? "sala_tufo" : "sala_bianca"}
-            onChoose={handleChooseSlot}
-          />
-        </td>
-      );
-    }
-
-    const occ = slot.occupant;
-    const isOption = slot.tone === "option";
-    const bg = isOption ? AMBER_BG : RED_BG;
-    const border = isOption ? AMBER_BORDER : RED_BORDER;
-    const text = isOption ? AMBER_TEXT : RED_TEXT;
-    return (
-      <td style={{ ...MATRIX_TD, background: bg, border: `1px solid ${border}` }}>
-        <div style={{ fontWeight: 800, fontSize: "0.68rem", color: text, letterSpacing: "0.3px" }}>
-          {isOption ? (occ.isQuickOption ? optionStatusLabel(occ) : "🟡 OPZIONE 7GG") : "🔴 OCCUPATO / FIRMATO"}
-        </div>
-        <button
-          type="button"
-          onClick={() => handleOpenEdit(occ)}
-          title={occupantTitle(occ, isOption)}
-          style={{ ...MATRIX_OCC_BTN, color: text }}
-        >
-          {occ.isAmici && <AmiciPill compact />} {occ.clientName}
-        </button>
-        {occ.isQuickOption && occ.telefono && (
-          <div style={{ fontSize: "0.68rem", color: text, fontWeight: 700 }}>📞 {occ.telefono}</div>
-        )}
-        {isOption && !occ.isQuickOption && typeof occ.giorniRimanenti === "number" && (
-          <div style={{ fontSize: "0.68rem", color: text, fontWeight: 700 }}>
-            {occ.scaduta ? "⚠️ Scaduta" : `⏳ ${occ.giorniRimanenti} gg rimanenti`}
-          </div>
-        )}
-      </td>
-    );
-  };
-
-  /** Colonna "Esclusiva Villa": l'esclusiva si prenota per singolo turno (serve tutta la tenuta libera in quel turno). */
-  const renderExclusiveColumnCell = (plan: DayPlan) => {
-    const rows: Array<[TurnoKey, TurnoPlan]> = [
-      ["pranzo", plan.pranzo],
-      ["cena", plan.cena],
-    ];
-    return (
-      <td style={{ ...MATRIX_TD, background: GOLD_BG, border: `1px solid ${GOLD_BORDER}`, textAlign: "left" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          {rows.map(([turno, tp]) => {
-            const icon = turno === "cena" ? "🌙" : "☀️";
-            const name = turno === "cena" ? "Cena" : "Pranzo";
-            if (tp.exclusive) {
-              const isOption = tp.bianca.tone === "option";
-              return (
-                <div
-                  key={turno}
-                  title={`${name}: esclusiva villa · ${tp.exclusive.clientName}`}
-                  style={{ fontSize: "0.68rem", fontWeight: 800, color: isOption ? AMBER_TEXT : RED_TEXT, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-                >
-                  {icon} {isOption ? "🟡" : "👑"} {isOption ? "Opzione esclusiva" : "ESCLUSIVA"}
-                  {tp.exclusive.isAmici ? " · AMICI" : ""} · {tp.exclusive.clientName}
-                </div>
-              );
-            }
-            if (isTurnoFullyFree(tp)) {
-              return (
-                <div key={turno} style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "0.68rem", fontWeight: 800, color: GREEN_TEXT }}>
-                    {icon} {name}: 🟢 Libera
-                  </span>
-                  <BloccaLink iso={plan.iso} turno={turno} exclusive compact title={`Blocca esclusiva · ${name}`} onChoose={handleChooseSlot} />
-                </div>
-              );
-            }
-            return (
-              <div key={turno} style={{ fontSize: "0.68rem", fontWeight: 700, color: "#8c857b" }}>
-                {icon} {name}: non disponibile in esclusiva
-              </div>
-            );
-          })}
-        </div>
-      </td>
     );
   };
 
@@ -3216,7 +3039,7 @@ export default function CalendarioClient({
                 </select>
               </div>
 
-              {/* Filtri compatti + Switch Vista Mese / Matrice + Strumenti richiudibili */}
+              {/* Filtri compatti + Switch Vista Mese / Giorno + Strumenti richiudibili */}
               <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                 <select
                   aria-label="Filtra location"
@@ -3289,25 +3112,6 @@ export default function CalendarioClient({
                   <button
                     type="button"
                     role="tab"
-                    aria-selected={viewMode === "matrice"}
-                    onClick={() => setViewMode("matrice")}
-                    style={{
-                      padding: "0.38rem 0.72rem",
-                      borderRadius: "8px",
-                      border: "none",
-                      background: viewMode === "matrice" ? "#1e1b18" : "transparent",
-                      color: viewMode === "matrice" ? "#ffffff" : "#544e45",
-                      fontSize: "0.78rem",
-                      fontWeight: 800,
-                      cursor: "pointer",
-                      fontFamily: "inherit",
-                    }}
-                  >
-                    🏢 Matrice Spazi
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
                     aria-selected={viewMode === "giorno"}
                     onClick={() => {
                       const activeMonthPrefix = format(currentMonth, "yyyy-MM");
@@ -3332,24 +3136,6 @@ export default function CalendarioClient({
                     📆 Giorno
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setKpiPanelOpen((v) => !v)}
-                  style={{
-                    padding: "0.42rem 0.72rem",
-                    borderRadius: "9px",
-                    border: kpiPanelOpen ? "1.5px solid #1e1b18" : "1px solid #e2d7c7",
-                    background: kpiPanelOpen ? "#1e1b18" : "#ffffff",
-                    color: kpiPanelOpen ? "#ffffff" : "#544e45",
-                    fontSize: "0.78rem",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                >
-                  📊 Totali
-                </button>
               </div>
             </div>
 
@@ -3392,63 +3178,6 @@ export default function CalendarioClient({
           </div>
         );
       })()}
-
-      {/* PANNELLO KPI COLLASSABILE (APERTO SOLO SE RICHIESTO DA "📊 Totali") */}
-      {kpiPanelOpen && (
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.75rem", marginBottom: "1rem" }}>
-
-        <div style={{ background: "linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%)", border: "1px solid #fed7aa", padding: "0.9rem 1rem", borderRadius: "14px", boxShadow: "0 4px 12px rgba(229,140,44,0.08)", minWidth: 0 }}>
-          <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#c2410c", textTransform: "uppercase", letterSpacing: "0.8px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            💍 MATRIMONI FIRMATI
-          </div>
-          <div style={{ fontSize: "1.75rem", fontWeight: 800, color: "#1e1b18", margin: "0.15rem 0" }}>
-            {totalWeddings}
-          </div>
-          <span style={{ fontSize: "0.74rem", color: "#78716c", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" }}>Contratti confermati</span>
-        </div>
-
-        <div style={{ background: "linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%)", border: "1px solid #ddd6fe", padding: "0.9rem 1rem", borderRadius: "14px", boxShadow: "0 4px 12px rgba(139,92,246,0.08)", minWidth: 0 }}>
-          <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#6d28d9", textTransform: "uppercase", letterSpacing: "0.8px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            🎉 EVENTI PRIVATI
-          </div>
-          <div style={{ fontSize: "1.75rem", fontWeight: 800, color: "#1e1b18", margin: "0.15rem 0" }}>
-            {totalPrivate}
-          </div>
-          <span style={{ fontSize: "0.74rem", color: "#78716c", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" }}>Comunioni e Feste</span>
-        </div>
-
-        <div style={{ background: "linear-gradient(135deg, #fff7ed 0%, #fde68a 100%)", border: "2px solid #e58c2c", padding: "0.9rem 1rem", borderRadius: "14px", boxShadow: "0 6px 18px rgba(229,140,44,0.18)", minWidth: 0 }}>
-          <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#b45f0c", textTransform: "uppercase", letterSpacing: "0.8px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            ⏳ OPZIONI ATTIVE (7GG)
-          </div>
-          <div style={{ fontSize: "1.75rem", fontWeight: 800, color: "#1e1b18", margin: "0.15rem 0" }}>
-            {totalPendingActive}
-          </div>
-          <span style={{ fontSize: "0.74rem", color: "#78716c", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" }}>Contratti in pending</span>
-        </div>
-
-        <div style={{ background: "linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%)", border: "1px solid #bae6fd", padding: "0.9rem 1rem", borderRadius: "14px", boxShadow: "0 4px 12px rgba(2,132,199,0.08)", minWidth: 0 }}>
-          <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#0369a1", textTransform: "uppercase", letterSpacing: "0.8px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            🕒 VISITE ACCOGLIENZA
-          </div>
-          <div style={{ fontSize: "1.75rem", fontWeight: 800, color: "#1e1b18", margin: "0.15rem 0" }}>
-            {totalVisits}
-          </div>
-          <span style={{ fontSize: "0.74rem", color: "#78716c", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" }}>Slot segreteria</span>
-        </div>
-
-        <div style={{ background: "linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%)", border: "1px solid #bbf7d0", padding: "0.9rem 1rem", borderRadius: "14px", boxShadow: "0 4px 12px rgba(22,163,74,0.08)", minWidth: 0 }}>
-          <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#15803d", textTransform: "uppercase", letterSpacing: "0.8px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-            👑 ESCLUSIVA VILLA
-          </div>
-          <div style={{ fontSize: "1.75rem", fontWeight: 800, color: "#1e1b18", margin: "0.15rem 0" }}>
-            {totalExclusives}
-          </div>
-          <span style={{ fontSize: "0.74rem", color: "#78716c", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" }}>Struttura interamente bloccata</span>
-        </div>
-
-      </div>
-      )}
 
       {/* ==================== TAB 1: VISTA MENSILE FULL-WIDTH ==================== */}
       {viewMode === "griglia" && (
@@ -3787,75 +3516,7 @@ export default function CalendarioClient({
             </div>
       )}
 
-      {/* ==================== TAB 2: MATRICE SPAZI & TURNI (COLPO D'OCCHIO) ==================== */}
-      {viewMode === "matrice" && (
-        <div style={{ background: "#ffffff", borderRadius: "20px", border: "1px solid #e8e2d9", padding: "1rem", boxShadow: "0 10px 30px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "1rem" }}>
-            <h2 style={{ margin: 0, fontSize: "1.15rem", fontFamily: "Georgia, serif", color: "#1e1b18", fontWeight: 600 }}>
-              🏢 Planning Mensile — Dove c&apos;è posto a colpo d&apos;occhio
-            </h2>
-            <span style={{ fontSize: "0.8rem", color: "#78716c" }}>
-              Sab/Dom evidenziati · clicca <strong>＋ Blocca</strong> sulle celle verdi.
-            </span>
-          </div>
-
-          <div style={{ overflowX: "auto" }}>
-            <table style={{ borderCollapse: "collapse", width: "100%", minWidth: "980px" }}>
-              <thead>
-                <tr>
-                  <th style={{ ...MATRIX_TH, textAlign: "left" }}>Giorno</th>
-                  <th style={MATRIX_TH}>☀️ PRANZO — Sala Bianca &amp; Giardini</th>
-                  <th style={MATRIX_TH}>☀️ PRANZO — Sala Tufo &amp; Parco</th>
-                  <th style={MATRIX_TH}>🌙 CENA — Sala Bianca &amp; Giardini</th>
-                  <th style={MATRIX_TH}>🌙 CENA — Sala Tufo &amp; Parco</th>
-                  <th style={MATRIX_TH}>👑 Esclusiva Villa (per turno)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {dayPlans.map(({ day, plan }) => (
-                  <tr
-                    id={`cal-day-${plan.iso}`}
-                    key={plan.iso}
-                    style={{
-                      background: plan.isWeekend ? "#fffaf0" : "#ffffff",
-                      outline: highlightIso === plan.iso ? `3px solid ${COLOR_PENDING}` : "none",
-                    }}
-                  >
-                    <td
-                      style={{
-                        ...MATRIX_DAY_TD,
-                        borderLeft: plan.isWeekend ? `4px solid ${COLOR_PENDING}` : "4px solid transparent",
-                        background: plan.isWeekend ? "#fff5e2" : "#ffffff",
-                      }}
-                    >
-                      <div style={{ fontWeight: 800, color: plan.isWeekend ? "#b45f0c" : "#1e1b18", textTransform: "capitalize", fontFamily: "Georgia, serif" }}>
-                        {format(day, "EEE dd/MM", { locale: it })}
-                      </div>
-                      {plan.isWeekend && (
-                        <span style={{ fontSize: "0.58rem", fontWeight: 800, color: "#b45f0c", background: "#fde68a", borderRadius: "999px", padding: "1px 6px", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                          Weekend
-                        </span>
-                      )}
-                      {plan.visits.length > 0 && (
-                        <div style={{ fontSize: "0.66rem", color: "#0369a1", fontWeight: 700, marginTop: "2px" }}>
-                          🕒 {plan.visits.length} visita
-                        </div>
-                      )}
-                    </td>
-                    {renderSlotCell(plan, plan.pranzo, "pranzo", "bianca")}
-                    {renderSlotCell(plan, plan.pranzo, "pranzo", "tufo")}
-                    {renderSlotCell(plan, plan.cena, "cena", "bianca")}
-                    {renderSlotCell(plan, plan.cena, "cena", "tufo")}
-                    {renderExclusiveColumnCell(plan)}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== TAB 3: VISTA GIORNO SPECIFICO (EVENTI E VISITE DEL GIORNO) ==================== */}
+      {/* ==================== TAB 2: VISTA GIORNO SPECIFICO (EVENTI E VISITE DEL GIORNO) ==================== */}
       {viewMode === "giorno" && (() => {
         const validDayIso = /^\d{4}-\d{2}-\d{2}$/.test(selectedDayIso)
           ? selectedDayIso

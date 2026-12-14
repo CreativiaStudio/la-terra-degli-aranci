@@ -239,7 +239,7 @@ test("Maria Antonietta Ferraioli Scad opzione variants stay timeline_only + Admi
   assert.match(notifSrc, /\/admin\/calendario\?view=giorno/);
 });
 
-test("CalendarioClient shows all events without + altri truncation, 3-tab Mese/Matrice/Giorno switcher, split Pranzo/Cena/Visite & distinct colors", () => {
+test("CalendarioClient shows all events without + altri truncation, 2-tab Mese/Giorno switcher, split Pranzo/Cena/Visite & distinct colors", () => {
   const calSrc = fs.readFileSync(
     path.join(process.cwd(), "src/app/admin/calendario/CalendarioClient.tsx"),
     "utf8"
@@ -263,11 +263,14 @@ test("CalendarioClient shows all events without + altri truncation, 3-tab Mese/M
   // Soglia 16:00 per turno Cena + esclusione promemoria amministrativi
   assert.match(calSrc, /hourNum >= 16/);
   assert.match(calSrc, /ADMIN_MEMO_NOISE_RE/);
-  // Switcher a 3 tab (Mese / Matrice Spazi / Giorno) senza Dettaglio Giorno drawer nè Verifica Data
+  // Switcher a 2 tab (Mese / Giorno) senza Matrice Spazi, Dettaglio Giorno drawer nè Verifica Data
   assert.match(calSrc, /📅 Mese/);
-  assert.match(calSrc, /🏢 Matrice Spazi/);
   assert.match(calSrc, /📆 Giorno/);
   assert.match(calSrc, /viewMode === "giorno"/);
+  assert.doesNotMatch(calSrc, /Matrice Spazi/);
+  assert.doesNotMatch(calSrc, /viewMode === "matrice"/);
+  assert.doesNotMatch(calSrc, /kpiPanelOpen/);
+  assert.doesNotMatch(calSrc, /📊 Totali/);
   assert.doesNotMatch(calSrc, /dayDrawerOpen/);
   assert.doesNotMatch(calSrc, /Dettaglio Giorno/);
   assert.doesNotMatch(calSrc, /Verifica Data/);
