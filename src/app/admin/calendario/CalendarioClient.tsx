@@ -1715,6 +1715,7 @@ export default function CalendarioClient({
   });
   const [viewMode, setViewMode] = useState<ViewMode>("griglia");
   const [selectedDayIso, setSelectedDayIso] = useState<string>(() => format(new Date(), "yyyy-MM-dd"));
+  const [dayDrawerOpen, setDayDrawerOpen] = useState<boolean>(false);
   const [activeFilter, setActiveFilter] = useState<string>("tutti");
   const [locationFilter, setLocationFilter] = useState<LocationKey>("tutte");
   const [eventsList, setEventsList] = useState<CalendarEvent[]>(() =>
@@ -1726,6 +1727,15 @@ export default function CalendarioClient({
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [editForm, setEditForm] = useState<CalendarEvent | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!dayDrawerOpen || selectedEvent) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDayDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dayDrawerOpen, selectedEvent]);
 
   // Modale Associazione CRM per eventi Google Calendar
   const [associateModalOpen, setAssociateModalOpen] = useState(false);
@@ -1964,11 +1974,23 @@ export default function CalendarioClient({
     if (Number.isNaN(d.getTime())) return;
     setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
     setSelectedDayIso(iso);
+    setDayDrawerOpen(true);
     setHighlightIso(iso);
     window.setTimeout(() => {
       document.getElementById(`cal-day-${iso}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 150);
     window.setTimeout(() => setHighlightIso((cur) => (cur === iso ? "" : cur)), 4500);
+  };
+
+  const stepSelectedDay = (deltaDays: number, currentIso: string) => {
+    const d = parseISO(currentIso);
+    if (Number.isNaN(d.getTime())) return;
+    const next = addDays(d, deltaDays);
+    const nextIso = format(next, "yyyy-MM-dd");
+    setSelectedDayIso(nextIso);
+    if (next.getMonth() !== currentMonth.getMonth() || next.getFullYear() !== currentMonth.getFullYear()) {
+      setCurrentMonth(new Date(next.getFullYear(), next.getMonth(), 1));
+    }
   };
 
   /** Aggiorna `searchDate` e sposta IMMEDIATAMENTE il mese visualizzato sulla data scelta (fix segnalazione Roberto 10/12). */
@@ -3188,6 +3210,24 @@ export default function CalendarioClient({
 
                 <button
                   type="button"
+                  onClick={() => setDayDrawerOpen((v) => !v)}
+                  style={{
+                    padding: "0.42rem 0.72rem",
+                    borderRadius: "9px",
+                    border: dayDrawerOpen ? `1.5px solid ${TDA_CONFIRMED_BORDER}` : "1px solid #e2d7c7",
+                    background: dayDrawerOpen ? TDA_SOFT_BG : "#ffffff",
+                    color: dayDrawerOpen ? TDA_SOFT_TEXT : "#544e45",
+                    fontSize: "0.78rem",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  📋 Dettaglio Giorno
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setKpiPanelOpen((v) => !v)}
                   style={{
                     padding: "0.42rem 0.72rem",
@@ -3715,9 +3755,17 @@ export default function CalendarioClient({
                 </div>
               )}
 
-              {tp.extraEvents.map((ext) =>
-                renderSideOccupantBtn(ext, `🟠 Extra turno · ${ext.sottoTipo || "Evento"}`)
-              )}
+              {tp.extraEvents.map((ext) => {
+                const isOptExt = Boolean(
+                  ext.isPending || ext.status === "opzione" || ext.isVerbalOption
+                );
+                return renderSideOccupantBtn(
+                  ext,
+                  isOptExt
+                    ? `🟡 Opzione · ${ext.sottoTipo || "Evento"}`
+                    : `🟠 Extra turno · ${ext.sottoTipo || "Evento"}`
+                );
+              })}
 
               {pagInTurno.map((vp) => {
                 const isOpt = Boolean(vp.isPending || vp.status === "opzione" || vp.isVerbalOption);
@@ -3735,24 +3783,7 @@ export default function CalendarioClient({
         };
 
         return (
-          <div className="tda-cal-split">
-            <style>{`
-              .tda-cal-split {
-                display: grid;
-                grid-template-columns: minmax(0, 1fr) 325px;
-                gap: 0.9rem;
-                align-items: start;
-                width: 100%;
-                max-width: 100%;
-                box-sizing: border-box;
-              }
-              @media (max-width: 1200px) {
-                .tda-cal-split {
-                  grid-template-columns: minmax(0, 1fr);
-                }
-              }
-            `}</style>
-
+          <>
             <div style={{ background: "#ffffff", borderRadius: "18px", border: "1px solid #e5ddd1", padding: "0.85rem", boxShadow: "0 10px 28px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
               <div
                 style={{
@@ -3791,7 +3822,7 @@ export default function CalendarioClient({
                   const st = DAY_STATE_STYLE[plan.state];
                   const isToday = isSameDay(day, new Date());
                   const isHighlighted = highlightIso === plan.iso;
-                  const isSelected = activeSelectedDay?.plan.iso === plan.iso;
+                  const isSelected = dayDrawerOpen && activeSelectedDay?.plan.iso === plan.iso;
                   const dayEventsFiltered = sortDayEvents(getEventsForDay(day));
                   const hints = plan.state === "parziale" ? getFreeHints(plan).slice(0, 1) : [];
 
@@ -3799,7 +3830,10 @@ export default function CalendarioClient({
                     <div
                       id={`cal-day-${plan.iso}`}
                       key={plan.iso}
-                      onClick={() => setSelectedDayIso(plan.iso)}
+                      onClick={() => {
+                        setSelectedDayIso(plan.iso);
+                        setDayDrawerOpen(true);
+                      }}
                       style={{
                         minWidth: 0,
                         maxWidth: "100%",
@@ -4056,87 +4090,161 @@ export default function CalendarioClient({
               </div>
             </div>
 
-            {/* PANNELLO LATERALE DESTRO: COLPO D'OCCHIO GIORNO DIVISO PER PRANZO / CENA / VISITE */}
-            {selPlan && activeSelectedDay && (
-              <aside
-                aria-label="Dettaglio giornata per turno"
-                style={{
-                  background: "#ffffff",
-                  borderRadius: "18px",
-                  border: "1px solid #e5ddd1",
-                  padding: "0.95rem",
-                  boxShadow: "0 10px 28px rgba(0,0,0,0.04)",
-                  position: "sticky",
-                  top: "5.2rem",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "0.7rem",
-                  boxSizing: "border-box",
-                  minWidth: 0,
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem" }}>
-                  <div>
-                    <div style={{ fontSize: "0.66rem", fontWeight: 800, color: "#8c857b", textTransform: "uppercase", letterSpacing: "0.8px" }}>
-                      Colpo d&apos;Occhio Giorno
+            {/* DRAWER LATERALE SCORREVOLE: COLPO D'OCCHIO GIORNO DIVISO PER PRANZO / CENA / VISITE */}
+            {dayDrawerOpen && selPlan && activeSelectedDay && (
+              <>
+                <div
+                  aria-hidden="true"
+                  onClick={() => setDayDrawerOpen(false)}
+                  style={{
+                    position: "fixed",
+                    inset: 0,
+                    zIndex: 590,
+                    background: "rgba(30,27,24,0.28)",
+                    backdropFilter: "blur(2px)",
+                  }}
+                />
+                <aside
+                  aria-label="Dettaglio giornata per turno"
+                  style={{
+                    position: "fixed",
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                    width: "min(420px, 94vw)",
+                    zIndex: 600,
+                    background: "#ffffff",
+                    borderLeft: "1px solid #e5ddd1",
+                    padding: "1.1rem 1.05rem 2rem",
+                    boxShadow: "-12px 0 36px rgba(30,27,24,0.18)",
+                    overflowY: "auto",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "0.75rem",
+                    boxSizing: "border-box",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem", borderBottom: "1px solid #f0ece4", paddingBottom: "0.65rem" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: "0.66rem", fontWeight: 800, color: "#8c857b", textTransform: "uppercase", letterSpacing: "0.8px" }}>
+                        Colpo d&apos;Occhio Giorno
+                      </div>
+                      <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.12rem", fontFamily: "Georgia, serif", color: "#1e1b18", textTransform: "capitalize" }}>
+                        {format(activeSelectedDay.day, "EEEE d MMMM yyyy", { locale: it })}
+                      </h2>
                     </div>
-                    <h2 style={{ margin: "0.1rem 0 0", fontSize: "1.1rem", fontFamily: "Georgia, serif", color: "#1e1b18", textTransform: "capitalize" }}>
-                      {format(activeSelectedDay.day, "EEEE d MMMM yyyy", { locale: it })}
-                    </h2>
-                  </div>
-                  {!gcalWriteEnabled ? (
-                    <a
-                      href={buildGoogleCalendarDayUrl({
-                        date: selPlan.iso,
-                        accountEmail: gcalAccountEmail,
-                      })}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleOpenGoogleCalendar(
-                          buildGoogleCalendarDayUrl({
+
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => stepSelectedDay(-1, selPlan.iso)}
+                        title="Giorno precedente"
+                        aria-label="Giorno precedente"
+                        style={{
+                          padding: "0.32rem 0.52rem",
+                          borderRadius: "7px",
+                          border: "1px solid #e2d9cc",
+                          background: "#faf8f5",
+                          color: "#1e1b18",
+                          fontSize: "0.85rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                        }}
+                      >
+                        ‹
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => stepSelectedDay(1, selPlan.iso)}
+                        title="Giorno successivo"
+                        aria-label="Giorno successivo"
+                        style={{
+                          padding: "0.32rem 0.52rem",
+                          borderRadius: "7px",
+                          border: "1px solid #e2d9cc",
+                          background: "#faf8f5",
+                          color: "#1e1b18",
+                          fontSize: "0.85rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                        }}
+                      >
+                        ›
+                      </button>
+
+                      {!gcalWriteEnabled ? (
+                        <a
+                          href={buildGoogleCalendarDayUrl({
                             date: selPlan.iso,
                             accountEmail: gcalAccountEmail,
-                          }),
-                          `📅 Aperto il ${format(activeSelectedDay.day, "dd/MM/yyyy")} su Google Calendar.`
-                        );
-                      }}
-                      style={{
-                        padding: "0.35rem 0.65rem",
-                        borderRadius: "8px",
-                        background: "#eff6ff",
-                        border: "1px solid #bfdbfe",
-                        color: "#1d4ed8",
-                        fontSize: "0.72rem",
-                        fontWeight: 800,
-                        textDecoration: "none",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      📅 GCal
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => handleChooseSlot({ iso: selPlan.iso, formula: "esclusiva" })}
-                      style={{
-                        padding: "0.35rem 0.65rem",
-                        borderRadius: "8px",
-                        background: "#fff7ed",
-                        border: `1px solid ${TDA_CONFIRMED_BORDER}`,
-                        color: TDA_SOFT_TEXT,
-                        fontSize: "0.72rem",
-                        fontWeight: 800,
-                        cursor: "pointer",
-                        fontFamily: "inherit",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      ＋ Blocca
-                    </button>
-                  )}
-                </div>
+                          })}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            handleOpenGoogleCalendar(
+                              buildGoogleCalendarDayUrl({
+                                date: selPlan.iso,
+                                accountEmail: gcalAccountEmail,
+                              }),
+                              `📅 Aperto il ${format(activeSelectedDay.day, "dd/MM/yyyy")} su Google Calendar.`
+                            );
+                          }}
+                          style={{
+                            padding: "0.34rem 0.58rem",
+                            borderRadius: "7px",
+                            background: "#eff6ff",
+                            border: "1px solid #bfdbfe",
+                            color: "#1d4ed8",
+                            fontSize: "0.72rem",
+                            fontWeight: 800,
+                            textDecoration: "none",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          📅 GCal
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleChooseSlot({ iso: selPlan.iso, formula: "esclusiva" })}
+                          style={{
+                            padding: "0.34rem 0.58rem",
+                            borderRadius: "7px",
+                            background: "#fff7ed",
+                            border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                            color: TDA_SOFT_TEXT,
+                            fontSize: "0.72rem",
+                            fontWeight: 800,
+                            cursor: "pointer",
+                            fontFamily: "inherit",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          ＋ Blocca
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setDayDrawerOpen(false)}
+                        aria-label="Chiudi dettaglio giorno"
+                        style={{
+                          padding: "0.34rem 0.58rem",
+                          borderRadius: "7px",
+                          border: "1px solid #d6d3d1",
+                          background: "#1e1b18",
+                          color: "#ffffff",
+                          fontSize: "0.72rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        ✕ Chiudi
+                      </button>
+                    </div>
+                  </div>
 
                 {/* Stato separato delle due location (La Terra degli Aranci vs Villa Pagodina) */}
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.45rem" }}>
@@ -4283,8 +4391,9 @@ export default function CalendarioClient({
                   </div>
                 )}
               </aside>
+              </>
             )}
-          </div>
+          </>
         );
       })()}
 

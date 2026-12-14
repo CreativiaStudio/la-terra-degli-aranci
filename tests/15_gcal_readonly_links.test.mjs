@@ -253,6 +253,11 @@ test("CalendarioClient shows all events without + altri truncation, split Pranzo
   // Soglia 16:00 per turno Cena + esclusione promemoria amministrativi
   assert.match(calSrc, /hourNum >= 16/);
   assert.match(calSrc, /ADMIN_MEMO_NOISE_RE/);
+  // Slide-over Drawer su click giorno (griglia mensile sempre full-width, zero split permanente)
+  assert.match(calSrc, /dayDrawerOpen/);
+  assert.match(calSrc, /Dettaglio Giorno/);
+  assert.doesNotMatch(calSrc, /tda-cal-split/);
+  assert.match(calSrc, /zIndex:\s*600/);
   // Zero violazioni Brand Vault
   assert.doesNotMatch(calSrc, /Revoca opzione|Revoca Contratto|Banquetting|celiachia/i);
 });
