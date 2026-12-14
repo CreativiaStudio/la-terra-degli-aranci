@@ -200,7 +200,17 @@ export default async function ClienteDettaglioPage({
 
   const clientId = String(client.id || id);
   const email = String(client.email || "").trim().toLowerCase();
+  const secondaryEmails = new Set(
+    [email, ...(Array.isArray(client.email_secondarie) ? client.email_secondarie : [])]
+      .map((e: unknown) => String(e || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
   const phone = digitsOnly(client.telefono);
+  const secondaryPhones = new Set(
+    [phone, ...(Array.isArray(client.telefoni_secondari) ? client.telefoni_secondari : [])]
+      .map((p: unknown) => digitsOnly(p))
+      .filter(Boolean)
+  );
   const today = new Date().toISOString().slice(0, 10);
 
   // 2. Indici in memoria per pagamenti e variazioni.
@@ -224,15 +234,19 @@ export default async function ClienteDettaglioPage({
 
   const signedContracts = (store.signed_contracts || []).filter(Boolean);
 
-  // 3. Quote collegate: per client_id oppure per match email/telefono.
+  // 3. Quote collegate: priorità assoluta a client_id esplicito;
+  // se l'evento è già assegnato a un altro cliente esistente, NON ricatturarlo via telefono/email!
   const isLinkedQuote = (q: any): boolean => {
-    const cid = String(q?.client_id || "");
+    const cid = String(q?.client_id || "").trim();
     if (clientId && cid === clientId) return true;
+    if (cid && clientMap.has(cid)) return false;
 
     const c = q?.clients || clients.find((cc: any) => cc && String(cc.id || "") === cid);
     if (!c) return false;
-    if (email && String(c.email || "").trim().toLowerCase() === email) return true;
-    if (phone && digitsOnly(c.telefono) === phone) return true;
+    const cEmail = String(c.email || "").trim().toLowerCase();
+    if (cEmail && secondaryEmails.has(cEmail)) return true;
+    const cPhone = digitsOnly(c.telefono);
+    if (cPhone && secondaryPhones.has(cPhone)) return true;
     return false;
   };
 
@@ -330,11 +344,17 @@ export default async function ClienteDettaglioPage({
   // 4b. Storia completa del cliente (visite/appuntamenti -> opzioni -> eventi confermati -> esperienze)
   const linkedAppointments = (allAppointments || []).filter((a: any) => {
     if (!a) return false;
-    if (a.client_id && String(a.client_id) === clientId) return true;
+    const aid = String(a.client_id || "").trim();
+    if (aid && aid === clientId) return true;
+    if (aid && clientMap.has(aid)) return false;
     const aPhone = digitsOnly(a.telefono);
     const aEmail = String(a.email || "").trim().toLowerCase();
-    if (email && aEmail && aEmail === email) return true;
-    if (phone && aPhone && (aPhone === phone || aPhone.endsWith(phone) || phone.endsWith(aPhone))) return true;
+    if (aEmail && secondaryEmails.has(aEmail)) return true;
+    if (aPhone) {
+      for (const sp of secondaryPhones) {
+        if (aPhone === sp || aPhone.endsWith(sp) || sp.endsWith(aPhone)) return true;
+      }
+    }
     return false;
   });
 
@@ -442,6 +462,12 @@ export default async function ClienteDettaglioPage({
       .trim(),
     email: String(client.email || ""),
     telefono: String(client.telefono || ""),
+    telefoniSecondari: Array.isArray(client.telefoni_secondari)
+      ? client.telefoni_secondari.map(String).filter(Boolean)
+      : [],
+    emailSecondarie: Array.isArray(client.email_secondarie)
+      ? client.email_secondarie.map(String).filter(Boolean)
+      : [],
     citta: String(client.citta_di_residenza || client.citta || ""),
     provenienza: String(client.provenienza || ""),
     professione: String(client.professione || ""),

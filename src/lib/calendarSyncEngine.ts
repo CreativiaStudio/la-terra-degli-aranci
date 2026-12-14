@@ -19,7 +19,12 @@ import {
   type GCalCloudSyncState,
   type GCalSyncAnomaly,
   type GCalSyncLink,
+  type ManualEventOverride,
 } from "./gcalCloudStore";
+import {
+  readManualEventOverridesFromSupabase,
+  resolveManualOverrideForEvent,
+} from "./supabaseDb";
 import { invalidateDataCache } from "./dataHelper";
 import { logActivity, logError } from "./blackbox";
 import {
@@ -485,6 +490,8 @@ export function reconcileInboundGCalItems(params: {
   localQuotes?: any[];
   localAppointments?: any[];
   syncedCalendarIds: string[];
+  syncWindowMinIso?: string;
+  manualOverrides?: Record<string, ManualEventOverride>;
   now?: Date;
 }): InboundReconciliationResult {
   const now = params.now || new Date();
@@ -545,7 +552,12 @@ export function reconcileInboundGCalItems(params: {
       }
     }
     for (const p of phones) {
-      if (!clientByPhone.has(p)) clientByPhone.set(p, c);
+      const prevOwner = clientByPhone.get(p);
+      // Un profilo verificato manualmente da Roberto (`crm_verified`) ha sempre la precedenza
+      // nell'instradamento di numeri condivisi o aggiunti ai recapiti secondari.
+      if (!prevOwner || (c.crm_verified && !prevOwner.crm_verified)) {
+        clientByPhone.set(p, c);
+      }
     }
 
     const emails = new Set<string>();
@@ -558,7 +570,10 @@ export function reconcileInboundGCalItems(params: {
       }
     }
     for (const e of emails) {
-      if (!clientByEmail.has(e)) clientByEmail.set(e, c);
+      const prevOwner = clientByEmail.get(e);
+      if (!prevOwner || (c.crm_verified && !prevOwner.crm_verified)) {
+        clientByEmail.set(e, c);
+      }
     }
 
     const fnKey = buildFullNameMatchKey(c.nome, c.cognome, c.partner || c.sposera_nome);
@@ -611,6 +626,10 @@ export function reconcileInboundGCalItems(params: {
   const existingAnomalies: GCalSyncAnomaly[] = Array.isArray(params.currentState.anomalies)
     ? [...params.currentState.anomalies]
     : [];
+  const effectiveOverrides: Record<string, ManualEventOverride> = {
+    ...(params.currentState.manualOverrides || {}),
+    ...(params.manualOverrides || {}),
+  };
 
   const seenGcalIds = new Set<string>();
   const nativeEvents: GoogleCalendarEvent[] = [];
@@ -687,6 +706,22 @@ export function reconcileInboundGCalItems(params: {
       extendedProperties: item.extendedProperties,
     });
 
+    const manualOv = resolveManualOverrideForEvent(
+      effectiveOverrides,
+      parsed,
+      parsed.gcal_id ? `gcal-ev-${parsed.gcal_id}` : undefined
+    );
+    if (manualOv?.sottoTipoEvento) {
+      parsed.sotto_tipo_evento = manualOv.sottoTipoEvento;
+      if (manualOv.tipoEvento === "wedding" || /matrimon|wedding/i.test(manualOv.sottoTipoEvento)) {
+        parsed.tipo_evento = "wedding";
+      } else if (parsed.location === "villa_pagodina") {
+        parsed.tipo_evento = "villa_pagodina";
+      } else {
+        parsed.tipo_evento = "privato";
+      }
+    }
+
     // Promemoria operativi interni dello staff (BNI, No simona, dentista, ecc.):
     // conservati sull'agenda senza creare clienti CRM fittizi.
     if (parsed.event_kind === "interno") {
@@ -720,12 +755,19 @@ export function reconcileInboundGCalItems(params: {
         ? buildFullNameMatchKey(splitParsed.nome, splitParsed.cognome, splitParsed.partner)
         : "";
 
-    // Matching relazionale 1-a-N Cliente <-> Eventi (priorità: Telefono -> Email -> Link precedente pulito -> Nome+Cognome univoco)
+    // Matching relazionale 1-a-N Cliente <-> Eventi
+    // Priorità #0: Riassociazione manuale salvata in Direzione (`manualOverrides`) — mai sovrascritta dal sync!
+    // Poi: Telefono -> Email -> Link precedente pulito -> Nome+Cognome univoco
     let client: any | undefined;
-    for (const p of eventPhones) {
-      if (clientByPhone.has(p)) {
-        client = clientByPhone.get(p);
-        break;
+    if (manualOv?.clientId && clientById.has(String(manualOv.clientId))) {
+      client = clientById.get(String(manualOv.clientId));
+    }
+    if (!client) {
+      for (const p of eventPhones) {
+        if (clientByPhone.has(p)) {
+          client = clientByPhone.get(p);
+          break;
+        }
       }
     }
     if (!client) {
@@ -808,17 +850,32 @@ export function reconcileInboundGCalItems(params: {
       }
 
       // Upgrade qualità anagrafica: un nome più pulito/completo (es. form booking o nome+cognome)
-      // migliora sempre un nome provvisorio o "Cliente da definire", mai il contrario.
+      // migliora sempre un nome provvisorio o "Cliente da definire", e integra cognome/partner mancanti.
       const currentQuality = getClientEffectiveNameQuality(client);
-      if (!client.crm_verified && parsedQuality > currentQuality) {
-        client.nome = splitParsed.nome;
-        client.cognome = splitParsed.cognome;
-        if (splitParsed.partner) {
-          client.partner = splitParsed.partner;
-          client.sposera_nome = splitParsed.partner;
+      if (!client.crm_verified) {
+        if (parsedQuality > currentQuality) {
+          client.nome = splitParsed.nome;
+          client.cognome = splitParsed.cognome;
+          if (splitParsed.partner) {
+            client.partner = splitParsed.partner;
+            client.sposera_nome = splitParsed.partner;
+          }
+          client.name_quality = parsedQuality;
+          if (parsedQuality > 0) delete client.needs_review;
+        } else if (parsedQuality >= 50) {
+          if (!client.cognome && splitParsed.cognome) {
+            if (splitParsed.nome && !isUnknownOrDirtyClientName(splitParsed.nome)) {
+              client.nome = splitParsed.nome;
+            }
+            client.cognome = splitParsed.cognome;
+            client.name_quality = Math.max(currentQuality, parsedQuality);
+          }
+          if (!client.partner && !client.sposera_nome && splitParsed.partner) {
+            client.partner = splitParsed.partner;
+            client.sposera_nome = splitParsed.partner;
+            client.name_quality = Math.max(Number(client.name_quality || currentQuality), parsedQuality);
+          }
         }
-        client.name_quality = parsedQuality;
-        if (parsedQuality > 0) delete client.needs_review;
       }
 
       client.tags = updateClientTagsForEvent(client.tags, parsed);
@@ -828,6 +885,36 @@ export function reconcileInboundGCalItems(params: {
     parsed.client_id = client.id;
     nativeEvents.push(parsed);
   }
+
+  // Archivio Storico Permanente Cumulativo:
+  // qualsiasi evento già importato con data precedente alla finestra mobile (-4 anni)
+  // RESTA sempre nell'archivio CRM anche negli anni futuri, senza mai essere scartato.
+  const effectiveWindowMinIso = params.syncWindowMinIso || addDaysIso(now, -365 * 4);
+  const windowMinDate = effectiveWindowMinIso.slice(0, 10);
+  for (const prev of params.currentState.events || []) {
+    if (!prev) continue;
+    const prevGid = String(prev.gcal_id || "").trim();
+    if (!prevGid || seenGcalIds.has(prevGid)) continue;
+    const prevStartDate = String(prev.start || "").slice(0, 10);
+    if (!prevStartDate || prevStartDate >= windowMinDate) continue;
+
+    seenGcalIds.add(prevGid);
+    const clonedPrev: GoogleCalendarEvent = { ...prev };
+    const ov = resolveManualOverrideForEvent(effectiveOverrides, clonedPrev, `gcal-ev-${prevGid}`);
+    if (ov?.clientId && clientById.has(String(ov.clientId))) {
+      clonedPrev.client_id = String(ov.clientId);
+    }
+    if (ov?.sottoTipoEvento) {
+      clonedPrev.sotto_tipo_evento = ov.sottoTipoEvento;
+      if (ov.tipoEvento === "wedding" || /matrimon|wedding/i.test(ov.sottoTipoEvento)) {
+        clonedPrev.tipo_evento = "wedding";
+      } else if (clonedPrev.location !== "villa_pagodina") {
+        clonedPrev.tipo_evento = "privato";
+      }
+    }
+    nativeEvents.push(clonedPrev);
+  }
+  nativeEvents.sort((a, b) => String(a.start || "").localeCompare(String(b.start || "")));
 
   // Passaggio 2: riallinea ogni evento con l'anagrafica finale del proprio client_id
   // (così anche un primo appuntamento senza nome eredita il nome pulito da un evento successivo con stesso telefono/email).
@@ -906,6 +993,10 @@ export function reconcileInboundGCalItems(params: {
       clients: clientPool,
       syncLinks,
       anomalies: existingAnomalies,
+      syncWindowMinIso: effectiveWindowMinIso,
+      ...(Object.keys(effectiveOverrides).length > 0
+        ? { manualOverrides: effectiveOverrides }
+        : {}),
     },
     mergedClients: clientPool,
     nativeEventsCount: nativeEvents.length,
@@ -1023,6 +1114,8 @@ export async function syncGoogleCalendarLive(options?: {
     allItems.push(...items);
   }
 
+  const sbManualOverrides = await readManualEventOverridesFromSupabase().catch(() => ({}));
+
   const outcome = await mutateGCalSyncStateCloud(async (cloudState) => {
     const store = getStore();
     const res = reconcileInboundGCalItems({
@@ -1032,6 +1125,11 @@ export async function syncGoogleCalendarLive(options?: {
       localQuotes: Array.isArray(store.quotes) ? store.quotes : [],
       localAppointments: Array.isArray(store.appointments) ? store.appointments : [],
       syncedCalendarIds,
+      syncWindowMinIso: timeMin,
+      manualOverrides: {
+        ...(cloudState.manualOverrides || {}),
+        ...(sbManualOverrides || {}),
+      },
       now,
     });
 
@@ -1061,6 +1159,8 @@ export async function syncGoogleCalendarLive(options?: {
     cloudState.clients = res.nextState.clients;
     cloudState.syncLinks = res.nextState.syncLinks;
     cloudState.anomalies = res.nextState.anomalies;
+    cloudState.syncWindowMinIso = res.nextState.syncWindowMinIso;
+    cloudState.manualOverrides = res.nextState.manualOverrides;
 
     for (const anomaly of res.newAnomalies) {
       logError(

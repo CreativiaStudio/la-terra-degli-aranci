@@ -147,6 +147,7 @@ export interface RealStatisticsBundle {
     clientiConvertitiTotali: number;
     tassoConversioneGlobale: number | null;
     openDayLeadTotali: number;
+    clientiCrmTotali: number;
   };
   events: StatEventRow[];
   appointments: StatAppointmentRow[];
@@ -178,8 +179,20 @@ export const CATEGORY_LABELS: Record<StatCategoryKey, string> = {
   compleanno: "🎉 Compleanno",
   anniversario: "🥂 Anniversario",
   corporate: "🏢 Aziendale / Corporate",
-  privato: "✨ Evento Privato",
+  privato: "✨ Evento generico privato",
 };
+
+export const EVENT_CATEGORY_OPTIONS = [
+  "Matrimonio",
+  "Battesimo",
+  "Comunione",
+  "18 Anni",
+  "Laurea",
+  "Compleanno",
+  "Anniversario",
+  "Aziendale / Corporate",
+  "Evento Privato",
+] as const;
 
 export const LOCATION_LABELS: Record<StatLocationKey, string> = {
   laterradegliaranci: "🌿 TDA · Intera Location",
@@ -278,6 +291,7 @@ export function computeRealStatistics(input: {
   extraQuotes?: any[];
   tickets?: any[];
   openDayCount?: number;
+  totalClientsCount?: number;
   referenceDateIso?: string;
 }): RealStatisticsBundle {
   const referenceDateIso = input.referenceDateIso || getTodayIsoRome();
@@ -490,6 +504,9 @@ export function computeRealStatistics(input: {
   const clientiConvertitiTotali = appointments.filter((a) => a.converted).length;
 
   const allDates = [...events.map((e) => e.data), ...appointments.map((a) => a.data)].sort();
+  const distinctClientIds = new Set<string>();
+  for (const e of events) if (e.clientId) distinctClientIds.add(e.clientId);
+  for (const a of appointments) if (a.clientId) distinctClientIds.add(a.clientId);
 
   return {
     referenceDateIso,
@@ -512,6 +529,9 @@ export function computeRealStatistics(input: {
           ? Math.round((clientiConvertitiTotali / appointments.length) * 1000) / 10
           : null,
       openDayLeadTotali: Number(input.openDayCount) || 0,
+      clientiCrmTotali: Number(input.totalClientsCount) > 0
+        ? Number(input.totalClientsCount)
+        : distinctClientIds.size,
     },
     events,
     appointments,
@@ -686,4 +706,328 @@ export function computeConversionByCategory(params: {
     })
     .filter((r) => r.eventiTotali > 0 || r.appuntamenti > 0)
     .sort((a, b) => b.eventiTotali - a.eventiTotali);
+}
+
+/* ------------------------------------------------------------------ */
+/* Vista Esecutiva "Colpo d'Occhio Direzione" (Roberto)               */
+/* ------------------------------------------------------------------ */
+
+export type ExecutiveTrendDirection = "crescita" | "calo" | "stabile";
+
+export interface ExecutiveLocationMetrics {
+  total: number;
+  confirmed: number;
+  options: number;
+  weddingTotal: number;
+  weddingConfirmed: number;
+  weddingOptions: number;
+}
+
+export interface ExecutiveYearPoint {
+  year: number;
+  isCurrent: boolean;
+  isFuture: boolean;
+  total: number;
+  confirmed: number;
+  options: number;
+  weddingTotal: number;
+  weddingConfirmed: number;
+  weddingOptions: number;
+  genericPrivateCount: number;
+  classifiedCount: number;
+  tda: ExecutiveLocationMetrics;
+  pagodina: ExecutiveLocationMetrics;
+  yoyDeltaWeddingPct: number | null;
+  yoyDeltaTotalPct: number | null;
+}
+
+export interface ExecutiveMonthlyPaceBucket {
+  mese: string;
+  meseShort: string;
+  meseNum: number;
+  prevTotal: number;
+  currTotal: number;
+  nextTotal: number;
+  prevWedding: number;
+  currWedding: number;
+  nextWedding: number;
+}
+
+export interface ExecutiveSummary {
+  currentYear: number;
+  prevYear: number;
+  nextYear: number;
+  weddingsYoY: {
+    current: number;
+    prev: number;
+    currentConfirmed: number;
+    currentOptions: number;
+    delta: number;
+    deltaPct: number | null;
+    trend: ExecutiveTrendDirection;
+  };
+  eventsYoY: {
+    current: number;
+    prev: number;
+    currentConfirmed: number;
+    currentOptions: number;
+    delta: number;
+    deltaPct: number | null;
+    trend: ExecutiveTrendDirection;
+    tdaCurrent: number;
+    pagodinaCurrent: number;
+  };
+  futureOutlook: {
+    nextYear: number;
+    nextYearWeddings: number;
+    nextYearWeddingsConfirmed: number;
+    nextYearWeddingsOptions: number;
+    nextYearTotal: number;
+    nextYearConfirmed: number;
+    nextYearOptions: number;
+    pctOfCurrentYearWeddings: number | null;
+    beyondNextYearWeddings: number;
+    beyondNextYearTotal: number;
+    totalFutureWeddings: number;
+    totalFutureEvents: number;
+  };
+  yearlySeries: ExecutiveYearPoint[];
+  monthlyPace: {
+    prevYear: number;
+    currentYear: number;
+    nextYear: number;
+    months: ExecutiveMonthlyPaceBucket[];
+  };
+}
+
+export interface CategoryMixSlice {
+  key: string;
+  categoryFilterKey: string;
+  label: string;
+  count: number;
+  confirmed: number;
+  options: number;
+  pct: number;
+  color: string;
+}
+
+export function computeExecutiveSummary(bundle: RealStatisticsBundle): ExecutiveSummary {
+  const currentYear = Number(bundle.referenceDateIso?.slice(0, 4)) || 2026;
+  const prevYear = currentYear - 1;
+  const nextYear = currentYear + 1;
+
+  const commercial = (bundle.events || []).filter((e) => !e.isAmici);
+  const years = (bundle.anniDisponibili || [])
+    .filter((y) => y >= 2023)
+    .sort((a, b) => a - b);
+  const effectiveYears = years.length > 0 ? years : [prevYear, currentYear, nextYear];
+
+  const summarizeSubset = (list: StatEventRow[]): ExecutiveLocationMetrics => {
+    const wed = list.filter((e) => e.category === "wedding");
+    return {
+      total: list.length,
+      confirmed: list.filter((e) => !e.isVerbalOption).length,
+      options: list.filter((e) => e.isVerbalOption).length,
+      weddingTotal: wed.length,
+      weddingConfirmed: wed.filter((e) => !e.isVerbalOption).length,
+      weddingOptions: wed.filter((e) => e.isVerbalOption).length,
+    };
+  };
+
+  const yearlySeries: ExecutiveYearPoint[] = effectiveYears.map((year) => {
+    const list = commercial.filter((e) => e.year === year);
+    const allStats = summarizeSubset(list);
+    const tdaStats = summarizeSubset(list.filter((e) => e.location !== "villa_pagodina"));
+    const pagodinaStats = summarizeSubset(list.filter((e) => e.location === "villa_pagodina"));
+    const genericPrivateCount = list.filter((e) => e.category === "privato").length;
+
+    return {
+      year,
+      isCurrent: year === currentYear,
+      isFuture: year > currentYear,
+      ...allStats,
+      genericPrivateCount,
+      classifiedCount: allStats.total - genericPrivateCount,
+      tda: tdaStats,
+      pagodina: pagodinaStats,
+      yoyDeltaWeddingPct: null,
+      yoyDeltaTotalPct: null,
+    };
+  });
+
+  for (let i = 1; i < yearlySeries.length; i++) {
+    const cur = yearlySeries[i];
+    const prev = yearlySeries[i - 1];
+    // Confronti YoY percentuali significativi sugli anni completi/correnti (baseline TDA consolidata dal 2025)
+    if (!cur.isFuture && cur.year === prev.year + 1 && prev.year >= 2025) {
+      if (prev.weddingTotal > 0) {
+        cur.yoyDeltaWeddingPct =
+          Math.round(((cur.weddingTotal - prev.weddingTotal) / prev.weddingTotal) * 1000) / 10;
+      }
+      if (prev.total > 0) {
+        cur.yoyDeltaTotalPct = Math.round(((cur.total - prev.total) / prev.total) * 1000) / 10;
+      }
+    }
+  }
+
+  const curPoint = yearlySeries.find((y) => y.year === currentYear);
+  const prevPoint = yearlySeries.find((y) => y.year === prevYear);
+  const nextPoint = yearlySeries.find((y) => y.year === nextYear);
+  const beyondPoints = yearlySeries.filter((y) => y.year > nextYear);
+
+  const curWed = curPoint?.weddingTotal || 0;
+  const prevWed = prevPoint?.weddingTotal || 0;
+  const wedDelta = curWed - prevWed;
+  const wedDeltaPct = prevWed > 0 ? Math.round((wedDelta / prevWed) * 1000) / 10 : null;
+
+  const curTot = curPoint?.total || 0;
+  const prevTot = prevPoint?.total || 0;
+  const totDelta = curTot - prevTot;
+  const totDeltaPct = prevTot > 0 ? Math.round((totDelta / prevTot) * 1000) / 10 : null;
+
+  const nextWed = nextPoint?.weddingTotal || 0;
+  const nextTot = nextPoint?.total || 0;
+  const beyondWed = beyondPoints.reduce((acc, p) => acc + p.weddingTotal, 0);
+  const beyondTot = beyondPoints.reduce((acc, p) => acc + p.total, 0);
+
+  const monthlyPaceMonths: ExecutiveMonthlyPaceBucket[] = NOMI_MESI_IT.map((mese, idx) => {
+    const mNum = idx + 1;
+    const prevList = commercial.filter((e) => e.year === prevYear && e.month === mNum);
+    const currList = commercial.filter((e) => e.year === currentYear && e.month === mNum);
+    const nextList = commercial.filter((e) => e.year === nextYear && e.month === mNum);
+    return {
+      mese,
+      meseShort: mese.slice(0, 3),
+      meseNum: mNum,
+      prevTotal: prevList.length,
+      currTotal: currList.length,
+      nextTotal: nextList.length,
+      prevWedding: prevList.filter((e) => e.category === "wedding").length,
+      currWedding: currList.filter((e) => e.category === "wedding").length,
+      nextWedding: nextList.filter((e) => e.category === "wedding").length,
+    };
+  });
+
+  const dirOf = (delta: number): ExecutiveTrendDirection =>
+    delta > 0 ? "crescita" : delta < 0 ? "calo" : "stabile";
+
+  return {
+    currentYear,
+    prevYear,
+    nextYear,
+    weddingsYoY: {
+      current: curWed,
+      prev: prevWed,
+      currentConfirmed: curPoint?.weddingConfirmed || 0,
+      currentOptions: curPoint?.weddingOptions || 0,
+      delta: wedDelta,
+      deltaPct: wedDeltaPct,
+      trend: dirOf(wedDelta),
+    },
+    eventsYoY: {
+      current: curTot,
+      prev: prevTot,
+      currentConfirmed: curPoint?.confirmed || 0,
+      currentOptions: curPoint?.options || 0,
+      delta: totDelta,
+      deltaPct: totDeltaPct,
+      trend: dirOf(totDelta),
+      tdaCurrent: curPoint?.tda.total || 0,
+      pagodinaCurrent: curPoint?.pagodina.total || 0,
+    },
+    futureOutlook: {
+      nextYear,
+      nextYearWeddings: nextWed,
+      nextYearWeddingsConfirmed: nextPoint?.weddingConfirmed || 0,
+      nextYearWeddingsOptions: nextPoint?.weddingOptions || 0,
+      nextYearTotal: nextTot,
+      nextYearConfirmed: nextPoint?.confirmed || 0,
+      nextYearOptions: nextPoint?.options || 0,
+      pctOfCurrentYearWeddings:
+        curWed > 0 ? Math.round((nextWed / curWed) * 1000) / 10 : null,
+      beyondNextYearWeddings: beyondWed,
+      beyondNextYearTotal: beyondTot,
+      totalFutureWeddings: nextWed + beyondWed,
+      totalFutureEvents: nextTot + beyondTot,
+    },
+    yearlySeries,
+    monthlyPace: {
+      prevYear,
+      currentYear,
+      nextYear,
+      months: monthlyPaceMonths,
+    },
+  };
+}
+
+export function computeCategoryMix(
+  events: StatEventRow[],
+  year: number | "all",
+  locationFilter: "all" | "tda" | "pagodina" = "all"
+): {
+  total: number;
+  classifiedTotal: number;
+  genericPrivateTotal: number;
+  slices: CategoryMixSlice[];
+} {
+  const scoped = (events || []).filter((e) => {
+    if (e.isAmici) return false;
+    if (year !== "all" && e.year !== year) return false;
+    if (locationFilter === "tda" && e.location === "villa_pagodina") return false;
+    if (locationFilter === "pagodina" && e.location !== "villa_pagodina") return false;
+    return true;
+  });
+
+  const defs: Array<{
+    key: string;
+    categoryFilterKey: string;
+    label: string;
+    color: string;
+    match: (cat: StatCategoryKey) => boolean;
+  }> = [
+    { key: "wedding", categoryFilterKey: "wedding", label: "💍 Matrimoni", color: "#e58c2c", match: (c) => c === "wedding" },
+    { key: "battesimo", categoryFilterKey: "battesimo", label: "👶 Battesimi", color: "#0284c7", match: (c) => c === "battesimo" },
+    { key: "comunione", categoryFilterKey: "comunione", label: "🕊️ Comunioni", color: "#16a34a", match: (c) => c === "comunione" },
+    { key: "diciottesimo", categoryFilterKey: "diciottesimo", label: "🎂 18 Anni", color: "#9333ea", match: (c) => c === "diciottesimo" },
+    { key: "laurea", categoryFilterKey: "laurea", label: "🎓 Lauree", color: "#dc2626", match: (c) => c === "laurea" },
+    {
+      key: "feste_corporate",
+      categoryFilterKey: "feste_private",
+      label: "🎉 Compleanni, Anniv. & Corp.",
+      color: "#d97706",
+      match: (c) => c === "compleanno" || c === "anniversario" || c === "corporate",
+    },
+    {
+      key: "privato",
+      categoryFilterKey: "privato",
+      label: "✨ Eventi generici privati",
+      color: "#94a3b8",
+      match: (c) => c === "privato",
+    },
+  ];
+
+  const total = scoped.length;
+  const slices: CategoryMixSlice[] = defs
+    .map((d) => {
+      const matches = scoped.filter((e) => d.match(e.category));
+      return {
+        key: d.key,
+        categoryFilterKey: d.categoryFilterKey,
+        label: d.label,
+        count: matches.length,
+        confirmed: matches.filter((e) => !e.isVerbalOption).length,
+        options: matches.filter((e) => e.isVerbalOption).length,
+        pct: total > 0 ? Math.round((matches.length / total) * 1000) / 10 : 0,
+        color: d.color,
+      };
+    })
+    .filter((s) => s.count > 0);
+
+  const genericPrivateTotal = slices.find((s) => s.key === "privato")?.count || 0;
+  return {
+    total,
+    classifiedTotal: total - genericPrivateTotal,
+    genericPrivateTotal,
+    slices,
+  };
 }

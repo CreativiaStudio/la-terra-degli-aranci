@@ -46,6 +46,17 @@ export interface GCalSyncAnomaly {
   dismissed?: boolean;
 }
 
+export interface ManualEventOverride {
+  entityId: string;
+  entityType?: "quote" | "appointment";
+  gcalId?: string;
+  clientId?: string;
+  sottoTipoEvento?: string;
+  tipoEvento?: "wedding" | "eventi" | "privato";
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface GCalCloudSyncState {
   version: 1;
   updatedAt: string;
@@ -53,6 +64,8 @@ export interface GCalCloudSyncState {
   clients: any[];
   syncLinks: Record<string, GCalSyncLink>;
   anomalies: GCalSyncAnomaly[];
+  syncWindowMinIso?: string;
+  manualOverrides?: Record<string, ManualEventOverride>;
 }
 
 export interface EncryptedVaultEnvelope {
@@ -204,6 +217,7 @@ function buildStateFromLocal(): GCalCloudSyncState {
     anomalies: Array.isArray(store.google_calendar_anomalies)
       ? (store.google_calendar_anomalies as GCalSyncAnomaly[])
       : [],
+    manualOverrides: {},
   };
 }
 
@@ -339,6 +353,10 @@ async function readGCalSyncStateUnlocked(): Promise<GCalCloudSyncState> {
           ? cloudState.syncLinks
           : {},
       anomalies: Array.isArray(cloudState.anomalies) ? cloudState.anomalies : [],
+      ...(cloudState.syncWindowMinIso ? { syncWindowMinIso: cloudState.syncWindowMinIso } : {}),
+      ...(cloudState.manualOverrides && typeof cloudState.manualOverrides === "object"
+        ? { manualOverrides: cloudState.manualOverrides }
+        : {}),
     };
     saveGoogleCalendarEventsLocal(normalized.events);
     return normalized;
@@ -354,6 +372,10 @@ async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<vo
     clients: Array.isArray(state.clients) ? state.clients : [],
     syncLinks: state.syncLinks || {},
     anomalies: Array.isArray(state.anomalies) ? state.anomalies : [],
+    ...(state.syncWindowMinIso ? { syncWindowMinIso: state.syncWindowMinIso } : {}),
+    ...(state.manualOverrides && typeof state.manualOverrides === "object"
+      ? { manualOverrides: state.manualOverrides }
+      : {}),
   };
   mirrorStateToLocal(normalized);
   if (!isLocalOnlyMode()) {

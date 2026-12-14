@@ -1,4 +1,4 @@
-import { getQuotesFast } from "@/lib/dataHelper";
+import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
 import {
   fetchAllAppointmentsFromSupabase,
   fetchAllExtraQuotesFromSupabase,
@@ -18,8 +18,9 @@ export default async function StatistichePage() {
   await hydrateStoreFromCloud().catch(() => undefined);
   const store = getStore();
 
-  const [quotes, sbAppointments, sbExtraQuotes, sbTickets, openDayData] = await Promise.all([
+  const [quotes, clients, sbAppointments, sbExtraQuotes, sbTickets, openDayData] = await Promise.all([
     getQuotesFast().catch(() => store.quotes || []),
+    getClientsFast().catch(() => store.clients || []),
     fetchAllAppointmentsFromSupabase().catch(() => null),
     fetchAllExtraQuotesFromSupabase().catch(() => null),
     fetchAllServiceTicketsFromSupabase().catch(() => null),
@@ -45,6 +46,7 @@ export default async function StatistichePage() {
     extraQuotes,
     tickets,
     openDayCount: Array.isArray(openDayData?.openDayClients) ? openDayData.openDayClients.length : 0,
+    totalClientsCount: Array.isArray(clients) ? clients.length : 0,
     referenceDateIso: getTodayIsoRome(),
   });
 

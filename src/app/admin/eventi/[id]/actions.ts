@@ -4,15 +4,32 @@ import { revalidatePath } from 'next/cache';
 import {
   getAllQuotesLocal,
   getQuoteLocal,
+  getStore,
+  saveStore,
+  updateClientLocal,
   updateQuoteScheduleLocal,
   updateServiceTicketStatusLocal,
 } from '@/lib/localDb';
 import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { checkVenueConflict } from '@/lib/eventStage';
 import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
-import { getQuotesFast, invalidateDataCache } from '@/lib/dataHelper';
+import { getClientsFast, getQuotesFast, invalidateDataCache } from '@/lib/dataHelper';
+import { normalizePhoneNumber } from '@/lib/calendarSyncEngine';
+import { mutateGCalSyncStateCloud, type ManualEventOverride } from '@/lib/gcalCloudStore';
 import {
+  findProjectedGCalQuoteById,
+  getGCalClientsMap,
+  invalidateGCalProjectionCache,
+} from '@/lib/gcalProjection';
+import { EVENT_CATEGORY_OPTIONS } from '@/lib/statisticheEngine';
+import {
+  getClientByIdFromSupabase,
+  invalidateSupabaseDbCache,
+  readManualEventOverridesFromSupabase,
   readMetaPayloadFromSupabase,
+  saveManualEventOverridesToSupabase,
+  updateGCalEventFieldsInSupabase,
+  upsertClientsToSupabase,
   upsertQuotesToSupabase,
   writeMetaPayloadToSupabase,
 } from '@/lib/supabaseDb';
@@ -210,5 +227,382 @@ export async function logCoccolaSentAction(input: {
     return { success: true, entry };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Errore tracciamento coccola.' };
+  }
+}
+
+export interface ReassignEventClientResult {
+  success: boolean;
+  error?: string;
+  newClientId?: string;
+  newClientName?: string;
+}
+
+/**
+ * Riassocia manualmente un evento a un diverso profilo Cliente CRM
+ * (es. cliente che ha cambiato numero di telefono creando un duplicato),
+ * trasferisce opzionalmente i contatti secondari e blocca la modifica in
+ * `manual_event_overrides` così i futuri sync GCal non la sovrascrivono mai.
+ */
+export async function reassignEventClientAction(input: {
+  quoteId: string;
+  newClientId: string;
+  transferContacts?: boolean;
+}): Promise<ReassignEventClientResult> {
+  try {
+    await hydrateStoreFromCloud().catch(() => undefined);
+    const quoteId = String(input?.quoteId || '').trim();
+    const newClientId = String(input?.newClientId || '').trim();
+    const transferContacts = input?.transferContacts !== false;
+
+    if (!quoteId || !newClientId) {
+      return { success: false, error: 'Evento o cliente di destinazione non specificato.' };
+    }
+
+    const allQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
+    let quote: any =
+      getQuoteLocal(quoteId) ||
+      allQuotes.find((q: any) => String(q?.id || '').toLowerCase() === quoteId.toLowerCase()) ||
+      null;
+    if (!quote) {
+      quote = await findProjectedGCalQuoteById(quoteId).catch(() => null);
+    }
+    if (!quote) {
+      return { success: false, error: 'Evento non trovato.' };
+    }
+
+    const oldClientId = String(quote.client_id || quote.clients?.id || '').trim();
+    if (oldClientId && oldClientId === newClientId) {
+      return { success: false, error: 'Questo evento è già collegato al cliente selezionato.' };
+    }
+
+    // Risolvi il cliente target (Supabase -> store locale -> mappa GCal)
+    const store = getStore();
+    let targetClient: any =
+      (await getClientByIdFromSupabase(newClientId).catch(() => null)) ||
+      (store.clients || []).find((c: any) => String(c?.id || '') === newClientId) ||
+      null;
+    if (!targetClient) {
+      const fastClients = await getClientsFast().catch(() => []);
+      targetClient = fastClients.find((c: any) => String(c?.id || '') === newClientId) || null;
+    }
+    if (!targetClient) {
+      const gcalMap = await getGCalClientsMap().catch(() => ({ clients: [] as any[] }));
+      targetClient = gcalMap.clients.find((c: any) => String(c?.id || '') === newClientId) || null;
+    }
+    if (!targetClient) {
+      return { success: false, error: 'Cliente selezionato non trovato nel CRM.' };
+    }
+
+    const gcalId = String(
+      quote.gcal_id ||
+        (String(quote.id || '').startsWith('gcal-ev-')
+          ? String(quote.id).slice('gcal-ev-'.length)
+          : '')
+    ).trim();
+
+    // Trasferisci eventuali recapiti dell'evento nei recapiti secondari del cliente target
+    // così ogni futuro evento GCal col nuovo telefono si aggancia automaticamente a lui!
+    let nextTargetClient = { ...targetClient, crm_verified: true, updated_at: new Date().toISOString() };
+    if (transferContacts) {
+      const candidatePhones = new Set<string>();
+      const pushPhone = (raw: unknown) => {
+        const s = String(raw || '').trim();
+        if (normalizePhoneNumber(s)) candidatePhones.add(s);
+      };
+      pushPhone(quote.telefono);
+      pushPhone(quote.clients?.telefono);
+      if (Array.isArray(quote.clients?.telefoni_secondari)) {
+        for (const p of quote.clients.telefoni_secondari) pushPhone(p);
+      }
+
+      const candidateEmails = new Set<string>();
+      const pushEmail = (raw: unknown) => {
+        const s = String(raw || '').trim().toLowerCase();
+        if (s && s.includes('@')) candidateEmails.add(s);
+      };
+      pushEmail(quote.email);
+      pushEmail(quote.clients?.email);
+      if (Array.isArray(quote.clients?.email_secondarie)) {
+        for (const em of quote.clients.email_secondarie) pushEmail(em);
+      }
+
+      const mainNormPhone = normalizePhoneNumber(nextTargetClient.telefono);
+      const secPhones: string[] = Array.isArray(nextTargetClient.telefoni_secondari)
+        ? [...nextTargetClient.telefoni_secondari]
+        : [];
+      const seenNormPhones = new Set<string>(
+        [mainNormPhone, ...secPhones.map((p) => normalizePhoneNumber(p))].filter(Boolean)
+      );
+      for (const p of candidatePhones) {
+        const pn = normalizePhoneNumber(p);
+        if (!pn || seenNormPhones.has(pn)) continue;
+        if (!nextTargetClient.telefono) {
+          nextTargetClient.telefono = p;
+        } else {
+          secPhones.push(pn);
+        }
+        seenNormPhones.add(pn);
+      }
+      if (secPhones.length > 0) nextTargetClient.telefoni_secondari = secPhones;
+
+      const mainEmailLower = String(nextTargetClient.email || '').trim().toLowerCase();
+      const secEmails: string[] = Array.isArray(nextTargetClient.email_secondarie)
+        ? [...nextTargetClient.email_secondarie]
+        : [];
+      const seenEmails = new Set<string>(
+        [mainEmailLower, ...secEmails.map((e) => String(e || '').trim().toLowerCase())].filter(Boolean)
+      );
+      for (const em of candidateEmails) {
+        if (seenEmails.has(em)) continue;
+        if (!nextTargetClient.email) {
+          nextTargetClient.email = em;
+        } else {
+          secEmails.push(em);
+        }
+        seenEmails.add(em);
+      }
+      if (secEmails.length > 0) nextTargetClient.email_secondarie = secEmails;
+    }
+
+    // Aggiorna cliente in store locale & Supabase `clients`
+    if (!Array.isArray(store.clients)) store.clients = [];
+    const cIdx = store.clients.findIndex((c: any) => String(c?.id || '') === newClientId);
+    if (cIdx >= 0) {
+      store.clients[cIdx] = nextTargetClient;
+    } else {
+      store.clients.push(nextTargetClient);
+    }
+    updateClientLocal(newClientId, nextTargetClient);
+
+    // Aggiorna quote in store locale
+    const nowIso = new Date().toISOString();
+    const updatedQuote = {
+      ...quote,
+      client_id: newClientId,
+      clients: nextTargetClient,
+      updated_at: nowIso,
+    };
+    const qIdx = (store.quotes || []).findIndex(
+      (q: any) => String(q?.id || '').toLowerCase() === String(quote.id || '').toLowerCase()
+    );
+    if (qIdx >= 0) {
+      store.quotes[qIdx] = updatedQuote;
+    }
+    saveStore(store);
+
+    // Scrittura ACID su Supabase EU (prima clients, poi quotes, poi gcal_events, poi manual_event_overrides)
+    await upsertClientsToSupabase([nextTargetClient]).catch((e: any) =>
+      console.warn('[reassignEventClient] avviso upsert client:', e?.message || e)
+    );
+    await upsertQuotesToSupabase([updatedQuote]).catch((e: any) =>
+      console.warn('[reassignEventClient] avviso upsert quote:', e?.message || e)
+    );
+
+    const newClientName =
+      [nextTargetClient.nome, nextTargetClient.cognome].filter(Boolean).join(' ').trim() ||
+      'Cliente';
+    const newPartner = String(nextTargetClient.partner || nextTargetClient.sposera_nome || '').trim();
+
+    if (gcalId) {
+      await updateGCalEventFieldsInSupabase(gcalId, {
+        client_id: newClientId,
+        client_nome: newPartner ? `${newClientName} & ${newPartner}` : newClientName,
+        client_cognome: nextTargetClient.cognome || null,
+        client_partner: newPartner || null,
+        client_telefono: nextTargetClient.telefono || null,
+        client_email: nextTargetClient.email || null,
+      }).catch(() => undefined);
+    }
+
+    const existingOverrides: Record<string, ManualEventOverride> =
+      await readManualEventOverridesFromSupabase().catch(() => ({}));
+    const prevOv =
+      existingOverrides[String(quote.id)] ||
+      (gcalId ? existingOverrides[`gcal:${gcalId}`] || existingOverrides[`gcal-ev-${gcalId}`] : undefined);
+
+    const overrideRecord: ManualEventOverride = {
+      entityId: String(quote.id),
+      entityType: 'quote',
+      ...(gcalId ? { gcalId } : {}),
+      clientId: newClientId,
+      ...(prevOv?.sottoTipoEvento ? { sottoTipoEvento: prevOv.sottoTipoEvento } : {}),
+      ...(prevOv?.tipoEvento ? { tipoEvento: prevOv.tipoEvento } : {}),
+      updatedAt: nowIso,
+      updatedBy: 'Direzione TDA',
+    };
+
+    const overridePatch: Record<string, ManualEventOverride> = {
+      [String(quote.id)]: overrideRecord,
+      ...(gcalId ? { [`gcal:${gcalId}`]: overrideRecord, [`gcal-ev-${gcalId}`]: overrideRecord } : {}),
+    };
+
+    await saveManualEventOverridesToSupabase(overridePatch).catch(() => undefined);
+
+    await mutateGCalSyncStateCloud((state) => {
+      state.manualOverrides = { ...(state.manualOverrides || {}), ...overridePatch };
+      const scIdx = (state.clients || []).findIndex((c: any) => String(c?.id || '') === newClientId);
+      if (scIdx >= 0) state.clients[scIdx] = nextTargetClient;
+      else state.clients.push(nextTargetClient);
+
+      for (const ev of state.events || []) {
+        const matchesGcal = Boolean(gcalId && (ev.gcal_id === gcalId || ev.id === `gcal-${gcalId}`));
+        const matchesEntity = ev.tda_entity_id === String(quote.id);
+        if (matchesGcal || matchesEntity) {
+          ev.client_id = newClientId;
+          ev.client_nome = newPartner ? `${newClientName} & ${newPartner}` : newClientName;
+          ev.client_cognome = nextTargetClient.cognome || undefined;
+          ev.client_partner = newPartner || undefined;
+          if (nextTargetClient.email) ev.client_email = nextTargetClient.email;
+          if (nextTargetClient.telefono) ev.client_telefono = nextTargetClient.telefono;
+          ev.has_incomplete_data = false;
+        }
+      }
+    }).catch(() => undefined);
+
+    await persistStoreToCloud().catch(() => undefined);
+    invalidateDataCache();
+    invalidateGCalProjectionCache();
+    invalidateSupabaseDbCache();
+
+    revalidatePath('/admin/eventi');
+    revalidatePath(`/admin/eventi/${quote.id}`);
+    revalidatePath('/admin/clienti');
+    revalidatePath(`/admin/clienti/${newClientId}`);
+    if (oldClientId) revalidatePath(`/admin/clienti/${oldClientId}`);
+    revalidatePath('/admin/statistiche');
+    revalidatePath('/admin/calendario');
+
+    return {
+      success: true,
+      newClientId,
+      newClientName: newPartner ? `${newClientName} & ${newPartner}` : newClientName,
+    };
+  } catch (err: any) {
+    console.error('Errore in reassignEventClientAction:', err);
+    return { success: false, error: err?.message || 'Errore durante la riassociazione del cliente.' };
+  }
+}
+
+/**
+ * Aggiorna manualmente la tipologia/sotto-tipologia dell'evento (es. da "Evento Privato"
+ * a "Matrimonio" o "Battesimo") bloccandola contro futuri sync di Google Calendar.
+ */
+export async function updateEventCategoryAction(input: {
+  quoteId: string;
+  sottoTipoEvento: string;
+}): Promise<{ success: boolean; error?: string; sottoTipoEvento?: string }> {
+  try {
+    await hydrateStoreFromCloud().catch(() => undefined);
+    const quoteId = String(input?.quoteId || '').trim();
+    const sottoTipo = String(input?.sottoTipoEvento || '').trim();
+    const allowedSet = new Set<string>(EVENT_CATEGORY_OPTIONS);
+
+    if (!quoteId || !allowedSet.has(sottoTipo)) {
+      return { success: false, error: 'Tipologia evento non valida.' };
+    }
+
+    const allQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
+    let quote: any =
+      getQuoteLocal(quoteId) ||
+      allQuotes.find((q: any) => String(q?.id || '').toLowerCase() === quoteId.toLowerCase()) ||
+      null;
+    if (!quote) {
+      quote = await findProjectedGCalQuoteById(quoteId).catch(() => null);
+    }
+    if (!quote) {
+      return { success: false, error: 'Evento non trovato.' };
+    }
+
+    const isWedding = sottoTipo === 'Matrimonio';
+    const nextTipoEvento = isWedding ? 'wedding' : 'eventi';
+    const nowIso = new Date().toISOString();
+    const gcalId = String(
+      quote.gcal_id ||
+        (String(quote.id || '').startsWith('gcal-ev-')
+          ? String(quote.id).slice('gcal-ev-'.length)
+          : '')
+    ).trim();
+
+    const updatedQuote = {
+      ...quote,
+      tipo_evento: nextTipoEvento,
+      sotto_tipo_evento: sottoTipo,
+      updated_at: nowIso,
+    };
+
+    const store = getStore();
+    const qIdx = (store.quotes || []).findIndex(
+      (q: any) => String(q?.id || '').toLowerCase() === String(quote.id || '').toLowerCase()
+    );
+    if (qIdx >= 0) {
+      store.quotes[qIdx] = updatedQuote;
+      saveStore(store);
+    }
+
+    await upsertQuotesToSupabase([updatedQuote]).catch((e: any) =>
+      console.warn('[updateEventCategory] avviso upsert quote:', e?.message || e)
+    );
+
+    if (gcalId) {
+      await updateGCalEventFieldsInSupabase(gcalId, {
+        sotto_tipo_evento: sottoTipo,
+        tipo_evento: isWedding ? 'wedding' : quote.location === 'villa_pagodina' ? 'villa_pagodina' : 'privato',
+      }).catch(() => undefined);
+    }
+
+    const existingOverrides: Record<string, ManualEventOverride> =
+      await readManualEventOverridesFromSupabase().catch(() => ({}));
+    const prevOv =
+      existingOverrides[String(quote.id)] ||
+      (gcalId ? existingOverrides[`gcal:${gcalId}`] || existingOverrides[`gcal-ev-${gcalId}`] : undefined);
+
+    const overrideRecord: ManualEventOverride = {
+      entityId: String(quote.id),
+      entityType: 'quote',
+      ...(gcalId ? { gcalId } : {}),
+      ...(prevOv?.clientId ? { clientId: prevOv.clientId } : {}),
+      sottoTipoEvento: sottoTipo,
+      tipoEvento: nextTipoEvento,
+      updatedAt: nowIso,
+      updatedBy: 'Direzione TDA',
+    };
+    const overridePatch: Record<string, ManualEventOverride> = {
+      [String(quote.id)]: overrideRecord,
+      ...(gcalId ? { [`gcal:${gcalId}`]: overrideRecord, [`gcal-ev-${gcalId}`]: overrideRecord } : {}),
+    };
+
+    await saveManualEventOverridesToSupabase(overridePatch).catch(() => undefined);
+
+    await mutateGCalSyncStateCloud((state) => {
+      state.manualOverrides = { ...(state.manualOverrides || {}), ...overridePatch };
+      for (const ev of state.events || []) {
+        const matchesGcal = Boolean(gcalId && (ev.gcal_id === gcalId || ev.id === `gcal-${gcalId}`));
+        const matchesEntity = ev.tda_entity_id === String(quote.id);
+        if (matchesGcal || matchesEntity) {
+          ev.sotto_tipo_evento = sottoTipo;
+          ev.tipo_evento = isWedding
+            ? 'wedding'
+            : ev.location === 'villa_pagodina'
+              ? 'villa_pagodina'
+              : 'privato';
+        }
+      }
+    }).catch(() => undefined);
+
+    await persistStoreToCloud().catch(() => undefined);
+    invalidateDataCache();
+    invalidateGCalProjectionCache();
+    invalidateSupabaseDbCache();
+
+    revalidatePath('/admin/eventi');
+    revalidatePath(`/admin/eventi/${quote.id}`);
+    revalidatePath('/admin/statistiche');
+    revalidatePath('/admin/clienti');
+    revalidatePath('/admin/calendario');
+
+    return { success: true, sottoTipoEvento: sottoTipo };
+  } catch (err: any) {
+    console.error('Errore in updateEventCategoryAction:', err);
+    return { success: false, error: err?.message || 'Errore aggiornamento tipologia evento.' };
   }
 }

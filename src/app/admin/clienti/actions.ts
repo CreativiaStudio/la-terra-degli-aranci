@@ -16,8 +16,15 @@ import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { generateSignature } from '@/lib/crypto';
 import { invalidateDataCache, getQuotesFast } from '@/lib/dataHelper';
 import { getGCalClientsMap, invalidateGCalProjectionCache } from '@/lib/gcalProjection';
+import { normalizePhoneNumber } from '@/lib/calendarSyncEngine';
+import { mutateGCalSyncStateCloud, type ManualEventOverride } from '@/lib/gcalCloudStore';
 import {
+  fetchAllAppointmentsFromSupabase,
   getClientByIdFromSupabase,
+  invalidateSupabaseDbCache,
+  saveManualEventOverridesToSupabase,
+  updateGCalEventFieldsInSupabase,
+  upsertAppointmentsToSupabase,
   upsertClientsToSupabase,
   upsertQuotesToSupabase,
 } from '@/lib/supabaseDb';
@@ -475,5 +482,261 @@ export async function purgeDemoDataAction(): Promise<{
     console.error('Errore in purgeDemoDataAction:', err);
     const message = err instanceof Error && err.message ? err.message : 'Errore inatteso';
     return { success: false, error: message };
+  }
+}
+
+/**
+ * Unisce un profilo cliente duplicato (`sourceClientId`) dentro il profilo
+ * principale (`targetClientId`), spostando tutti gli eventi, gli appuntamenti
+ * e i numeri di telefono/email secondari (caso cambio numero del cliente) con
+ * blocco permanente `manual_event_overrides` contro sovrascritture future.
+ */
+export async function mergeClientIntoTargetAction(input: {
+  sourceClientId: string;
+  targetClientId: string;
+}): Promise<{
+  success: boolean;
+  error?: string;
+  movedQuotesCount?: number;
+  movedAppointmentsCount?: number;
+}> {
+  try {
+    const sourceId = String(input?.sourceClientId || '').trim();
+    const targetId = String(input?.targetClientId || '').trim();
+    if (!sourceId || !targetId || sourceId === targetId) {
+      return { success: false, error: 'Seleziona due profili diversi da unire.' };
+    }
+
+    const [sourceClient, targetClient] = await Promise.all([
+      ensureClientHydratedForMutation(sourceId),
+      ensureClientHydratedForMutation(targetId),
+    ]);
+    if (!sourceClient || !targetClient) {
+      return { success: false, error: 'Uno dei due profili non è stato trovato in rubrica.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const nextTarget: any = { ...targetClient, crm_verified: true, updated_at: nowIso };
+    delete nextTarget.needs_review;
+
+    // 1. Unisci telefoni ed email dal profilo duplicato al profilo principale
+    const mainNormPhone = normalizePhoneNumber(nextTarget.telefono);
+    const secPhones: string[] = Array.isArray(nextTarget.telefoni_secondari)
+      ? [...nextTarget.telefoni_secondari]
+      : [];
+    const seenPhones = new Set<string>(
+      [mainNormPhone, ...secPhones.map((p) => normalizePhoneNumber(p))].filter(Boolean)
+    );
+    const sourcePhoneCandidates = [
+      sourceClient.telefono,
+      ...(Array.isArray(sourceClient.telefoni_secondari) ? sourceClient.telefoni_secondari : []),
+    ];
+    for (const p of sourcePhoneCandidates) {
+      const s = String(p || '').trim();
+      const pn = normalizePhoneNumber(s);
+      if (!pn || seenPhones.has(pn)) continue;
+      if (!nextTarget.telefono) nextTarget.telefono = s;
+      else secPhones.push(pn);
+      seenPhones.add(pn);
+    }
+    if (secPhones.length > 0) nextTarget.telefoni_secondari = secPhones;
+
+    const mainEmail = String(nextTarget.email || '').trim().toLowerCase();
+    const secEmails: string[] = Array.isArray(nextTarget.email_secondarie)
+      ? [...nextTarget.email_secondarie]
+      : [];
+    const seenEmails = new Set<string>(
+      [mainEmail, ...secEmails.map((e) => String(e || '').trim().toLowerCase())].filter(Boolean)
+    );
+    const sourceEmailCandidates = [
+      sourceClient.email,
+      ...(Array.isArray(sourceClient.email_secondarie) ? sourceClient.email_secondarie : []),
+    ];
+    for (const e of sourceEmailCandidates) {
+      const s = String(e || '').trim().toLowerCase();
+      if (!s || !s.includes('@') || seenEmails.has(s)) continue;
+      if (!nextTarget.email) nextTarget.email = s;
+      else secEmails.push(s);
+      seenEmails.add(s);
+    }
+    if (secEmails.length > 0) nextTarget.email_secondarie = secEmails;
+
+    const mergedTags = Array.from(
+      new Set([
+        ...(Array.isArray(nextTarget.tags) ? nextTarget.tags.map(String) : []),
+        ...(Array.isArray(sourceClient.tags) ? sourceClient.tags.map(String) : []),
+      ])
+    ).filter((t) => t !== 'Unito in altro profilo');
+    nextTarget.tags = mergedTags;
+
+    const sourceTags = Array.from(
+      new Set([
+        ...(Array.isArray(sourceClient.tags) ? sourceClient.tags.map(String) : []),
+        'Unito in altro profilo',
+      ])
+    );
+    const nextSource = {
+      ...sourceClient,
+      crm_verified: true,
+      tags: sourceTags,
+      note: [
+        String(sourceClient.note || '').trim(),
+        `[CRM] Unito in ${nextTarget.nome || ''} ${nextTarget.cognome || ''} (${targetId}) il ${nowIso.slice(0, 10)}.`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      updated_at: nowIso,
+    };
+
+    const store = getStore();
+    updateClientLocal(targetId, nextTarget);
+    updateClientLocal(sourceId, nextSource);
+
+    const [allQuotes, sbAppts] = await Promise.all([
+      getQuotesFast().catch(() => getAllQuotesLocal()),
+      fetchAllAppointmentsFromSupabase(true).catch(() => store.appointments || []),
+    ]);
+    const allAppts = Array.isArray(sbAppts) && sbAppts.length > 0 ? sbAppts : store.appointments || [];
+
+    const quotesToMove = allQuotes
+      .filter((q: any) => String(q?.client_id || '') === sourceId)
+      .map((q: any) => ({ ...q, client_id: targetId, clients: nextTarget, updated_at: nowIso }));
+    const apptsToMove = allAppts
+      .filter((a: any) => String(a?.client_id || '') === sourceId)
+      .map((a: any) => ({ ...a, client_id: targetId, updated_at: nowIso }));
+
+    // Aggiorna anche copie locali se presenti
+    for (const q of store.quotes || []) {
+      if (q && String(q.client_id || '') === sourceId) {
+        q.client_id = targetId;
+        q.clients = nextTarget;
+        q.updated_at = nowIso;
+      }
+    }
+    for (const a of store.appointments || []) {
+      if (a && String(a.client_id || '') === sourceId) {
+        a.client_id = targetId;
+        a.updated_at = nowIso;
+      }
+    }
+    saveStore(store);
+
+    await upsertClientsToSupabase([nextTarget, nextSource]).catch((e: any) =>
+      console.warn('[mergeClient] avviso upsert clients:', e?.message || e)
+    );
+    if (quotesToMove.length > 0) {
+      await upsertQuotesToSupabase(quotesToMove).catch((e: any) =>
+        console.warn('[mergeClient] avviso upsert quotes:', e?.message || e)
+      );
+    }
+    if (apptsToMove.length > 0) {
+      await upsertAppointmentsToSupabase(apptsToMove).catch((e: any) =>
+        console.warn('[mergeClient] avviso upsert appointments:', e?.message || e)
+      );
+    }
+
+    const targetDisplayName =
+      [nextTarget.nome, nextTarget.cognome].filter(Boolean).join(' ').trim() || 'Cliente';
+    const targetPartner = String(nextTarget.partner || nextTarget.sposera_nome || '').trim();
+    const overridePatch: Record<string, ManualEventOverride> = {};
+
+    for (const q of quotesToMove) {
+      const gid = String(
+        q.gcal_id || (String(q.id || '').startsWith('gcal-ev-') ? String(q.id).slice(8) : '')
+      ).trim();
+      const ov: ManualEventOverride = {
+        entityId: String(q.id),
+        entityType: 'quote',
+        ...(gid ? { gcalId: gid } : {}),
+        clientId: targetId,
+        updatedAt: nowIso,
+        updatedBy: 'Direzione TDA (Unione CRM)',
+      };
+      overridePatch[String(q.id)] = ov;
+      if (gid) {
+        overridePatch[`gcal:${gid}`] = ov;
+        overridePatch[`gcal-ev-${gid}`] = ov;
+        await updateGCalEventFieldsInSupabase(gid, {
+          client_id: targetId,
+          client_nome: targetPartner ? `${targetDisplayName} & ${targetPartner}` : targetDisplayName,
+          client_cognome: nextTarget.cognome || null,
+          client_partner: targetPartner || null,
+          client_telefono: nextTarget.telefono || null,
+          client_email: nextTarget.email || null,
+        }).catch(() => undefined);
+      }
+    }
+    for (const a of apptsToMove) {
+      const gid = String(
+        (a as any).gcal_id ||
+          (String(a.id || '').startsWith('gcal-appt-') ? String(a.id).slice(10) : '')
+      ).trim();
+      const ov: ManualEventOverride = {
+        entityId: String(a.id),
+        entityType: 'appointment',
+        ...(gid ? { gcalId: gid } : {}),
+        clientId: targetId,
+        updatedAt: nowIso,
+        updatedBy: 'Direzione TDA (Unione CRM)',
+      };
+      overridePatch[String(a.id)] = ov;
+      if (gid) {
+        overridePatch[`gcal:${gid}`] = ov;
+        overridePatch[`gcal-appt-${gid}`] = ov;
+        await updateGCalEventFieldsInSupabase(gid, {
+          client_id: targetId,
+          client_nome: targetPartner ? `${targetDisplayName} & ${targetPartner}` : targetDisplayName,
+          client_cognome: nextTarget.cognome || null,
+          client_partner: targetPartner || null,
+          client_telefono: nextTarget.telefono || null,
+          client_email: nextTarget.email || null,
+        }).catch(() => undefined);
+      }
+    }
+
+    if (Object.keys(overridePatch).length > 0) {
+      await saveManualEventOverridesToSupabase(overridePatch).catch(() => undefined);
+    }
+
+    await mutateGCalSyncStateCloud((state) => {
+      state.manualOverrides = { ...(state.manualOverrides || {}), ...overridePatch };
+      for (let i = 0; i < (state.clients || []).length; i++) {
+        if (String(state.clients[i]?.id || '') === targetId) state.clients[i] = nextTarget;
+        if (String(state.clients[i]?.id || '') === sourceId) state.clients[i] = nextSource;
+      }
+      for (const ev of state.events || []) {
+        if (String(ev?.client_id || '') === sourceId) {
+          ev.client_id = targetId;
+          ev.client_nome = targetPartner ? `${targetDisplayName} & ${targetPartner}` : targetDisplayName;
+          ev.client_cognome = nextTarget.cognome || undefined;
+          ev.client_partner = targetPartner || undefined;
+          if (nextTarget.email) ev.client_email = nextTarget.email;
+          if (nextTarget.telefono) ev.client_telefono = nextTarget.telefono;
+          ev.has_incomplete_data = false;
+        }
+      }
+    }).catch(() => undefined);
+
+    await persistStoreToCloud().catch(() => undefined);
+    invalidateDataCache();
+    invalidateGCalProjectionCache();
+    invalidateSupabaseDbCache();
+
+    revalidateCliente(targetId);
+    revalidateCliente(sourceId);
+    revalidatePath('/admin/eventi');
+    revalidatePath('/admin/statistiche');
+
+    return {
+      success: true,
+      movedQuotesCount: quotesToMove.length,
+      movedAppointmentsCount: apptsToMove.length,
+    };
+  } catch (err: unknown) {
+    console.error('Errore in mergeClientIntoTargetAction:', err);
+    return {
+      success: false,
+      error: err instanceof Error && err.message ? err.message : 'Errore durante unione profili.',
+    };
   }
 }

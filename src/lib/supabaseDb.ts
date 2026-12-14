@@ -6,7 +6,12 @@ import type {
   ServiceTicket,
 } from "./localDb";
 import type { Payment } from "./eventLedger";
-import type { GCalCloudSyncState, GCalSyncAnomaly, GCalSyncLink } from "./gcalCloudStore";
+import type {
+  GCalCloudSyncState,
+  GCalSyncAnomaly,
+  GCalSyncLink,
+  ManualEventOverride,
+} from "./gcalCloudStore";
 import { DEFAULT_UNKNOWN_CLIENT_NAME, formatClientCode, formatEventCode } from "./gcalSmartParser";
 
 /**
@@ -519,10 +524,33 @@ export function mapQuoteToSupabaseRow(quote: any, extended: boolean): Record<str
   };
 }
 
+export function resolveManualOverrideForEvent(
+  overrides: Record<string, ManualEventOverride> | undefined | null,
+  ev: Partial<GoogleCalendarEvent> | null | undefined,
+  fallbackQuoteId?: string
+): ManualEventOverride | undefined {
+  if (!overrides || typeof overrides !== "object") return undefined;
+  const gcalId = String(ev?.gcal_id || ev?.id || "").trim();
+  const candidates = [
+    fallbackQuoteId,
+    ev?.tda_entity_id ? String(ev.tda_entity_id) : "",
+    gcalId ? `gcal:${gcalId}` : "",
+    gcalId ? `gcal-ev-${gcalId}` : "",
+    gcalId ? `gcal-appt-${gcalId}` : "",
+    ev?.id ? String(ev.id) : "",
+    gcalId,
+  ].filter(Boolean) as string[];
+  for (const key of candidates) {
+    if (overrides[key]) return overrides[key];
+  }
+  return undefined;
+}
+
 export function mapGCalEventToQuoteRow(
   ev: GoogleCalendarEvent,
   existingQuote: any | undefined,
-  extended: boolean
+  extended: boolean,
+  manualOverride?: ManualEventOverride
 ): Record<string, any> | null {
   if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") return null;
   const dataEvento = isoDatePart(ev.start);
@@ -530,9 +558,17 @@ export function mapGCalEventToQuoteRow(
 
   const gcalId = String(ev.gcal_id || ev.id || "").trim();
   const quoteId = String(ev.tda_entity_id || existingQuote?.id || `gcal-ev-${gcalId}`);
-  const clientId = String(ev.client_id || existingQuote?.client_id || "").trim() || null;
+  const overrideClientId = String(manualOverride?.clientId || "").trim();
+  const clientId =
+    overrideClientId || String(ev.client_id || existingQuote?.client_id || "").trim() || null;
   const spaceInfo = mapLocationToSpazi(ev.location);
-  const isWedding = ev.tipo_evento === "wedding";
+  const effectiveSottoTipo =
+    String(manualOverride?.sottoTipoEvento || "").trim() ||
+    ev.sotto_tipo_evento ||
+    (ev.tipo_evento === "wedding" ? "Matrimonio" : "Evento Privato");
+  const isWedding = manualOverride?.sottoTipoEvento
+    ? manualOverride.tipoEvento === "wedding" || /matrimon|wedding/i.test(manualOverride.sottoTipoEvento)
+    : ev.tipo_evento === "wedding";
   const isOpzione = ev.event_kind === "opzione" || Boolean(ev.is_verbal_confirmation);
   const isAmici = ev.event_kind === "amici" || Boolean(ev.is_amici);
 
@@ -547,7 +583,15 @@ export function mapGCalEventToQuoteRow(
   const quoteObj = {
     id: quoteId,
     client_id: clientId,
-    tipo_evento: hasCommercialData ? existingQuote.tipo_evento : isWedding ? "wedding" : "eventi",
+    tipo_evento: manualOverride?.sottoTipoEvento
+      ? isWedding
+        ? "wedding"
+        : "eventi"
+      : hasCommercialData
+        ? existingQuote.tipo_evento
+        : isWedding
+          ? "wedding"
+          : "eventi",
     data_evento: dataEvento,
     turno: hasCommercialData && existingQuote.turno ? existingQuote.turno : inferTurnoFromStart(ev.start),
     tipo_esclusiva:
@@ -579,7 +623,7 @@ export function mapGCalEventToQuoteRow(
     calendar_id: ev.calendar_id || null,
     calendar_name: ev.calendar_name || "Segreteria",
     event_kind: ev.event_kind || "evento",
-    sotto_tipo_evento: ev.sotto_tipo_evento || (isWedding ? "Matrimonio" : "Evento Privato"),
+    sotto_tipo_evento: effectiveSottoTipo,
     contract_code: ev.contract_code || null,
     codice_evento: formatEventCode(quoteId, ev.contract_code),
     is_verbal_confirmation: Boolean(ev.is_verbal_confirmation),
@@ -766,7 +810,8 @@ export function mapSupabaseRowToAppointment(row: any): Appointment {
 
 function mapGCalAppointmentToRow(
   ev: GoogleCalendarEvent,
-  existingAppt?: Appointment
+  existingAppt?: Appointment,
+  manualOverride?: ManualEventOverride
 ): Record<string, any> | null {
   if (!ev || ev.event_kind !== "appuntamento") return null;
   const dataAppuntamento = isoDatePart(ev.start);
@@ -774,13 +819,18 @@ function mapGCalAppointmentToRow(
   const gcalId = String(ev.gcal_id || ev.id || "").trim();
   const id = String(ev.tda_entity_id || existingAppt?.id || `gcal-appt-${gcalId}`);
   const todayIso = new Date().toISOString().slice(0, 10);
+  const overrideClientId = String(manualOverride?.clientId || "").trim();
+  const effectiveSottoTipo = manualOverride?.sottoTipoEvento || ev.sotto_tipo_evento;
+  const isWedding = manualOverride?.sottoTipoEvento
+    ? manualOverride.tipoEvento === "wedding" || /matrimon|wedding/i.test(manualOverride.sottoTipoEvento)
+    : ev.tipo_evento === "wedding";
 
   return mapAppointmentToSupabaseRow({
     id,
-    client_id: ev.client_id || existingAppt?.client_id,
+    client_id: overrideClientId || ev.client_id || existingAppt?.client_id,
     gcal_id: gcalId,
-    tipo: ev.tipo_evento === "wedding" ? "wedding" : "privato",
-    sotto_tipo_evento: ev.sotto_tipo_evento,
+    tipo: isWedding ? "wedding" : "privato",
+    sotto_tipo_evento: effectiveSottoTipo,
     nome: ev.client_nome || existingAppt?.nome || DEFAULT_UNKNOWN_CLIENT_NAME,
     cognome: ev.client_cognome || existingAppt?.cognome,
     partnerNome: ev.client_partner || existingAppt?.partnerNome,
@@ -1204,6 +1254,7 @@ export async function readGCalStateFromSupabase(): Promise<GCalCloudSyncState | 
 
     let syncLinks: Record<string, GCalSyncLink> = {};
     let anomalies: GCalSyncAnomaly[] = [];
+    let manualOverrides: Record<string, ManualEventOverride> = {};
     let updatedAt = new Date().toISOString();
 
     for (const m of metaRows as any[]) {
@@ -1211,6 +1262,8 @@ export async function readGCalStateFromSupabase(): Promise<GCalCloudSyncState | 
         syncLinks = m.payload as Record<string, GCalSyncLink>;
       } else if (m.key === "anomalies" && Array.isArray(m.payload)) {
         anomalies = m.payload as GCalSyncAnomaly[];
+      } else if (m.key === MANUAL_OVERRIDES_META_KEY && m.payload && typeof m.payload === "object") {
+        manualOverrides = m.payload as Record<string, ManualEventOverride>;
       }
       if (m.updated_at && String(m.updated_at) > updatedAt) {
         updatedAt = String(m.updated_at);
@@ -1224,6 +1277,7 @@ export async function readGCalStateFromSupabase(): Promise<GCalCloudSyncState | 
       clients,
       syncLinks,
       anomalies,
+      ...(Object.keys(manualOverrides).length > 0 ? { manualOverrides } : {}),
     };
   } catch (err: any) {
     console.warn("[supabaseDb] Errore lettura stato GCal da Supabase:", err?.message || err);
@@ -1261,11 +1315,17 @@ export async function syncGCalStateToSupabase(
   }
 
   // 0. Legge i record esistenti su Supabase per NON sovrascrivere mai dati manuali CRM o prezzi contratto!
-  const [existingClients, existingQuotes, existingAppts] = await Promise.all([
+  const [existingClients, existingQuotes, existingAppts, sbManualOverrides] = await Promise.all([
     caps.hasClientsBase ? fetchAllClientsFromSupabase(true).catch(() => []) : Promise.resolve([]),
     caps.hasQuotesBase ? fetchAllQuotesFromSupabase(true).catch(() => []) : Promise.resolve([]),
     caps.hasAppointmentsTable ? fetchAllAppointmentsFromSupabase(true).catch(() => []) : Promise.resolve([]),
+    caps.hasGCalSyncMetaTable ? readManualEventOverridesFromSupabase().catch(() => ({})) : Promise.resolve({}),
   ]);
+
+  const mergedOverrides: Record<string, ManualEventOverride> = {
+    ...(sbManualOverrides || {}),
+    ...(state.manualOverrides || {}),
+  };
 
   const existingClientById = new Map<string, any>();
   for (const c of existingClients) {
@@ -1360,16 +1420,61 @@ export async function syncGCalStateToSupabase(
     invalidateSupabaseDbCache("clients");
   }
 
+  const validClientIds = new Set<string>([
+    ...Array.from(clientsToUpsertMap.keys()),
+    ...Array.from(existingClientById.keys()),
+  ]);
+
+  const effectiveEvents: GoogleCalendarEvent[] = (state.events || []).map((ev) => {
+    if (!ev || ev.event_kind === "interno") return ev;
+    const gcalId = String(ev.gcal_id || ev.id || "").trim();
+    const fallbackQuoteId = gcalId ? `gcal-ev-${gcalId}` : undefined;
+    const ov = resolveManualOverrideForEvent(mergedOverrides, ev, fallbackQuoteId);
+    if (!ov) return ev;
+
+    const nextClientId =
+      ov.clientId && validClientIds.has(String(ov.clientId)) ? String(ov.clientId) : ev.client_id;
+    const targetClient =
+      nextClientId ? clientsToUpsertMap.get(nextClientId) || existingClientById.get(nextClientId) : null;
+    const nextSottoTipo = ov.sottoTipoEvento || ev.sotto_tipo_evento;
+    const nextTipo = ov.sottoTipoEvento
+      ? ov.tipoEvento === "wedding" || /matrimon|wedding/i.test(ov.sottoTipoEvento)
+        ? "wedding"
+        : "privato"
+      : ev.tipo_evento;
+
+    return {
+      ...ev,
+      client_id: nextClientId,
+      ...(targetClient
+        ? {
+            client_nome: [targetClient.nome, targetClient.cognome].filter(Boolean).join(" ").trim() || ev.client_nome,
+            client_cognome: targetClient.cognome || undefined,
+            client_partner: targetClient.partner || targetClient.sposera_nome || undefined,
+            client_email: targetClient.email || ev.client_email,
+            client_telefono: targetClient.telefono || ev.client_telefono,
+          }
+        : {}),
+      ...(nextSottoTipo ? { sotto_tipo_evento: nextSottoTipo } : {}),
+      ...(nextTipo ? { tipo_evento: nextTipo as GoogleCalendarEvent["tipo_evento"] } : {}),
+    };
+  });
+
   // 2. QUOTES (Eventi confermati, Opzioni, Amici)
   if (caps.hasQuotesBase) {
     const quoteRows: Record<string, any>[] = [];
-    for (const ev of state.events || []) {
+    for (const ev of effectiveEvents) {
       if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") continue;
       const gcalId = String(ev.gcal_id || ev.id || "").trim();
       const prev =
         (ev.tda_entity_id ? existingQuoteById.get(String(ev.tda_entity_id)) : undefined) ||
         existingQuoteById.get(`gcal-ev-${gcalId}`);
-      const row = mapGCalEventToQuoteRow(ev, prev, caps.hasQuotesExtended);
+      const ov = resolveManualOverrideForEvent(mergedOverrides, ev, prev?.id);
+      const safeOv =
+        ov && ov.clientId && !validClientIds.has(String(ov.clientId))
+          ? { ...ov, clientId: undefined }
+          : ov;
+      const row = mapGCalEventToQuoteRow(ev, prev, caps.hasQuotesExtended, safeOv);
       if (row) quoteRows.push(row);
     }
     if (quoteRows.length > 0) {
@@ -1383,13 +1488,18 @@ export async function syncGCalStateToSupabase(
   // 3. APPOINTMENTS (Visite, Call, Definizioni, Assaggi) — se tabella attiva
   if (caps.hasAppointmentsTable) {
     const apptRows: Record<string, any>[] = [];
-    for (const ev of state.events || []) {
+    for (const ev of effectiveEvents) {
       if (!ev || ev.event_kind !== "appuntamento") continue;
       const gcalId = String(ev.gcal_id || ev.id || "").trim();
       const prev =
         (ev.tda_entity_id ? existingApptById.get(String(ev.tda_entity_id)) : undefined) ||
         existingApptById.get(`gcal-appt-${gcalId}`);
-      const row = mapGCalAppointmentToRow(ev, prev);
+      const ov = resolveManualOverrideForEvent(mergedOverrides, ev, prev?.id);
+      const safeOv =
+        ov && ov.clientId && !validClientIds.has(String(ov.clientId))
+          ? { ...ov, clientId: undefined }
+          : ov;
+      const row = mapGCalAppointmentToRow(ev, prev, safeOv);
       if (row) apptRows.push(row);
     }
     if (apptRows.length > 0) {
@@ -1402,20 +1512,35 @@ export async function syncGCalStateToSupabase(
 
   // 4. GCAL_EVENTS (Specchio normalizzato completo di tutti gli eventi GCal) — se tabella attiva
   if (caps.hasGCalEventsTable) {
-    const gcalRows = (state.events || [])
+    const gcalRows = effectiveEvents
       .filter((ev) => ev && (ev.gcal_id || ev.id))
       .map(mapGCalEventToRow);
     const gRes = await upsertRowsInChunks("gcal_events", gcalRows, "gcal_id");
     report.gcalEventsUpserted = gRes.count;
     report.errors.push(...gRes.errors);
 
-    // Rimuove solo righe gcal_events non più presenti sul calendario live (MAI toccare public.clients!)
+    // Archivio Permanente Cumulativo: rimuove solo eventi cancellati DENTRO la finestra attiva [timeMin, timeMax];
+    // gli eventi storici più vecchi di timeMin (-4 anni) RESTANO in Supabase per sempre.
     try {
       const currentGcalIds = new Set(gcalRows.map((r) => String(r.gcal_id)));
-      const dbExisting = await fetchAllRowsPaginated<{ gcal_id: string }>("gcal_events", "gcal_id");
+      const windowMinDate = (
+        state.syncWindowMinIso || new Date(Date.now() - 365 * 4 * 86_400_000).toISOString()
+      ).slice(0, 10);
+      const dbExisting = await fetchAllRowsPaginated<{ gcal_id: string; start_at?: string }>(
+        "gcal_events",
+        "gcal_id,start_at"
+      );
       const staleIds = dbExisting
-        .map((r) => String(r.gcal_id))
-        .filter((gid) => gid && !currentGcalIds.has(gid));
+        .filter((r) => {
+          const gid = String(r.gcal_id || "");
+          if (!gid || currentGcalIds.has(gid)) return false;
+          const rowDate = String(r.start_at || "").slice(0, 10);
+          if (rowDate && rowDate < windowMinDate) {
+            return false; // Storico cumulativo permanente: non cancellare mai eventi precedenti alla finestra!
+          }
+          return true;
+        })
+        .map((r) => String(r.gcal_id));
       if (staleIds.length > 0 && currentGcalIds.size > 0) {
         const supabase = getClient();
         for (let i = 0; i < staleIds.length; i += 200) {
@@ -1430,16 +1555,20 @@ export async function syncGCalStateToSupabase(
     invalidateSupabaseDbCache("gcal_events");
   }
 
-  // 5. GCAL_SYNC_META (syncLinks + anomalies) — se tabella attiva
+  // 5. GCAL_SYNC_META (syncLinks + anomalies + manual_event_overrides) — se tabella attiva
   if (caps.hasGCalSyncMetaTable) {
-    const metaRes = await upsertRowsInChunks(
-      "gcal_sync_meta",
-      [
-        { key: "sync_links", payload: state.syncLinks || {}, updated_at: new Date().toISOString() },
-        { key: "anomalies", payload: state.anomalies || [], updated_at: new Date().toISOString() },
-      ],
-      "key"
-    );
+    const metaRowsToWrite: Array<{ key: string; payload: any; updated_at: string }> = [
+      { key: "sync_links", payload: state.syncLinks || {}, updated_at: new Date().toISOString() },
+      { key: "anomalies", payload: state.anomalies || [], updated_at: new Date().toISOString() },
+    ];
+    if (Object.keys(mergedOverrides).length > 0) {
+      metaRowsToWrite.push({
+        key: MANUAL_OVERRIDES_META_KEY,
+        payload: mergedOverrides,
+        updated_at: new Date().toISOString(),
+      });
+    }
+    const metaRes = await upsertRowsInChunks("gcal_sync_meta", metaRowsToWrite, "key");
     report.metaSaved = metaRes.errors.length === 0;
     report.errors.push(...metaRes.errors);
     invalidateSupabaseDbCache("gcal_sync_meta");
@@ -1505,6 +1634,52 @@ export async function getSupabasePrimaryHealth(): Promise<{
 /* ------------------------------------------------------------------ */
 /* Persistenza JSONB condivisa su `public.gcal_sync_meta` (Note Planner, Coccola) */
 /* ------------------------------------------------------------------ */
+
+export const MANUAL_OVERRIDES_META_KEY = "manual_event_overrides";
+
+export async function readManualEventOverridesFromSupabase(): Promise<
+  Record<string, ManualEventOverride>
+> {
+  const payload = await readMetaPayloadFromSupabase<Record<string, ManualEventOverride>>(
+    MANUAL_OVERRIDES_META_KEY
+  ).catch(() => null);
+  return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {};
+}
+
+export async function saveManualEventOverridesToSupabase(
+  patch: Record<string, ManualEventOverride>
+): Promise<{ ok: boolean; error?: string }> {
+  if (!patch || typeof patch !== "object") return { ok: true };
+  if (!isSupabasePrimaryEnabled()) return { ok: true };
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return { ok: false, error: "gcal_sync_meta_unavailable" };
+
+  const existing = await readManualEventOverridesFromSupabase().catch(() => ({}));
+  const merged = { ...existing, ...patch };
+  return writeMetaPayloadToSupabase(MANUAL_OVERRIDES_META_KEY, merged);
+}
+
+export async function updateGCalEventFieldsInSupabase(
+  gcalId: string,
+  patch: Record<string, any>
+): Promise<{ ok: boolean; error?: string }> {
+  const gid = String(gcalId || "").trim();
+  if (!gid || !isSupabasePrimaryEnabled()) return { ok: true };
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalEventsTable) return { ok: true };
+  try {
+    const supabase = getClient();
+    const { error } = await supabase
+      .from("gcal_events")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("gcal_id", gid);
+    if (error) return { ok: false, error: error.message };
+    invalidateSupabaseDbCache("gcal_events");
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "gcal_events_update_failed" };
+  }
+}
 
 export async function readMetaPayloadFromSupabase<T = Record<string, any>>(
   key: string

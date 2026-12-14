@@ -24,10 +24,14 @@ import {
 } from "@/app/cliente/components/weddingDiaryFields";
 import { recordPaymentAction, cancelPaymentAction } from "@/app/admin/cassa/paymentActions";
 import { savePlannerNoteAction, type PlannerNoteEntry } from "@/app/planner/actions";
+import { EVENT_CATEGORY_OPTIONS } from "@/lib/statisticheEngine";
+import ClientPickerModal, { type PickedCrmClient } from "@/components/admin/ClientPickerModal";
 import {
   rescheduleEventAction,
   updateServiceTicketStatusAction,
   logCoccolaSentAction,
+  reassignEventClientAction,
+  updateEventCategoryAction,
   type CoccolaLogEntry,
   type CoccolaTemplateKey,
 } from "./actions";
@@ -306,6 +310,31 @@ export default function EventRegiaClient({
     router.refresh();
   };
 
+  /* --------------------------- Riassocia Cliente -------------------- */
+  const [reassignOpen, setReassignOpen] = useState(false);
+  const [reassignError, setReassignError] = useState("");
+  const [reassignNotice, setReassignNotice] = useState("");
+
+  const handleConfirmReassign = async (picked: PickedCrmClient, transferContacts: boolean) => {
+    setSaving(true);
+    setReassignError("");
+    const res = await reassignEventClientAction({
+      quoteId: String(quote.id),
+      newClientId: picked.id,
+      transferContacts,
+    });
+    setSaving(false);
+    if (!res.success) {
+      setReassignError(res.error || "Impossibile riassociare l'evento.");
+      return;
+    }
+    setReassignOpen(false);
+    setReassignNotice(
+      `Evento riassociato a ${res.newClientName || picked.nome} e bloccato contro futuri sync GCal.`
+    );
+    router.refresh();
+  };
+
   /* --------------------------- Stampa cucina ------------------------ */
   const printKitchenSheet = () => {
     const rows = [
@@ -393,7 +422,44 @@ export default function EventRegiaClient({
                   👤 Scheda Cliente ({formatClientCode(String(quote.client_id || client.id))})
                 </Link>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setReassignError("");
+                  setReassignOpen(true);
+                }}
+                style={{
+                  fontSize: "0.74rem",
+                  fontWeight: 700,
+                  color: "#1e40af",
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  padding: "0.2rem 0.6rem",
+                  borderRadius: "999px",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+                title="Collega questo evento a un altro cliente esistente del CRM (es. cambio numero o omonimia)"
+              >
+                🔗 Cambia / Riassocia Cliente
+              </button>
             </div>
+            {reassignNotice && (
+              <div
+                style={{
+                  marginTop: "0.55rem",
+                  padding: "0.45rem 0.75rem",
+                  borderRadius: "8px",
+                  background: "#f0fdf4",
+                  border: "1px solid #bbf7d0",
+                  color: "#166534",
+                  fontSize: "0.82rem",
+                  fontWeight: 700,
+                }}
+              >
+                ✅ {reassignNotice}
+              </div>
+            )}
             <h1 style={{ margin: "0.3rem 0 0.4rem", fontFamily: "serif", fontSize: "2rem", color: "#1e1b18" }}>
               {client.nome ?? "Cliente"} {client.cognome ?? ""}
               {(client as any).sposera_nome || (client as any).partner ? (
@@ -775,6 +841,11 @@ export default function EventRegiaClient({
             payments={validPayments}
             plannerNoteEntry={plannerNoteEntry}
             initialCoccolaLogs={initialCoccolaLogs}
+            onOpenReassign={() => {
+              setReassignError("");
+              setReassignOpen(true);
+            }}
+            onCategoryUpdated={() => router.refresh()}
           />
         )}
         {tab === "servizi" && (
@@ -934,6 +1005,20 @@ export default function EventRegiaClient({
           </div>
         </Modal>
       )}
+
+      <ClientPickerModal
+        open={reassignOpen}
+        onClose={() => setReassignOpen(false)}
+        title="🔗 Riassocia Evento a un altro Cliente"
+        subtitle={`Attualmente collegato a: ${[client.nome, client.cognome].filter(Boolean).join(" ") || "Cliente"} (${formatEventCode(String(quote.id ?? ""), (quote as any).contract_code)})`}
+        excludeClientId={String(quote.client_id || client.id || "")}
+        confirmLabel="Collega Evento a questo Cliente"
+        checkboxLabel="Aggiungi telefono/email di questo evento nei contatti secondari del cliente selezionato (così i futuri eventi col nuovo numero si collegheranno in automatico)."
+        noticeText="Associazione bloccata in Direzione: le prossime sincronizzazioni Google Calendar non sovrascriveranno mai questo collegamento."
+        busy={saving}
+        error={reassignError}
+        onConfirm={handleConfirmReassign}
+      />
     </div>
   );
 }
@@ -1079,6 +1164,8 @@ function PanoramicaTab({
   payments,
   plannerNoteEntry,
   initialCoccolaLogs,
+  onOpenReassign,
+  onCategoryUpdated,
 }: {
   quote: Quote;
   client: any;
@@ -1086,10 +1173,38 @@ function PanoramicaTab({
   payments: Payment[];
   plannerNoteEntry: PlannerNoteEntry | null;
   initialCoccolaLogs: CoccolaLogEntry[];
+  onOpenReassign: () => void;
+  onCategoryUpdated: () => void;
 }) {
   const quoteId = String(quote.id ?? "");
   const spazi = Array.isArray((quote as any).spazi_riservati) ? (quote as any).spazi_riservati : [];
   const noteVisita = String((quote as any).note_visita_segreteria ?? "");
+
+  const currentCatLabel = String(
+    (quote as any).sotto_tipo_evento || (quote.tipo_evento === "wedding" ? "Matrimonio" : "Evento Privato")
+  );
+  const [editingCat, setEditingCat] = useState(false);
+  const [selectedCat, setSelectedCat] = useState<string>(currentCatLabel);
+  const [savingCat, setSavingCat] = useState(false);
+  const [catFeedback, setCatFeedback] = useState<string>("");
+
+  const handleSaveCategory = async () => {
+    if (!quoteId || savingCat) return;
+    setSavingCat(true);
+    setCatFeedback("");
+    const res = await updateEventCategoryAction({
+      quoteId,
+      sottoTipoEvento: selectedCat,
+    });
+    setSavingCat(false);
+    if (!res.success) {
+      setCatFeedback(res.error || "Errore aggiornamento tipologia.");
+      return;
+    }
+    setEditingCat(false);
+    setCatFeedback(`Tipologia aggiornata a "${selectedCat}" (bloccata su CRM).`);
+    onCategoryUpdated();
+  };
 
   // Note condivise Wedding Planner (Ilaria Pellegrino <-> Direzione) su Supabase EU
   const [plannerNote, setPlannerNote] = useState(plannerNoteEntry?.note || "");
@@ -1207,13 +1322,103 @@ function PanoramicaTab({
         <InfoRow label="Telefono" value={client.telefono || "—"} />
         <InfoRow label="Codice fiscale / P.IVA" value={(quote as any).codice_fiscale || client.codice_fiscale || (quote as any).partita_iva || "—"} />
         <InfoRow label="Partner / Sposa" value={[client.sposera_nome, client.sposera_cognome].filter(Boolean).join(" ") || "—"} />
+        <div style={{ marginTop: "0.85rem", display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            onClick={onOpenReassign}
+            style={{
+              padding: "0.42rem 0.78rem",
+              borderRadius: "8px",
+              border: "1px solid #bfdbfe",
+              background: "#eff6ff",
+              color: "#1e40af",
+              fontWeight: 700,
+              fontSize: "0.8rem",
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
+            🔗 Cambia / Riassocia Cliente
+          </button>
+          {(quote.client_id || client.id) && (
+            <Link
+              href={`/admin/clienti/${quote.client_id || client.id}`}
+              style={{ fontSize: "0.8rem", color: "#7c3f08", fontWeight: 700, textDecoration: "none" }}
+            >
+              Apri scheda CRM →
+            </Link>
+          )}
+        </div>
       </Panel>
 
       <Panel title="Spazi & Dettagli Evento" icon="🏛️">
         <InfoRow
           label="Tipologia evento"
-          value={String((quote as any).sotto_tipo_evento || (quote.tipo_evento === "wedding" ? "Matrimonio" : "Evento Privato"))}
+          value={
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap", justifyContent: "flex-end" }}>
+              <span>{currentCatLabel}</span>
+              {!editingCat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCat(
+                      (EVENT_CATEGORY_OPTIONS as readonly string[]).includes(currentCatLabel)
+                        ? currentCatLabel
+                        : "Matrimonio"
+                    );
+                    setEditingCat(true);
+                  }}
+                  style={{
+                    fontSize: "0.72rem",
+                    fontWeight: 700,
+                    padding: "0.14rem 0.45rem",
+                    borderRadius: "6px",
+                    border: "1px solid #e2e8f0",
+                    background: "#f8fafc",
+                    color: "#334155",
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  ✏️ Modifica
+                </button>
+              )}
+            </span>
+          }
         />
+        {editingCat && (
+          <div style={{ display: "flex", gap: "0.45rem", alignItems: "center", flexWrap: "wrap", padding: "0.55rem", background: "#faf8f5", borderRadius: "8px", marginTop: "0.4rem", marginBottom: "0.4rem" }}>
+            <select
+              value={selectedCat}
+              onChange={(e) => setSelectedCat(e.target.value)}
+              style={{ ...inputStyle, flex: "1 1 180px", padding: "0.42rem 0.6rem", fontSize: "0.86rem" }}
+            >
+              {EVENT_CATEGORY_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>{opt}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleSaveCategory}
+              disabled={savingCat}
+              style={{ padding: "0.42rem 0.75rem", borderRadius: "7px", border: "none", background: "#16a34a", color: "#fff", fontWeight: 700, fontSize: "0.8rem", cursor: "pointer" }}
+            >
+              {savingCat ? "..." : "Salva"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setEditingCat(false)}
+              style={{ padding: "0.42rem 0.65rem", borderRadius: "7px", border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontWeight: 600, fontSize: "0.8rem", cursor: "pointer" }}
+            >
+              Annulla
+            </button>
+          </div>
+        )}
+        {catFeedback && (
+          <div style={{ fontSize: "0.78rem", color: "#15803d", fontWeight: 700, marginTop: "0.25rem" }}>
+            ✅ {catFeedback}
+          </div>
+        )}
         {(quote as any).rito_nota && <InfoRow label="Cerimonia / Rito" value={String((quote as any).rito_nota)} />}
         {(quote as any).acconto_nota && <InfoRow label="Acconto segnalato" value={String((quote as any).acconto_nota)} />}
         {(quote as any).calendar_name && <InfoRow label="Agenda origine" value={`Google Calendar (${String((quote as any).calendar_name)})`} />}

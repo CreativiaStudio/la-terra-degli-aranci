@@ -13,6 +13,8 @@ import {
   type StatLocationKey,
 } from "@/lib/statisticheEngine";
 
+import ExecutiveStatsView from "@/components/admin/ExecutiveStatsView";
+
 interface StatisticheClientProps {
   bundle: RealStatisticsBundle;
 }
@@ -29,7 +31,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
     ? 2026
     : bundle.anniDisponibili[bundle.anniDisponibili.length - 1] || 2026;
 
-  const [activeTab, setActiveTab] = useState<"operativo" | "yoy" | "conversione" | "spazi">("operativo");
+  const [activeTab, setActiveTab] = useState<"panoramica" | "operativo" | "yoy" | "conversione" | "spazi">("panoramica");
   const [selectedYear, setSelectedYear] = useState<number | "all">(defaultYear);
 
   // Filtri Controllo Operativo
@@ -307,7 +309,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
           </p>
         </div>
 
-        {/* Badge Sola Lettura + Link Calendario */}
+        {/* Badge Archivio Permanente + Link Calendario */}
         <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
           <span
             style={{
@@ -320,7 +322,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
               fontWeight: 700,
             }}
           >
-            🟢 Dati Reali Supabase EU · Aggiornati al {formatDateIt(bundle.referenceDateIso)}
+            🔒 Archivio Permanente · Aggiornato al {formatDateIt(bundle.referenceDateIso)}
           </span>
           <Link
             href="/admin/calendario"
@@ -353,6 +355,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
         }}
       >
         {[
+          { key: "panoramica", label: "✨ Colpo d'Occhio & Trend" },
           { key: "operativo", label: "📊 Controllo Operativo & Registro" },
           { key: "yoy", label: "📈 Confronto Storico YoY (Mese per Mese)" },
           { key: "conversione", label: "🎯 Conversione Visite → Eventi" },
@@ -383,6 +386,27 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
           );
         })}
       </div>
+
+      {/* ===================================================================== */}
+      {/* TAB 0: COLPO D'OCCHIO & TREND DIREZIONE (ROBERTO)                     */}
+      {/* ===================================================================== */}
+      {activeTab === "panoramica" && (
+        <ExecutiveStatsView
+          bundle={bundle}
+          onOpenEventsFilter={(opts) => {
+            setFilterPreset("custom");
+            setShowAllRows(false);
+            setStartDate("");
+            setEndDate("");
+            setStatusFilter("all");
+            setSearchText("");
+            setSelectedYear(opts.year !== undefined ? opts.year : "all");
+            setCategoryFilter(opts.category || "all");
+            setLocationFilter(opts.location || "all");
+            setActiveTab("operativo");
+          }}
+        />
+      )}
 
       {/* ===================================================================== */}
       {/* TAB 1: CONTROLLO OPERATIVO & REGISTRO EVENTI                          */}
@@ -590,7 +614,8 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                   <option value="laurea">🎓 Lauree</option>
                   <option value="compleanno">🎉 Compleanni</option>
                   <option value="corporate">🏢 Aziendali / Corporate</option>
-                  <option value="feste_private">✨ Tutti gli Eventi Privati</option>
+                  <option value="privato">✨ Eventi generici privati (senza dicitura)</option>
+                  <option value="feste_private">🎊 Tutte le Feste &amp; Privati</option>
                 </select>
               </div>
               <div>

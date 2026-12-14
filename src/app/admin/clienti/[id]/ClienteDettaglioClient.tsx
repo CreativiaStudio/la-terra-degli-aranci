@@ -8,11 +8,13 @@ import {
   addClientExperienceAction,
   createEventForClientAction,
   deleteClientExperienceAction,
+  mergeClientIntoTargetAction,
   updateClientAction,
   updateClientPreferencesAction,
   type ClientiFormula,
 } from "../actions";
 import TagEditorModal, { TAG_STYLES } from "../TagEditorModal";
+import ClientPickerModal, { type PickedCrmClient } from "@/components/admin/ClientPickerModal";
 
 /* ------------------------------------------------------------------ */
 /* Tipi esportati (consumati dal Server Component)                     */
@@ -34,6 +36,8 @@ export interface ClienteDetail {
   coniuge: string;
   email: string;
   telefono: string;
+  telefoniSecondari?: string[];
+  emailSecondarie?: string[];
   citta: string;
   provenienza: string;
   professione?: string;
@@ -675,6 +679,8 @@ export default function ClienteDettaglioClient({
   const [ricevimentoOpen, setRicevimentoOpen] = useState(false);
   const [locationOpen, setLocationOpen] = useState(false);
   const [tagsOpen, setTagsOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeError, setMergeError] = useState("");
 
   // Overload Guard: accordion storico (righe snelle, zero fisarmonica di default)
   const [showAltriRicevimenti, setShowAltriRicevimenti] = useState(false);
@@ -842,6 +848,26 @@ export default function ClienteDettaglioClient({
       } else {
         setFeedback({ type: "err", text: res.error || "Impossibile salvare l'anagrafica." });
       }
+    });
+  };
+
+  const handleConfirmMerge = (picked: PickedCrmClient) => {
+    setMergeError("");
+    startTransition(async () => {
+      const res = await mergeClientIntoTargetAction({
+        sourceClientId: picked.id,
+        targetClientId: cliente.id,
+      });
+      if (!res.success) {
+        setMergeError(res.error || "Impossibile unire i due profili.");
+        return;
+      }
+      setMergeOpen(false);
+      setFeedback({
+        type: "ok",
+        text: `Profilo duplicato unito con successo: spostati ${res.movedQuotesCount || 0} eventi e ${res.movedAppointmentsCount || 0} appuntamenti, con recapiti uniti e bloccati contro futuri sync GCal.`,
+      });
+      router.refresh();
     });
   };
 
@@ -1030,6 +1056,26 @@ export default function ClienteDettaglioClient({
               ✉️ {cliente.email}
             </a>
           )}
+          {(cliente.telefoniSecondari || []).map((tel) => (
+            <a
+              key={tel}
+              href={`tel:${tel}`}
+              title="Numero secondario associato"
+              style={{ ...buttonGhost, textDecoration: "none", background: "rgba(255,255,255,0.08)", color: "#f6c177", border: `1px solid #6b6258`, fontSize: "0.8rem" }}
+            >
+              📞 Alt: {tel}
+            </a>
+          ))}
+          {(cliente.emailSecondarie || []).map((em) => (
+            <a
+              key={em}
+              href={`mailto:${em}`}
+              title="Email secondaria associata"
+              style={{ ...buttonGhost, textDecoration: "none", background: "rgba(255,255,255,0.08)", color: "#e2e8f0", border: `1px solid #6b6258`, fontSize: "0.8rem" }}
+            >
+              ✉️ Alt: {em}
+            </a>
+          ))}
         </div>
       </div>
 
@@ -1044,6 +1090,16 @@ export default function ClienteDettaglioClient({
         <a href={contractDirectUrl} style={{ ...buttonGhost, textDecoration: "none" }}>
           ✍️ Emetti Contratto Diretto
         </a>
+        <button
+          type="button"
+          style={{ ...buttonGhost, borderColor: "#bfdbfe", color: "#1e40af", background: "#eff6ff" }}
+          onClick={() => {
+            setMergeError("");
+            setMergeOpen(true);
+          }}
+        >
+          🔗 Unisci Profilo Duplicato
+        </button>
       </div>
 
       {showFeedback}
@@ -1769,6 +1825,20 @@ export default function ClienteDettaglioClient({
           }}
         />
       )}
+
+      {/* Modale Unisci Profilo Duplicato */}
+      <ClientPickerModal
+        open={mergeOpen}
+        onClose={() => setMergeOpen(false)}
+        title="🔗 Unisci Profilo Duplicato in questa Scheda"
+        subtitle={`Seleziona il profilo duplicato da inglobare dentro "${nomeCompleto}". Tutti i suoi eventi, appuntamenti e recapiti verranno trasferiti qui.`}
+        excludeClientId={cliente.id}
+        confirmLabel="Unisci Profilo in questa Scheda"
+        noticeText="I nuovi numeri di telefono e email verranno salvati nei recapiti secondari verificati così i futuri sync GCal agganceranno sempre questo profilo unico."
+        busy={pending}
+        error={mergeError}
+        onConfirm={handleConfirmMerge}
+      />
     </div>
   );
 }
