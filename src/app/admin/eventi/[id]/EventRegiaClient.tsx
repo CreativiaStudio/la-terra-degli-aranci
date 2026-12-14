@@ -530,7 +530,7 @@ export default function EventRegiaClient({
         </div>
 
         {/* KPI */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "1rem", marginTop: "1.6rem" }}>
+        <div className="tda-kpi-grid-compact" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))", gap: "1rem", marginTop: "1.6rem" }}>
           <Kpi label="Concordato" value={formatEuro(ledger.concordato_cents / 100)} accent="#1e1b18" />
           <Kpi label="Incassato Reale" value={formatEuro(ledger.incassato_cents / 100)} accent="#16a34a" />
           <Kpi label="Residuo" value={formatEuro(ledger.residuo_cents / 100)} accent="#e58c2c" />
@@ -869,7 +869,7 @@ export default function EventRegiaClient({
       </header>
 
       {/* ------------------------------- Tabs --------------------------- */}
-      <nav style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "1.4rem" }}>
+      <nav className="tda-sym-tabs" style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "1.4rem" }}>
         {visibleTabs.map((t) => {
           const active = tab === t.key;
           const baseLabel =
@@ -901,7 +901,7 @@ export default function EventRegiaClient({
         })}
       </nav>
 
-      <main style={{ paddingBottom: "3rem" }}>
+      <section aria-label="Contenuto scheda evento" style={{ paddingBottom: "3rem" }}>
         {tab === "panoramica" && (
           <PanoramicaTab
             quote={quote}
@@ -948,7 +948,7 @@ export default function EventRegiaClient({
         )}
         {tab === "diario" && <DiarioTab diary={diary} />}
         {tab === "ospiti" && <OspitiTab guests={guests} quote={quote} onPrint={printKitchenSheet} />}
-      </main>
+      </section>
 
       {/* ------------------------------ Modali -------------------------- */}
       {payOpen && (
@@ -1463,7 +1463,7 @@ function PanoramicaTab({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.2rem" }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1.2rem" }}>
       <Panel title="Anagrafica Clienti" icon="👤">
         <InfoRow label="Nome e cognome" value={`${client.nome ?? "—"} ${client.cognome ?? ""}`} />
         <InfoRow label="Email" value={client.email || "—"} />
@@ -2256,7 +2256,7 @@ function CassaTab({
   const conguaglio = ledger.conguaglio;
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(320px, 1fr) minmax(360px, 1.3fr)", gap: "1.2rem" }}>
+    <div className="tda-sim-layout">
       {/* Piano contrattuale */}
       <Panel title="Piano Contrattuale (Rate Teoriche)" icon="📆">
         {ledger.rate.length > 0 ? (
@@ -2284,7 +2284,7 @@ function CassaTab({
         <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "0.6rem" }}>
           <ActionButton primary onClick={onRegister}>+ Registra Incasso</ActionButton>
         </div>
-        <div style={{ overflowX: "auto" }}>
+        <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.84rem" }}>
             <thead>
               <tr style={{ textAlign: "left", color: "#9a948c", textTransform: "uppercase", fontSize: "0.7rem" }}>
@@ -2344,11 +2344,63 @@ function CassaTab({
             </tbody>
           </table>
         </div>
+        <div className="tda-mobile-only-sm">
+          {payments.length === 0 ? (
+            <div style={{ padding: "1rem", textAlign: "center", color: "#9a948c", fontSize: "0.85rem" }}>
+              Nessun incasso registrato.
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: "0.65rem" }}>
+              {payments.map((p) => {
+                const cancelled = p.stato === "annullato";
+                return (
+                  <div
+                    key={`mob-${p.id}`}
+                    style={{
+                      padding: "0.75rem 0.85rem",
+                      borderRadius: "10px",
+                      border: "1px solid #f0ece5",
+                      background: "#faf8f5",
+                      opacity: cancelled ? 0.55 : 1,
+                      display: "grid",
+                      gap: "0.35rem",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                      <strong style={{ fontSize: "0.86rem" }}>{formatDate(p.data_incasso)}</strong>
+                      <strong style={{ fontSize: "0.95rem", color: "#166534", textDecoration: cancelled ? "line-through" : "none" }}>
+                        {formatEuro(p.importo_cents / 100)}
+                      </strong>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem", flexWrap: "wrap", fontSize: "0.78rem", color: "#514d48" }}>
+                      <span>{METODO_LABELS[p.metodo] ?? p.metodo} · {COMPANY_LABELS[p.incassato_da] ?? p.incassato_da}</span>
+                      <span style={{ fontSize: "0.68rem", fontWeight: 700, padding: "0.12rem 0.45rem", borderRadius: "6px", background: p.natura === "extra" ? "#fef3c7" : "#dbeafe", color: p.natura === "extra" ? "#92400e" : "#1d4ed8" }}>
+                        {p.natura === "extra" ? "🌿 Extra" : "🏛️ Ufficiale"}
+                      </span>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", fontSize: "0.76rem", color: "#78716c" }}>
+                      <span>{cancelled ? `Annullato: ${p.annullato_motivo ?? ""}` : p.note || p.riferimento || "—"}</span>
+                      {!cancelled && (
+                        <button
+                          type="button"
+                          onClick={() => onCancel(p)}
+                          style={{ background: "transparent", border: "1px solid #fca5a5", color: "#b91c1c", borderRadius: "6px", padding: "0.22rem 0.55rem", cursor: "pointer", fontSize: "0.75rem", flexShrink: 0 }}
+                        >
+                          Annulla
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {/* Ripartizione fiscale & societaria */}
         <div style={{ marginTop: "1.5rem", borderTop: "1px solid #f4f0ea", paddingTop: "1.2rem" }}>
           <h4 style={{ margin: "0 0 0.8rem", fontSize: "0.95rem" }}>Ripartizione Fiscale & Societaria</h4>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+          <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
             <CompanyCard
               name="Santo Stefano S.r.l."
               spettanza={ledger.spettanza.santo_stefano}
@@ -2457,7 +2509,7 @@ function CassaTab({
                   </div>
                 </div>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.8rem" }}>
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.8rem" }}>
                   <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#fff", border: "1px solid #bfdbfe" }}>
                     <div style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 800, color: "#2563eb" }}>
                       1. Quota Ufficiale Santo Stefano S.r.l.

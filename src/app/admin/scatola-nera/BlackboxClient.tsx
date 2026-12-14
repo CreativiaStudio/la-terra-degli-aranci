@@ -336,7 +336,7 @@ export default function BlackboxClient({ entries, stats, archiveSummary }: Black
           </button>
         </div>
 
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.9rem" }}>
+        <div className="tda-sym-tabs" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.9rem" }}>
           {PILLS.map((pill) => {
             const active = filter === pill.key;
             return (
@@ -408,11 +408,9 @@ export default function BlackboxClient({ entries, stats, archiveSummary }: Black
                   style={{ borderTop: index === 0 ? "none" : "1px solid #f0ebe5" }}
                 >
                   <div
+                    className="tda-blackbox-row"
                     onClick={() => hasDetails && toggleExpanded(entry.id)}
                     style={{
-                      display: "grid",
-                      gridTemplateColumns: "150px 78px 1fr auto",
-                      gap: "1rem",
                       alignItems: "start",
                       padding: "1rem 1.25rem",
                       cursor: hasDetails ? "pointer" : "default",

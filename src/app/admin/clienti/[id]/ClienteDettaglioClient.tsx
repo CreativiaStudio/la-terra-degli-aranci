@@ -685,6 +685,7 @@ export default function ClienteDettaglioClient({
   // Overload Guard: accordion storico (righe snelle, zero fisarmonica di default)
   const [showAltriRicevimenti, setShowAltriRicevimenti] = useState(false);
   const [showTutteEsperienze, setShowTutteEsperienze] = useState(false);
+  const [expandedMobRowId, setExpandedMobRowId] = useState<string | null>(null);
 
   // Form Nuovo Ricevimento Privato
   const [ricevimentoTipo, setRicevimentoTipo] = useState("Matrimonio");
@@ -1080,7 +1081,7 @@ export default function ClienteDettaglioClient({
       </div>
 
       {/* CTA principali */}
-      <div style={{ display: "flex", gap: "0.7rem", flexWrap: "wrap", marginBottom: "1.6rem" }}>
+      <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.7rem", flexWrap: "wrap", marginBottom: "1.6rem" }}>
         <button type="button" style={buttonPrimary} onClick={() => setRicevimentoOpen(true)}>
           ➕ Nuovo Ricevimento Privato
         </button>
@@ -1106,9 +1107,10 @@ export default function ClienteDettaglioClient({
 
       {/* Metriche LTV */}
       <div
+        className="tda-kpi-grid-compact"
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))",
           gap: "1rem",
           marginBottom: "1.8rem",
         }}
@@ -1146,7 +1148,7 @@ export default function ClienteDettaglioClient({
       </div>
 
       {/* Tab navigation */}
-      <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "1.2rem" }}>
+      <div className="tda-sym-tabs" style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "1.2rem" }}>
         {TABS.map((t) => {
           const active = tab === t.key;
           return (
@@ -1298,7 +1300,8 @@ export default function ClienteDettaglioClient({
                   </button>
 
                   {showAltriRicevimenti && (
-                    <div style={{ marginTop: "0.7rem", overflowX: "auto" }}>
+                    <div style={{ marginTop: "0.7rem" }}>
+                      <div className="tda-desktop-only" style={{ overflowX: "auto" }}>
                       <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
                         <thead>
                           <tr
@@ -1326,39 +1329,94 @@ export default function ClienteDettaglioClient({
                           ))}
                         </tbody>
                       </table>
+                      </div>
+                      <div className="tda-mobile-only">
+                        <div style={{ display: "grid", gap: "0.6rem" }}>
+                          {altriRicevimenti.map((r) => {
+                            const isOpen = expandedMobRowId === `alt-${r.id}`;
+                            return (
+                              <div key={`mob-alt-${r.id}`} style={{ border: `1px solid ${BORDER}`, borderRadius: 10, padding: "0.75rem", background: CREAM, display: "grid", gap: "0.45rem" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                                  <div>
+                                    <div style={{ fontWeight: 800, color: ANTHRACITE, fontSize: "0.9rem" }}>
+                                      {r.tipoEvento === "wedding" ? "💍" : "🎉"} {formatDate(r.data)}
+                                    </div>
+                                    <div style={{ fontSize: "0.76rem", color: "#6a6764" }}>{turnoLabel(r.turno)} · {r.stageLabel}</div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedMobRowId((prev) => (prev === `alt-${r.id}` ? null : `alt-${r.id}`))}
+                                    aria-expanded={isOpen}
+                                    style={{ padding: "0.35rem 0.65rem", borderRadius: 8, border: `1px solid ${BORDER}`, background: isOpen ? ANTHRACITE : "#fff", color: isOpen ? "#fff" : ANTHRACITE, fontSize: "0.74rem", fontWeight: 700, cursor: "pointer" }}
+                                  >
+                                    {isOpen ? "Chiudi ▲" : "Dettagli ▾"}
+                                  </button>
+                                </div>
+                                {isOpen && (
+                                  <div style={{ borderTop: `1px solid ${BORDER}`, paddingTop: "0.5rem", display: "grid", gap: "0.4rem", fontSize: "0.8rem" }}>
+                                    <div><strong>Spazi:</strong> {r.spazi.length > 0 ? r.spazi.join(", ") : r.formula}</div>
+                                    <div><strong>Codice:</strong> {r.codiceTda} · <strong>Concordato:</strong> {formatEuro(r.concordato)} · <strong>Incassato:</strong> {formatEuro(r.incassato)}</div>
+                                    <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", marginTop: "0.2rem" }}>
+                                      <a href={`/admin/eventi/${r.id}`} style={{ padding: "0.42rem 0.7rem", background: ANTHRACITE, color: GOLD, borderRadius: 8, fontSize: "0.78rem", fontWeight: 700, textDecoration: "none" }}>
+                                        🔎 Dettaglio Evento
+                                      </a>
+                                      {!r.isSigned && (
+                                        <a href={r.contractUrl} style={{ padding: "0.42rem 0.7rem", background: "#fff7ed", color: "#c2410c", border: "1px solid #ffedd5", borderRadius: 8, fontSize: "0.78rem", fontWeight: 700, textDecoration: "none" }}>
+                                          ✍️ Contratto
+                                        </a>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
                   )}
                 </div>
               )}
             </>
           ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
-              <thead>
-                <tr
-                  style={{
-                    borderBottom: `2px solid ${BORDER}`,
-                    color: "#78716c",
-                    fontSize: "0.72rem",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.5px",
-                  }}
-                >
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Data</th>
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Turno</th>
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Spazi</th>
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Codice TDA</th>
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Stato</th>
-                  <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Concordato</th>
-                  <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Incassato</th>
-                  <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Azioni</th>
-                </tr>
-              </thead>
-              <tbody>
-                {ricevimenti.map((r) => (
-                  <RicevimentoRow key={r.id} r={r} />
-                ))}
-              </tbody>
-            </table>
+            <>
+              <div className="tda-desktop-only" style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+                <thead>
+                  <tr
+                    style={{
+                      borderBottom: `2px solid ${BORDER}`,
+                      color: "#78716c",
+                      fontSize: "0.72rem",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.5px",
+                    }}
+                  >
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Data</th>
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Turno</th>
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Spazi</th>
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Codice TDA</th>
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Stato</th>
+                    <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Concordato</th>
+                    <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Incassato</th>
+                    <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Azioni</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ricevimenti.map((r) => (
+                    <RicevimentoRow key={r.id} r={r} />
+                  ))}
+                </tbody>
+              </table>
+              </div>
+              <div className="tda-mobile-only">
+                <div style={{ display: "grid", gap: "0.75rem" }}>
+                  {ricevimenti.map((r) => (
+                    <RicevimentoCard key={`mob-rec-${r.id}`} r={r} />
+                  ))}
+                </div>
+              </div>
+            </>
           )}
         </div>
         </div>
@@ -1384,65 +1442,93 @@ export default function ClienteDettaglioClient({
               Nessuna partecipazione registrata. Usa “🥂 Registra Evento Location” per storicizzarla.
             </p>
           ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
-              <thead>
-                <tr
-                  style={{
-                    borderBottom: `2px solid ${BORDER}`,
-                    color: "#78716c",
-                    fontSize: "0.72rem",
-                    textTransform: "uppercase",
-                    letterSpacing: "0.5px",
-                  }}
-                >
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Data</th>
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Titolo Evento</th>
-                  <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Coperti</th>
-                  <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spesa Totale</th>
-                  <th style={{ padding: "0.7rem 0.6rem" }}>Note</th>
-                  <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Azione</th>
-                </tr>
-              </thead>
-              <tbody>
-                {esperienzeVisibili.map((e) => (
-                  <tr key={e.id} style={{ borderBottom: `1px solid #f0eee9`, verticalAlign: "top" }}>
-                    <td style={{ padding: "0.85rem 0.6rem", fontWeight: 700, color: ANTHRACITE, whiteSpace: "nowrap" }}>
-                      {formatDate(e.data)}
-                    </td>
-                    <td style={{ padding: "0.85rem 0.6rem", color: "#514d48" }}>{e.titolo}</td>
-                    <td style={{ padding: "0.85rem 0.6rem", textAlign: "right", fontWeight: 600 }}>
-                      {e.coperti}
-                    </td>
-                    <td style={{ padding: "0.85rem 0.6rem", textAlign: "right", fontWeight: 700, color: AMBER, whiteSpace: "nowrap" }}>
-                      {formatEuro(e.totale_speso)}
-                    </td>
-                    <td style={{ padding: "0.85rem 0.6rem", color: "#6a6764", fontSize: "0.84rem", maxWidth: 260 }}>
-                      {e.note || <span style={{ color: "#c4c0bb" }}>—</span>}
-                    </td>
-                    <td style={{ padding: "0.85rem 0.6rem", textAlign: "right" }}>
-                      <button
-                        type="button"
-                        disabled={pending}
-                        onClick={() => handleDeleteExperience(e.id)}
-                        title="Rimuovi esperienza"
-                        style={{
-                          padding: "0.38rem 0.7rem",
-                          background: "#fff",
-                          color: "#b91c1c",
-                          border: "1px solid #fecaca",
-                          borderRadius: 7,
-                          fontSize: "0.76rem",
-                          fontWeight: 700,
-                          cursor: pending ? "not-allowed" : "pointer",
-                        }}
-                      >
-                        🗑️ Elimina
-                      </button>
-                    </td>
+            <>
+              <div className="tda-desktop-only" style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
+                <thead>
+                  <tr
+                    style={{
+                      borderBottom: `2px solid ${BORDER}`,
+                      color: "#78716c",
+                      fontSize: "0.72rem",
+                      textTransform: "uppercase",
+                      letterSpacing: "0.5px",
+                    }}
+                  >
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Data</th>
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Titolo Evento</th>
+                    <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Coperti</th>
+                    <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spesa Totale</th>
+                    <th style={{ padding: "0.7rem 0.6rem" }}>Note</th>
+                    <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Azione</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {esperienzeVisibili.map((e) => (
+                    <tr key={e.id} style={{ borderBottom: `1px solid #f0eee9`, verticalAlign: "top" }}>
+                      <td style={{ padding: "0.85rem 0.6rem", fontWeight: 700, color: ANTHRACITE, whiteSpace: "nowrap" }}>
+                        {formatDate(e.data)}
+                      </td>
+                      <td style={{ padding: "0.85rem 0.6rem", color: "#514d48" }}>{e.titolo}</td>
+                      <td style={{ padding: "0.85rem 0.6rem", textAlign: "right", fontWeight: 600 }}>
+                        {e.coperti}
+                      </td>
+                      <td style={{ padding: "0.85rem 0.6rem", textAlign: "right", fontWeight: 700, color: AMBER, whiteSpace: "nowrap" }}>
+                        {formatEuro(e.totale_speso)}
+                      </td>
+                      <td style={{ padding: "0.85rem 0.6rem", color: "#6a6764", fontSize: "0.84rem", maxWidth: 260 }}>
+                        {e.note || <span style={{ color: "#c4c0bb" }}>—</span>}
+                      </td>
+                      <td style={{ padding: "0.85rem 0.6rem", textAlign: "right" }}>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => handleDeleteExperience(e.id)}
+                          title="Rimuovi esperienza"
+                          style={{
+                            padding: "0.38rem 0.7rem",
+                            background: "#fff",
+                            color: "#b91c1c",
+                            border: "1px solid #fecaca",
+                            borderRadius: 7,
+                            fontSize: "0.76rem",
+                            fontWeight: 700,
+                            cursor: pending ? "not-allowed" : "pointer",
+                          }}
+                        >
+                          🗑️ Elimina
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              </div>
+              <div className="tda-mobile-only">
+                <div style={{ display: "grid", gap: "0.65rem" }}>
+                  {esperienzeVisibili.map((e) => (
+                    <div key={`mob-exp-${e.id}`} style={{ border: `1px solid ${BORDER}`, borderRadius: 10, padding: "0.75rem", background: CREAM, display: "grid", gap: "0.35rem" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                        <strong style={{ color: ANTHRACITE, fontSize: "0.88rem" }}>{formatDate(e.data)}</strong>
+                        <strong style={{ color: AMBER, fontSize: "0.92rem" }}>{formatEuro(e.totale_speso)}</strong>
+                      </div>
+                      <div style={{ fontSize: "0.84rem", color: "#514d48", fontWeight: 700 }}>{e.titolo}</div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", fontSize: "0.78rem", color: "#6a6764" }}>
+                        <span>{e.coperti} coperti{e.note ? ` · ${e.note}` : ""}</span>
+                        <button
+                          type="button"
+                          disabled={pending}
+                          onClick={() => handleDeleteExperience(e.id)}
+                          style={{ padding: "0.3rem 0.6rem", background: "#fff", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 7, fontSize: "0.74rem", fontWeight: 700, cursor: pending ? "not-allowed" : "pointer" }}
+                        >
+                          🗑️ Elimina
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
           )}
 
           {esperienze.length > 4 && (
@@ -1673,7 +1759,7 @@ export default function ClienteDettaglioClient({
           onClose={() => setRicevimentoOpen(false)}
         >
           <form onSubmit={handleRicevimentoSubmit} style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+            <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
               <label style={labelStyle}>
                 Tipo di ricorrenza
                 <select
@@ -1700,7 +1786,7 @@ export default function ClienteDettaglioClient({
               </label>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+            <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
               <label style={labelStyle}>
                 Turno
                 <select
@@ -1758,7 +1844,7 @@ export default function ClienteDettaglioClient({
               />
             </label>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+            <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
               <label style={labelStyle}>
                 Data
                 <input

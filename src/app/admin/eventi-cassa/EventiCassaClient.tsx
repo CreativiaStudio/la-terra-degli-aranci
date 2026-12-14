@@ -107,7 +107,7 @@ export default function EventiCassaClient({ quotes }: EventiCassaClientProps) {
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(420px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
           gap: "1.5rem",
           marginBottom: "2rem",
         }}
@@ -153,6 +153,7 @@ export default function EventiCassaClient({ quotes }: EventiCassaClientProps) {
           </div>
 
           <div
+            className="tda-mobile-stack-1"
             style={{
               display: "grid",
               gridTemplateColumns: "repeat(2, 1fr)",
@@ -238,6 +239,7 @@ export default function EventiCassaClient({ quotes }: EventiCassaClientProps) {
           </div>
 
           <div
+            className="tda-mobile-stack-1"
             style={{
               display: "grid",
               gridTemplateColumns: "repeat(2, 1fr)",

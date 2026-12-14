@@ -666,6 +666,7 @@ export default function SegreteriaClient({
   const [categoria, setCategoria] = useState<CategoriaFilter>("tutti");
   const [soloOggi, setSoloOggi] = useState(false);
   const [query, setQuery] = useState("");
+  const [visibleCount, setVisibleCount] = useState(25);
   const [editing, setEditing] = useState<Appointment | null>(null);
   const [detailsEditing, setDetailsEditing] = useState<Appointment | null>(null);
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -864,6 +865,7 @@ export default function SegreteriaClient({
 
       {/* Tab di navigazione touch */}
       <div
+        className="tda-sym-tabs"
         style={{
           display: "flex",
           gap: "0.6rem",
@@ -933,9 +935,10 @@ export default function SegreteriaClient({
         <div>
           {/* KPI semplici */}
           <div
+            className="tda-kpi-grid-compact"
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
               gap: "0.85rem",
               marginBottom: "1.3rem",
             }}
@@ -956,7 +959,10 @@ export default function SegreteriaClient({
             <input
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setVisibleCount(25);
+              }}
               placeholder="🔍 Cerca per nome o telefono…"
               aria-label="Cerca appuntamenti"
               style={{
@@ -973,7 +979,7 @@ export default function SegreteriaClient({
             />
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", alignItems: "center" }}>
-              <FilterPill active={soloOggi} onClick={() => setSoloOggi((v) => !v)} tone="orange">
+              <FilterPill active={soloOggi} onClick={() => { setSoloOggi((v) => !v); setVisibleCount(25); }} tone="orange">
                 ☀️ Oggi
               </FilterPill>
 
@@ -987,7 +993,10 @@ export default function SegreteriaClient({
                 <FilterPill
                   key={t.key}
                   active={categoria === t.key}
-                  onClick={() => setCategoria(t.key)}
+                  onClick={() => {
+                    setCategoria(t.key);
+                    setVisibleCount(25);
+                  }}
                   tone="dark"
                 >
                   {t.label}
@@ -1010,7 +1019,7 @@ export default function SegreteriaClient({
 
           {/* Elenco appuntamenti */}
           <div style={{ display: "grid", gap: "0.9rem" }}>
-            {sorted.map((a) => (
+            {sorted.slice(0, visibleCount).map((a) => (
               <AppuntamentoCard
                 key={a.id}
                 appointment={a}
@@ -1023,6 +1032,28 @@ export default function SegreteriaClient({
                 onEditDetails={() => setDetailsEditing(a)}
               />
             ))}
+
+            {sorted.length > visibleCount && (
+              <button
+                type="button"
+                onClick={() => setVisibleCount((c) => c + 25)}
+                style={{
+                  minHeight: "48px",
+                  padding: "0.75rem 1.25rem",
+                  borderRadius: "14px",
+                  border: "1px solid #d6cebf",
+                  background: "#ffffff",
+                  color: "#1e1b18",
+                  fontWeight: 800,
+                  fontSize: "0.95rem",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  boxShadow: "0 4px 12px rgba(0,0,0,0.04)",
+                }}
+              >
+                Mostra altri {Math.min(25, sorted.length - visibleCount)} appuntamenti ({sorted.length - visibleCount} rimanenti) ▾
+              </button>
+            )}
 
             {sorted.length === 0 && (
               <div
@@ -1205,6 +1236,7 @@ function AppuntamentoCard({
   const isTomorrow = a.dataAppuntamento === tomorrowIso;
   const isPast = Boolean(a.dataAppuntamento && a.dataAppuntamento < todayIso);
   const saved = hasPreferences(a);
+  const [mobExpanded, setMobExpanded] = useState(false);
 
   const waMessage = encodeURIComponent(
     `Gentile ${fullName(a)}, le confermiamo il suo appuntamento presso La Terra degli Aranci per ${formatDataBreve(
@@ -1220,13 +1252,10 @@ function AppuntamentoCard({
 
   return (
     <div
+      className="tda-segreteria-card"
       style={{
         ...cardStyle,
         padding: "1.2rem 1.4rem",
-        display: "grid",
-        gridTemplateColumns: "minmax(160px, 0.75fr) minmax(250px, 1.5fr) minmax(190px, 1fr) minmax(220px, auto)",
-        gap: "1.2rem",
-        alignItems: "center",
         borderLeft: isToday ? "6px solid #e58c2c" : "1px solid #efe7db",
         opacity: a.stato === "annullato" ? 0.65 : 1,
       }}
@@ -1338,23 +1367,25 @@ function AppuntamentoCard({
       </div>
 
       {/* Periodo evento + note */}
-      <div style={{ display: "grid", gap: "0.35rem", fontSize: "0.92rem", minWidth: 0 }}>
-        <div>
-          <span style={{ color: "#9a948c", fontSize: "0.75rem", textTransform: "uppercase", fontWeight: 800 }}>
-            Periodo evento
-          </span>
-          <div style={{ fontWeight: 700 }}>📆 {a.dataEventoPresunta || "Da definire"}</div>
-        </div>
-        {a.note && <NoteBlock note={a.note} />}
-        {saved && (
-          <div style={{ color: "#166534", fontWeight: 800, fontSize: "0.82rem" }}>
-            ✅ Preferenze già registrate
+      <div className={mobExpanded ? undefined : "tda-desktop-only"}>
+        <div style={{ display: "grid", gap: "0.35rem", fontSize: "0.92rem", minWidth: 0 }}>
+          <div>
+            <span style={{ color: "#9a948c", fontSize: "0.75rem", textTransform: "uppercase", fontWeight: 800 }}>
+              Periodo evento
+            </span>
+            <div style={{ fontWeight: 700 }}>📆 {a.dataEventoPresunta || "Da definire"}</div>
           </div>
-        )}
+          {a.note && <NoteBlock note={a.note} />}
+          {saved && (
+            <div style={{ color: "#166534", fontWeight: 800, fontSize: "0.82rem" }}>
+              ✅ Preferenze già registrate
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Stato + azioni */}
-      <div style={{ display: "grid", gap: "0.55rem", justifyItems: "stretch", minWidth: "220px" }}>
+      <div className="tda-seg-actions-wrap" style={{ display: "grid", gap: "0.55rem", justifyItems: "stretch", minWidth: "220px" }}>
         <span
           style={{
             ...STATO_STYLE[a.stato],
@@ -1367,49 +1398,6 @@ function AppuntamentoCard({
         >
           {STATO_LABEL[a.stato]}
         </span>
-
-        <button
-          type="button"
-          disabled={pending}
-          onClick={onEditDetails}
-          style={{
-            minHeight: "46px",
-            borderRadius: "12px",
-            border: "1px solid #c9791f",
-            background: "linear-gradient(135deg, #e58c2c 0%, #c9791f 100%)",
-            color: "#fff",
-            fontWeight: 800,
-            fontSize: "0.92rem",
-            cursor: pending ? "wait" : "pointer",
-            fontFamily: "inherit",
-            boxShadow: "0 5px 16px rgba(229,140,44,0.28)",
-          }}
-        >
-          ✏️ Modifica / Sposta
-        </button>
-
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
-          {a.stato !== "confermato" && (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => onStatus(a.id, "confermato")}
-              style={quickBtn("#166534")}
-            >
-              ✅ Conferma
-            </button>
-          )}
-          {a.stato !== "effettuato" && (
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => onStatus(a.id, "effettuato")}
-              style={quickBtn("#5b21b6")}
-            >
-              🟣 Effettuato
-            </button>
-          )}
-        </div>
 
         {/* AZIONE CHIAVE: nessun "Crea Preventivo", solo Preferenze Visita. */}
         <button
@@ -1435,21 +1423,88 @@ function AppuntamentoCard({
 
         <button
           type="button"
-          onClick={onStartTour}
+          className="tda-mobile-only"
+          onClick={() => setMobExpanded((v) => !v)}
+          aria-expanded={mobExpanded}
           style={{
-            minHeight: "48px",
-            borderRadius: "12px",
-            border: "1px solid #cde3d6",
-            background: "#f0fdf4",
-            color: "#166534",
-            fontWeight: 800,
-            fontSize: "0.9rem",
+            minHeight: "42px",
+            borderRadius: "10px",
+            border: "1px solid #d6cebf",
+            background: "#faf7f2",
+            color: "#1e1b18",
+            fontWeight: 700,
+            fontSize: "0.86rem",
             cursor: "pointer",
             fontFamily: "inherit",
           }}
         >
-          🌿 Fai Tour Fotografico con questa Coppia
+          {mobExpanded ? "Nascondi dettagli e azioni ▲" : "Mostra dettagli e azioni ▾"}
         </button>
+
+        <div className={mobExpanded ? undefined : "tda-desktop-only"}>
+          <div style={{ display: "grid", gap: "0.55rem" }}>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={onEditDetails}
+              style={{
+                minHeight: "46px",
+                borderRadius: "12px",
+                border: "1px solid #c9791f",
+                background: "linear-gradient(135deg, #e58c2c 0%, #c9791f 100%)",
+                color: "#fff",
+                fontWeight: 800,
+                fontSize: "0.92rem",
+                cursor: pending ? "wait" : "pointer",
+                fontFamily: "inherit",
+                boxShadow: "0 5px 16px rgba(229,140,44,0.28)",
+              }}
+            >
+              ✏️ Modifica / Sposta
+            </button>
+
+            <div className="tda-sym-grid-2" style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+              {a.stato !== "confermato" && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => onStatus(a.id, "confermato")}
+                  style={quickBtn("#166534")}
+                >
+                  ✅ Conferma
+                </button>
+              )}
+              {a.stato !== "effettuato" && (
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => onStatus(a.id, "effettuato")}
+                  style={quickBtn("#5b21b6")}
+                >
+                  🟣 Effettuato
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onStartTour}
+              style={{
+                minHeight: "48px",
+                borderRadius: "12px",
+                border: "1px solid #cde3d6",
+                background: "#f0fdf4",
+                color: "#166534",
+                fontWeight: 800,
+                fontSize: "0.9rem",
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              🌿 Fai Tour Fotografico con questa Coppia
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -2073,7 +2128,7 @@ function CalendarioDisponibilita({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
           gap: "1.2rem",
           alignItems: "start",
         }}
@@ -2570,7 +2625,7 @@ function TourFotografico({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
           gap: "1.4rem",
         }}
       >

@@ -32,7 +32,11 @@ export default function CatalogoClient() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPhase, setSelectedPhase] = useState<string>("tutte");
   const [selectedCategory, setSelectedCategory] = useState("tutti");
+  const [visibleServices, setVisibleServices] = useState(24);
   const [viewMode, setViewMode] = useState<"table" | "grid">("grid"); // DEFAULT A SCHEDE / CARTE
+  useEffect(() => {
+    setVisibleServices(24);
+  }, [searchQuery, selectedPhase, selectedCategory]);
   const [editingItem, setEditingItem] = useState<ServiceCatalogItem | null>(null);
   const [previewItem, setPreviewItem] = useState<ServiceCatalogItem | null>(null);
   const [isNew, setIsNew] = useState(false);
@@ -489,7 +493,7 @@ export default function CatalogoClient() {
           </p>
         </div>
 
-        <div style={{ display: "flex", gap: "0.55rem", alignItems: "center", flexWrap: "wrap" }}>
+        <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.55rem", alignItems: "center", flexWrap: "wrap" }}>
           <button
             type="button"
             onClick={handleExportExcel}
@@ -671,6 +675,35 @@ export default function CatalogoClient() {
           <span style={{ fontSize: "0.74rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "1px", color: "#8c857e", display: "block", marginBottom: "0.4rem" }}>
             📂 FILTRA PER CATEGORIA
           </span>
+          <div className="tda-mobile-only-sm" style={{ marginBottom: "0.3rem" }}>
+            <select
+              aria-label="Filtra servizi per categoria"
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              style={{
+                width: "100%",
+                padding: "0.6rem 0.85rem",
+                borderRadius: "10px",
+                border: "1px solid #d4c8b8",
+                background: "#faf8f5",
+                color: "#1e1b18",
+                fontSize: "0.88rem",
+                fontWeight: 700,
+                boxSizing: "border-box",
+              }}
+            >
+              <option value="tutti">Tutte le Categorie ({catalog.length})</option>
+              {categories.map((cat) => {
+                const count = catalog.filter((c) => c.categoria === cat).length;
+                return (
+                  <option key={`sel-${cat}`} value={cat}>
+                    {cat} ({count})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+          <div className="tda-desktop-only-sm">
           <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
             <button
               type="button"
@@ -714,6 +747,7 @@ export default function CatalogoClient() {
               );
             })}
           </div>
+          </div>
         </div>
 
       </div>
@@ -738,7 +772,7 @@ export default function CatalogoClient() {
               </tr>
             </thead>
             <tbody>
-              {filteredCatalog.map((s, idx) => {
+              {filteredCatalog.slice(0, visibleServices).map((s, idx) => {
                 const phaseKey: EventPhase = s.fase_evento || "generale";
                 const phaseCfg = PHASE_CONFIG[phaseKey] || PHASE_CONFIG.generale;
                 const margin = calculateVillaMargin(s.prezzo_unitario, s.costo_fornitore);
@@ -1015,8 +1049,9 @@ export default function CatalogoClient() {
         </div>
       ) : (
         /* RENDERING 2: VISTA SCHEDE GRIGLIA FOTO CON BADGE FASI E TASTO SCHERMO SPOSI */
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(320px, 1fr))", gap: "1.4rem", marginBottom: "3rem" }}>
-          {filteredCatalog.map((s) => {
+        <>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))", gap: "1.4rem", marginBottom: "1.5rem" }}>
+          {filteredCatalog.slice(0, visibleServices).map((s) => {
             const isPax = s.unita_misura === "pax";
             const phaseKey: EventPhase = s.fase_evento || "generale";
             const phaseCfg = PHASE_CONFIG[phaseKey] || PHASE_CONFIG.generale;
@@ -1143,6 +1178,28 @@ export default function CatalogoClient() {
             );
           })}
         </div>
+        {filteredCatalog.length > visibleServices && (
+          <div style={{ textAlign: "center", marginBottom: "2.5rem" }}>
+            <button
+              type="button"
+              onClick={() => setVisibleServices((v) => v + 24)}
+              style={{
+                padding: "0.75rem 1.4rem",
+                borderRadius: "12px",
+                border: "1px solid #d6cebf",
+                background: "#ffffff",
+                color: "#1e1b18",
+                fontWeight: 800,
+                fontSize: "0.9rem",
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              Mostra altri {Math.min(24, filteredCatalog.length - visibleServices)} servizi ({filteredCatalog.length - visibleServices} rimanenti) ▾
+            </button>
+          </div>
+        )}
+        </>
       )}
 
       {/* MODALE DI MODIFICA SCHEDA SERVIZIO */}
@@ -1210,7 +1267,7 @@ export default function CatalogoClient() {
                 />
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <div>
                   <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 700, color: "#444", marginBottom: "0.3rem" }}>
                     Prezzo al Pubblico (€) *
@@ -1247,7 +1304,7 @@ export default function CatalogoClient() {
                 </strong>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <div>
                   <label style={{ display: "block", fontSize: "0.82rem", fontWeight: 700, color: "#444", marginBottom: "0.3rem" }}>
                     Categoria

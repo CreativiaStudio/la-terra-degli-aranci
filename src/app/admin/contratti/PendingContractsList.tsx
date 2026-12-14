@@ -569,7 +569,7 @@ export default function PendingContractsList({ initialContracts }: PendingContra
                 💡 <strong>Verifica in-place:</strong> Il cliente ha compilato e inviato il contratto. Controlla i dati anagrafici qui sotto e apporta eventuali correzioni ai refusi prima di apporre la controfirma definitiva.
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <div>
                   <label style={{ ...label, display: "block" }}>Nome Cliente</label>
                   <input
@@ -649,6 +649,7 @@ export default function PendingContractsList({ initialContracts }: PendingContra
               </div>
 
               <div
+                className="tda-mobile-stack-1"
                 style={{
                   background: "#f9f8f6",
                   border: `1px solid ${BORDER}`,

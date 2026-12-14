@@ -143,7 +143,7 @@ export default function SimulatoreClient() {
         </p>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 420px", gap: "2rem", alignItems: "start" }}>
+      <div className="tda-sim-layout">
         {/* Colonna Sinistra: Configurazione & Catalogo 129 */}
         <div>
           {/* Card Parametri Ricevimento Base */}

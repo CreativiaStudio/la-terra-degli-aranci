@@ -343,6 +343,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
 
       {/* NAVIGAZIONE 4 TAB ANALITICHE */}
       <div
+        className="tda-sym-tabs"
         style={{
           display: "flex",
           gap: "0.55rem",
@@ -1318,7 +1319,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
             <p style={{ margin: "0 0 1.2rem 0", fontSize: "0.83rem", color: "#64748b" }}>
               Evidenzia la saturazione di Venerdì, Sabato e Domenica rispetto agli infrasettimanali.
             </p>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: "8px", alignItems: "flex-end", height: "180px", paddingTop: "1rem" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: "8px", alignItems: "flex-end", height: "180px", paddingTop: "1rem" }}>
               {weekdayBreakdown.counts.map((d) => {
                 const h = d.count > 0 ? Math.max(14, Math.round((d.count / weekdayBreakdown.max) * 125)) : 4;
                 return (

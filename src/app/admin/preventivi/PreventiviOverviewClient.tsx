@@ -151,7 +151,7 @@ export default function PreventiviOverviewClient({
             </span>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.2rem" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1.2rem" }}>
             {bozzeVisita.map((bozza) => {
               const client = bozza.clients || {};
               const ospiti = bozza.numero_ospiti || 100;
@@ -294,7 +294,7 @@ export default function PreventiviOverviewClient({
             paddingBottom: "1rem",
           }}
         >
-          <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+          <div className="tda-sym-tabs" style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
             <button type="button" onClick={() => setFilterStatus("tutti")} style={filterTabStyle("tutti")}>
               Tutti ({quotes.length})
             </button>
@@ -323,7 +323,7 @@ export default function PreventiviOverviewClient({
                 borderRadius: "8px",
                 border: "1px solid #cbd5e1",
                 fontSize: "0.88rem",
-                width: "220px",
+                width: "min(100%, 240px)",
               }}
             />
           </div>
@@ -335,7 +335,8 @@ export default function PreventiviOverviewClient({
             Nessun preventivo trovato per i criteri selezionati.
           </div>
         ) : (
-          <div style={{ overflowX: "auto" }}>
+          <>
+          <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr
@@ -716,6 +717,59 @@ export default function PreventiviOverviewClient({
               </tbody>
             </table>
           </div>
+          <div className="tda-mobile-only-sm">
+            <div style={{ display: "grid", gap: "0.75rem" }}>
+              {filteredQuotes.map((quote) => {
+                const isBozzaVisita = quote.status === "bozza_visita" || quote.source === "tablet_segreteria";
+                const isFirmato = quote.status === "firmato";
+                return (
+                  <div
+                    key={`mob-q-${quote.id}`}
+                    style={{
+                      padding: "0.85rem",
+                      borderRadius: "12px",
+                      border: "1px solid #e2e8f0",
+                      background: "#faf8f5",
+                      display: "grid",
+                      gap: "0.4rem",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                      <Link
+                        href={`/admin/clienti/${quote.client_id || quote.clients?.id || quote.id}`}
+                        style={{ textDecoration: "none", color: "#1e1b18", fontWeight: 800, fontSize: "0.95rem" }}
+                      >
+                        {quote.clients?.nome} {quote.clients?.cognome} ↗
+                      </Link>
+                      <strong style={{ fontSize: "0.98rem", color: "#ea580c", whiteSpace: "nowrap" }}>
+                        € {Number(quote.totale_calcolato || 0).toLocaleString("it-IT")}
+                      </strong>
+                    </div>
+                    <div style={{ fontSize: "0.78rem", color: "#64748b" }}>
+                      {quote.tipo_evento === "wedding" ? "💍 Matrimonio" : "🎉 Evento Privato"} ·{" "}
+                      {quote.data_evento ? format(new Date(quote.data_evento), "dd MMM yyyy", { locale: it }) : "Data da concordare"}
+                    </div>
+                    <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", marginTop: "0.2rem" }}>
+                      <Link
+                        href={`/preventivi/${quote.id}`}
+                        target="_blank"
+                        style={{ padding: "0.42rem 0.7rem", borderRadius: "8px", border: "1px solid #dcd7cf", background: "#fff", color: "#1e1b18", fontSize: "0.78rem", fontWeight: 700, textDecoration: "none" }}
+                      >
+                        👁️ Proposta
+                      </Link>
+                      <Link
+                        href={isBozzaVisita ? `/admin/preventivi/nuovo?from_lead=${quote.id}` : `/admin/contratti/converti?quote_id=${quote.id}`}
+                        style={{ padding: "0.42rem 0.7rem", borderRadius: "8px", background: isFirmato ? "#1e1b18" : "#ea580c", color: "#fff", fontSize: "0.78rem", fontWeight: 700, textDecoration: "none" }}
+                      >
+                        {isBozzaVisita ? "🎯 Compila" : isFirmato ? "📄 Contratto" : "✍️ Emetti"}
+                      </Link>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          </>
         )}
       </div>
     </div>

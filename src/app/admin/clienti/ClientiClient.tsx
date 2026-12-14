@@ -372,6 +372,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
   const [error, setError] = useState("");
   const [pending, startTransition] = useTransition();
   const [currentPage, setCurrentPage] = useState(1);
+  const [expandedClientId, setExpandedClientId] = useState<string | null>(null);
   const tableTopRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -567,7 +568,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       </div>
 
       {/* KPI */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "1.2rem", marginBottom: "1.8rem" }}>
+      <div className="tda-kpi-grid-compact" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))", gap: "1.2rem", marginBottom: "1.8rem" }}>
         {kpiCard("Clienti Registrati", String(totalClients), "#e58c2c")}
         {kpiCard("Membri Club TDA", String(clubMembers), "#1e1b18")}
         {kpiCard("Eventi Ripetuti / Fidelizzati", String(repeatClients), "#16a34a")}
@@ -577,15 +578,17 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       {/* Barra superiore */}
       <div className="premium-card" style={{ padding: "1.2rem 1.5rem", marginBottom: "1.6rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "0.85rem", flexWrap: "wrap", flex: "1 1 320px", minWidth: 0 }}>
             <input
               type="text"
               placeholder="🔍 Cerca per nome, email o telefono..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              style={{ padding: "0.7rem 1.2rem", borderRadius: "8px", border: "1px solid #ddd", width: "320px", fontSize: "0.95rem" }}
+              style={{ padding: "0.7rem 1.2rem", borderRadius: "8px", border: "1px solid #ddd", width: "min(100%, 320px)", flex: "1 1 220px", boxSizing: "border-box", fontSize: "0.95rem" }}
             />
-            <label style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.6px", fontWeight: 700, color: "#8a847c" }}>
+            <div className="tda-sym-grid-2" style={{ display: "flex", alignItems: "flex-end", gap: "0.75rem", flexWrap: "wrap" }}>
+            <div style={{ minWidth: 0 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.6px", fontWeight: 700, color: "#8a847c", textAlign: "left" }}>
               Mese evento
               <select
                 value={selectedMonth}
@@ -598,7 +601,9 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                   color: "#514d48",
                   fontSize: "0.9rem",
                   fontWeight: 600,
-                  minWidth: "190px",
+                  width: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
                   cursor: "pointer",
                 }}
               >
@@ -612,7 +617,9 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 ))}
               </select>
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.6px", fontWeight: 700, color: "#8a847c" }}>
+            </div>
+            <div style={{ minWidth: 0 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.6px", fontWeight: 700, color: "#8a847c", textAlign: "left" }}>
               Tipo evento
               <select
                 value={selectedType}
@@ -625,7 +632,9 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                   color: "#514d48",
                   fontSize: "0.9rem",
                   fontWeight: 600,
-                  minWidth: "190px",
+                  width: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
                   cursor: "pointer",
                 }}
               >
@@ -634,7 +643,9 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 <option value="privato">Solo Eventi Privati</option>
               </select>
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.6px", fontWeight: 700, color: "#8a847c" }}>
+            </div>
+            <div style={{ minWidth: 0 }}>
+            <label style={{ display: "flex", flexDirection: "column", gap: "0.2rem", fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.6px", fontWeight: 700, color: "#8a847c", textAlign: "left" }}>
               Fase pratica / Stato
               <select
                 value={selectedStage}
@@ -647,7 +658,9 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                   color: "#514d48",
                   fontSize: "0.9rem",
                   fontWeight: 600,
-                  minWidth: "190px",
+                  width: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
                   cursor: "pointer",
                 }}
               >
@@ -661,9 +674,13 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 <option value="svolto">🏛️ Eventi Svolti / Storico</option>
               </select>
             </label>
+            </div>
+            <div style={{ minWidth: 0 }}>
             <span
               style={{
-                alignSelf: "flex-end",
+                display: "flex",
+                justifyContent: "center",
+                alignItems: "center",
                 padding: "0.62rem 1rem",
                 borderRadius: "8px",
                 background: "#fff7ed",
@@ -671,13 +688,17 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 color: "#c2410c",
                 fontSize: "0.9rem",
                 whiteSpace: "nowrap",
+                boxSizing: "border-box",
+                width: "100%",
               }}
             >
-              Trovati: <strong>{filtered.length}</strong> {filtered.length === 1 ? "cliente" : "clienti"}
+              Trovati: <strong style={{ marginLeft: "4px", marginRight: "4px" }}>{filtered.length}</strong> {filtered.length === 1 ? "cliente" : "clienti"}
             </span>
+            </div>
+            </div>
           </div>
 
-          <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
+          <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
             {hasDemoData && (
               <button
                 type="button"
@@ -723,7 +744,8 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       </div>
 
       {/* Tabella Clienti */}
-      <div ref={tableTopRef} className="premium-card" style={{ padding: "1rem", overflowX: "auto" }}>
+      <div ref={tableTopRef} className="premium-card" style={{ padding: "1rem" }}>
+        <div className="tda-desktop-only" style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
           <thead>
             <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
@@ -1037,6 +1059,184 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
             )}
           </tbody>
         </table>
+        </div>
+
+        {/* Vista Mobile & Tablet (< 1024px): Card compatte espandibili al tocco */}
+        <div className="tda-mobile-only">
+          {paginatedClients.length === 0 ? (
+            <div style={{ padding: "2rem", textAlign: "center", color: "#94a3b8" }}>
+              Nessun cliente trovato con i criteri di ricerca.
+            </div>
+          ) : (
+            <div style={{ display: "grid", gap: "0.75rem" }}>
+              {paginatedClients.map((c) => {
+                const isCardExpanded = expandedClientId === c.id;
+                return (
+                  <div
+                    key={`mob-${c.id}`}
+                    style={{
+                      background: "#faf8f5",
+                      border: "1px solid #e8e2d9",
+                      borderRadius: "14px",
+                      padding: "0.85rem",
+                      display: "grid",
+                      gap: "0.55rem",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem" }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <Link
+                          href={`/admin/clienti/${c.id}`}
+                          prefetch={false}
+                          style={{
+                            fontSize: "0.98rem",
+                            color: c.nome === "Cliente da definire" ? "#9a3412" : "#1e1b18",
+                            fontWeight: 800,
+                            textDecoration: "none",
+                            display: "inline-block",
+                          }}
+                        >
+                          {c.nome} {c.cognome}
+                          {c.partner ? <span style={{ color: "#c2410c" }}> &amp; {c.partner}</span> : null}
+                        </Link>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", marginTop: "0.3rem", alignItems: "center" }}>
+                          {c.codiceCliente && (
+                            <span style={{ fontSize: "0.66rem", fontWeight: 700, color: "#78716c", background: "#f5f5f4", border: "1px solid #e7e5e4", padding: "0.1rem 0.4rem", borderRadius: "6px", fontFamily: "monospace" }}>
+                              {c.codiceCliente}
+                            </span>
+                          )}
+                          {c.nome === "Cliente da definire" && (
+                            <span style={{ fontSize: "0.64rem", fontWeight: 700, color: "#9a3412", background: "#ffedd5", border: "1px solid #fdba74", padding: "0.1rem 0.42rem", borderRadius: "999px" }}>
+                              ⚠️ Da completare
+                            </span>
+                          )}
+                          {c.isDemo && (
+                            <span style={{ background: "#fef3c7", color: "#92400e", border: "1px solid #f59e0b", fontSize: "0.64rem", fontWeight: 800, padding: "0.1rem 0.45rem", borderRadius: "999px" }}>
+                              🎭 DEMO
+                            </span>
+                          )}
+                          {c.isOpenDay && !c.isDemo && (
+                            <span style={{ background: "#ecfdf5", color: "#065f46", border: "1px solid #a7f3d0", fontSize: "0.64rem", fontWeight: 800, padding: "0.1rem 0.45rem", borderRadius: "999px" }}>
+                              💍 OPEN DAY
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setExpandedClientId((prev) => (prev === c.id ? null : c.id))}
+                        aria-expanded={isCardExpanded}
+                        style={{
+                          padding: "0.42rem 0.7rem",
+                          borderRadius: "10px",
+                          border: "1px solid #e2d9cd",
+                          background: isCardExpanded ? "#1e1b18" : "#ffffff",
+                          color: isCardExpanded ? "#ffffff" : "#1e1b18",
+                          fontSize: "0.76rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        {isCardExpanded ? "Chiudi ▲" : "Dettagli ▾"}
+                      </button>
+                    </div>
+
+                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.4rem" }}>
+                      <EventiCell eventi={c.eventi} />
+                      {c.eventi && c.eventi.length > 0 && (
+                        <span style={{ fontSize: "0.72rem", fontWeight: 700, color: "#c2410c", background: "#fff7ed", border: "1px solid #ffedd5", padding: "0.14rem 0.45rem", borderRadius: "999px" }}>
+                          {c.eventiCount} {c.eventiCount === 1 ? "evento" : "eventi"}
+                        </span>
+                      )}
+                    </div>
+
+                    {isCardExpanded && (
+                      <div style={{ borderTop: "1px solid #e8e2d9", paddingTop: "0.6rem", display: "grid", gap: "0.55rem" }}>
+                        <div style={{ fontSize: "0.82rem", color: "#514d48" }}>
+                          {c.email && <div style={{ color: "#6a6764", marginBottom: "0.2rem" }}>✉️ {c.email}</div>}
+                          {c.telefono ? (
+                            <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                              <a href={`tel:${c.telefono}`} style={{ color: "#1e1b18", fontWeight: 700, textDecoration: "none" }}>
+                                📞 {c.telefono}
+                              </a>
+                              <a
+                                href={whatsappHref(c.telefono)}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ padding: "0.2rem 0.55rem", borderRadius: "999px", background: "#25D366", color: "#fff", fontSize: "0.74rem", fontWeight: 700, textDecoration: "none" }}
+                              >
+                                💬 WhatsApp
+                              </a>
+                              {c.hasSignedContract === true && (
+                                <button
+                                  type="button"
+                                  onClick={() => openInvito(c)}
+                                  style={{ padding: "0.2rem 0.55rem", borderRadius: "999px", border: "none", background: "#16a34a", color: "#fff", fontSize: "0.74rem", fontWeight: 700, cursor: "pointer" }}
+                                >
+                                  💬 Invito Nozze WA
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span style={{ color: "#a8a29e" }}>Telefono non disponibile</span>
+                          )}
+                        </div>
+
+                        {c.eventi && c.eventi.length > 0 && (
+                          <div style={{ fontSize: "0.78rem", color: "#57534e" }}>
+                            {getEventTypesSummary(c.eventi) || "Nessun dettaglio"}
+                          </div>
+                        )}
+
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "center" }}>
+                          {c.tags.map((tag) => {
+                            const s = TAG_STYLES[tag] || { bg: "#f5f5f4", color: "#57534e", border: "#e7e5e4" };
+                            return (
+                              <span key={tag} style={{ fontSize: "0.68rem", fontWeight: 700, padding: "0.14rem 0.45rem", borderRadius: "999px", background: s.bg, color: s.color, border: `1px solid ${s.border}` }}>
+                                {tag}
+                              </span>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={() => setTagsCliente(c)}
+                            style={{ fontSize: "0.72rem", fontWeight: 700, padding: "0.16rem 0.5rem", borderRadius: "999px", border: "1px solid #e8e2d9", background: "#fff", color: "#c2410c", cursor: "pointer" }}
+                          >
+                            🏷️ Etichette
+                          </button>
+                        </div>
+
+                        <Link
+                          href={`/admin/clienti/${c.id}`}
+                          prefetch={false}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: "0.4rem",
+                            padding: "0.58rem 0.9rem",
+                            background: "#fff7ed",
+                            color: "#c2410c",
+                            border: "1px solid #ffedd5",
+                            borderRadius: "10px",
+                            fontSize: "0.86rem",
+                            fontWeight: 800,
+                            textDecoration: "none",
+                          }}
+                        >
+                          👤 Apri Scheda CRM 360° →
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {filtered.length > CLIENTS_PAGE_SIZE && (
           <div
@@ -1172,7 +1372,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 </select>
               </label>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.85rem", color: "#514d48", fontWeight: 600 }}>
                   Tipo evento
                   <select
@@ -1197,7 +1397,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 </label>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.85rem", color: "#514d48", fontWeight: 600 }}>
                   Turno
                   <select

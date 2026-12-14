@@ -96,8 +96,8 @@ export default function ProjectBuilderClientePage() {
       </div>
 
       {/* Hero Showcase della Fase Selezionata */}
-      <main style={{ padding: "3rem", maxWidth: "1400px", margin: "0 auto" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: "3rem", alignItems: "center" }}>
+      <main className="tda-portal-main" style={{ padding: "3rem", maxWidth: "1400px", margin: "0 auto" }}>
+        <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: "3rem", alignItems: "center" }}>
           
           {/* Foto HD Grande Patinata */}
           <div style={{ borderRadius: "24px", overflow: "hidden", boxShadow: "0 20px 50px rgba(0,0,0,0.5)", border: "1px solid #3a342e", height: "550px", position: "relative" }}>
@@ -134,7 +134,7 @@ export default function ProjectBuilderClientePage() {
               <h3 style={{ margin: "0 0 1rem 0", fontSize: "1rem", textTransform: "uppercase", letterSpacing: "1.5px", color: "#e58c2c" }}>
                 ? Punti Salienti della Fase
               </h3>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 {activePhase.highlights.map((h, i) => (
                   <div key={i} style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
                     <span style={{ color: "#e58c2c", fontSize: "1.2rem" }}>?</span>

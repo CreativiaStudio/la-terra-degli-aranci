@@ -528,7 +528,7 @@ export default function PresentazioniAdminClient({
               </div>
 
               {/* QR Preview + Azioni */}
-              <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap", width: "min(100%, 380px)" }}>
                 <img
                   src={`/api/admin/presentazioni/qr?slug=${encodeURIComponent(p.slug)}&format=png&size=360`}
                   alt={`QR Code ${p.title}`}
@@ -537,7 +537,7 @@ export default function PresentazioniAdminClient({
                   style={{ borderRadius: "10px", border: "1px solid #e6dfd5", background: "#fff" }}
                 />
 
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", minWidth: "200px" }}>
+                <div className="tda-sym-grid-2" style={{ display: "flex", flexDirection: "column", gap: "0.45rem", flex: "1 1 180px", minWidth: 0 }}>
                   <a
                     href={`/api/admin/presentazioni/qr?slug=${encodeURIComponent(p.slug)}&format=png&download=1`}
                     style={btnPrimarySmall}
@@ -597,7 +597,8 @@ export default function PresentazioniAdminClient({
             Nessuna scansione registrata finora. Appena un cliente inquadra un QR Code dai preventivi apparirà qui in tempo reale.
           </p>
         ) : (
-          <div style={{ overflowX: "auto" }}>
+          <>
+          <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.86rem" }}>
               <thead>
                 <tr style={{ borderBottom: "1px solid #ece7e0", textAlign: "left", color: "#6e6a63" }}>
@@ -646,6 +647,25 @@ export default function PresentazioniAdminClient({
               </tbody>
             </table>
           </div>
+          <div className="tda-mobile-only-sm">
+            <div style={{ display: "grid", gap: "0.55rem" }}>
+              {analytics.recentEvents.slice(0, 30).map((ev, idx) => (
+                <div key={`mob-scan-${ev.timestamp}-${idx}`} style={{ padding: "0.7rem 0.85rem", borderRadius: "10px", border: "1px solid #ece7e0", background: "#faf8f5", display: "grid", gap: "0.25rem", fontSize: "0.82rem" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+                    <strong style={{ color: "#1e1b18" }}>{slugTitleMap[ev.slug] || ev.slug}</strong>
+                    <span style={{ fontSize: "0.72rem", fontWeight: 700, color: ev.source === "qr" ? "#b45309" : "#2d5a27" }}>
+                      {ev.source === "qr" ? "📱 QR" : "🔗 Link"}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", color: "#6e6a63", fontSize: "0.76rem", flexWrap: "wrap", gap: "0.35rem" }}>
+                    <span>{formatDateIt(ev.timestamp)} · {ev.device}</span>
+                    <span>{ev.isUnique ? "✨ Nuova" : "Ritorno"}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          </>
         )}
       </div>
 
@@ -717,7 +737,7 @@ export default function PresentazioniAdminClient({
               <div
                 style={{
                   display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
                   gap: "1rem",
                   marginBottom: "1.5rem",
                 }}

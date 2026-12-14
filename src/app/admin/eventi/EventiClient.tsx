@@ -155,6 +155,7 @@ export default function EventiClient({ events }: EventiClientProps) {
   const [tipo, setTipo] = useState<TipoFilter>("tutti");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
+  const [visibleCount, setVisibleCount] = useState(30);
 
   const indexed = useMemo(() => events.map((e) => ({ e, hay: buildHaystack(e) })), [events]);
 
@@ -267,9 +268,10 @@ export default function EventiClient({ events }: EventiClientProps) {
 
       {/* KPI */}
       <div
+        className="tda-kpi-grid-compact"
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))",
           gap: "0.8rem",
           marginBottom: "1.4rem",
         }}
@@ -289,13 +291,16 @@ export default function EventiClient({ events }: EventiClientProps) {
         <input
           type="search"
           value={query}
-          onChange={(ev) => setQuery(ev.target.value)}
+          onChange={(ev) => {
+            setQuery(ev.target.value);
+            setVisibleCount(30);
+          }}
           placeholder="🔍 Cerca per nome, cognome, partner/sposa, telefono, email, codice TDA, note, spazi…"
           aria-label="Ricerca eventi"
           style={{ ...inputStyle, width: "100%", fontSize: "1rem", padding: "0.8rem 1rem", boxSizing: "border-box" }}
         />
 
-        <div role="tablist" aria-label="Tipo evento" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+        <div role="tablist" aria-label="Tipo evento" className="tda-sym-tabs" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
           {tabs.map((t) => {
             const active = tipo === t.key;
             return (
@@ -304,7 +309,10 @@ export default function EventiClient({ events }: EventiClientProps) {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setTipo(t.key)}
+                onClick={() => {
+                  setTipo(t.key);
+                  setVisibleCount(30);
+                }}
                 style={{
                   cursor: "pointer",
                   padding: "0.6rem 1.1rem",
@@ -347,7 +355,7 @@ export default function EventiClient({ events }: EventiClientProps) {
             A data
             <input type="date" value={dateTo} min={dateFrom || undefined} onChange={(ev) => setDateTo(ev.target.value)} style={inputStyle} />
           </label>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+          <div className="tda-sym-tabs" style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", width: "100%" }}>
             {DATE_PRESETS.map((p) => {
               const active = activePreset === p.key && p.key !== "reset";
               return (
@@ -377,9 +385,30 @@ export default function EventiClient({ events }: EventiClientProps) {
 
       {/* Elenco */}
       <div style={{ display: "grid", gap: "0.8rem" }}>
-        {filtered.map((e) => (
+        {filtered.slice(0, visibleCount).map((e) => (
           <EventoCard key={e.id} e={e} />
         ))}
+
+        {filtered.length > visibleCount && (
+          <button
+            type="button"
+            onClick={() => setVisibleCount((c) => c + 30)}
+            style={{
+              minHeight: "46px",
+              padding: "0.75rem 1.25rem",
+              borderRadius: "12px",
+              border: "1px solid #d6cebf",
+              background: "#ffffff",
+              color: "#1e1b18",
+              fontWeight: 800,
+              fontSize: "0.92rem",
+              cursor: "pointer",
+              fontFamily: "inherit",
+            }}
+          >
+            Mostra altri {Math.min(30, filtered.length - visibleCount)} eventi ({filtered.length - visibleCount} rimanenti) ▾
+          </button>
+        )}
 
         {filtered.length === 0 && (
           <div
@@ -419,13 +448,10 @@ function EventoCard({ e }: { e: EventoRow }) {
 
   return (
     <div
+      className="tda-eventi-row"
       style={{
         ...cardStyle,
         padding: "1.1rem 1.3rem",
-        display: "grid",
-        gridTemplateColumns: "minmax(240px, 1.4fr) minmax(200px, 1fr) minmax(220px, 1.1fr) auto",
-        gap: "1.2rem",
-        alignItems: "center",
         color: "#2c2a27",
       }}
     >

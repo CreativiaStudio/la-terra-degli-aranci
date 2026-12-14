@@ -35,6 +35,7 @@ export default function SegreteriaLayout({
     >
       {/* Top Header iPad */}
       <header
+        className="tda-portal-header"
         style={{
           background: "#ffffff",
           borderBottom: "1px solid #e5dfd5",
@@ -46,6 +47,8 @@ export default function SegreteriaLayout({
           top: 0,
           zIndex: 50,
           boxShadow: "0 2px 12px rgba(0,0,0,0.04)",
+          flexWrap: "wrap",
+          gap: "0.75rem",
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "1.2rem" }}>
@@ -81,8 +84,9 @@ export default function SegreteriaLayout({
         </div>
 
         {/* Badge di Sicurezza & Controlli Operatore */}
-        <div style={{ display: "flex", alignItems: "center", gap: "1.2rem" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
           <div
+            className="tda-hide-mobile"
             style={{
               display: "flex",
               alignItems: "center",
@@ -101,6 +105,7 @@ export default function SegreteriaLayout({
           </div>
 
           <div
+            className="tda-hide-mobile"
             style={{
               display: "flex",
               alignItems: "center",
@@ -139,7 +144,7 @@ export default function SegreteriaLayout({
       </header>
 
       {/* Main Container */}
-      <main style={{ flex: 1, padding: "1.8rem 2rem", maxWidth: "1400px", margin: "0 auto", width: "100%", boxSizing: "border-box" }}>
+      <main className="tda-portal-main" style={{ flex: 1, padding: "1.8rem 2rem", maxWidth: "1400px", margin: "0 auto", width: "100%", boxSizing: "border-box" }}>
         {children}
       </main>
 

@@ -120,13 +120,15 @@ export default function ClientPortalWrapper({
     <div style={{ minHeight: "100vh", background: "linear-gradient(180deg, #fbf9f5 0%, #f6f1e9 100%)", color: "#2c2a27", fontFamily: "'Outfit', sans-serif" }}>
       
       {/* Top Header Bar */}
-      <header style={{
+      <header className="tda-portal-header" style={{
         background: "#ffffff",
         borderBottom: "1px solid #eae2d6",
         padding: "1.2rem 2.5rem",
         display: "flex",
         justifyContent: "space-between",
         alignItems: "center",
+        flexWrap: "wrap",
+        gap: "0.75rem",
         position: "sticky",
         top: 0,
         zIndex: 50,
@@ -150,7 +152,7 @@ export default function ClientPortalWrapper({
         </div>
 
         {/* Controls: Language Switcher & Exit */}
-        <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
           <div style={{ display: "flex", background: "#f3ede3", padding: "3px", borderRadius: "20px", border: "1px solid #e2d7c7" }}>
             <button
               type="button"
@@ -215,10 +217,10 @@ export default function ClientPortalWrapper({
       </header>
 
       {/* Main Container */}
-      <main style={{ maxWidth: "1100px", margin: "0 auto", padding: "2.5rem 1.5rem" }}>
+      <main className="tda-portal-main" style={{ maxWidth: "1100px", margin: "0 auto", padding: "2.5rem 1.5rem" }}>
 
         {/* Welcome Hero Banner */}
-        <div style={{
+        <div className="tda-portal-hero" style={{
           background: "linear-gradient(135deg, #1e1b18 0%, #3a342e 100%)",
           color: "#ffffff",
           borderRadius: "22px",
@@ -256,7 +258,7 @@ export default function ClientPortalWrapper({
 
           {/* Countdown Badge */}
           {daysLeft !== null && daysLeft > 0 && !isHistorical && (
-            <div style={{
+            <div className="tda-portal-countdown" style={{
               position: "absolute",
               right: "3rem",
               top: "50%",
@@ -326,7 +328,7 @@ export default function ClientPortalWrapper({
                 : "Benvenuti a La Terra degli Aranci! La vostra data è attualmente bloccata in opzione. Il Wedding Diary è già attivo e accessibile: raccontateci i vostri gusti, gli spazi che amate e le vostre idee già prima della visita o della firma contrattuale. Solo dopo la firma si sbloccheranno le sezioni strettamente contabili e operative (disposizione definitiva dei tavoli e piano acconti)."}
             </p>
 
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.8rem", alignItems: "center" }}>
+            <div className="tda-sym-grid-2" style={{ display: "flex", flexWrap: "wrap", gap: "0.8rem", alignItems: "center" }}>
               <a
                 href={contractUrl || "#"}
                 style={{
@@ -461,7 +463,7 @@ export default function ClientPortalWrapper({
             <>
               {/* Livello 1: Categorie (Solo per eventi attivi firmati) */}
               {showTwoLevelMenu && (
-                <div style={{
+                <div className="tda-sym-tabs" style={{
                   display: "flex",
                   gap: "1.5rem",
                   marginBottom: "1rem",
@@ -508,7 +510,7 @@ export default function ClientPortalWrapper({
 
               {/* Livello 2: Tab Specifici */}
               <div 
-                className="tab-nav"
+                className="tab-nav tda-sym-tabs"
                 style={{
                   display: "flex",
                   flexWrap: "wrap",
@@ -518,12 +520,6 @@ export default function ClientPortalWrapper({
                   paddingBottom: showTwoLevelMenu ? "0" : "1.2rem",
                 }}
               >
-                <style>{`
-                  .tab-nav button {
-                    white-space: nowrap !important;
-                    flex-shrink: 0 !important;
-                  }
-                `}</style>
 
                 {/* --- AMMINISTRAZIONE --- */}
                 {(!showTwoLevelMenu || activeCategory === "admin") && (
@@ -591,14 +587,14 @@ export default function ClientPortalWrapper({
                 )}
 
                 {/* --- ECOSISTEMA ARANCI / GLOBALI --- */}
-                {(!showTwoLevelMenu || activeCategory === "ecosistema" || activeCategory === "organizzazione") && !isHistorical && (
+                {(!showTwoLevelMenu || activeCategory === "organizzazione") && !isHistorical && (
                   <button
                     onClick={() => setActiveTab("concierge")}
                     style={{
                       padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
                       background: activeTab === "concierge" ? "#1e1b18" : (showTwoLevelMenu ? "#fdfbf7" : "transparent"),
                       color: activeTab === "concierge" ? "#ffffff" : "#6a6764", transition: "all 0.2s",
-                      display: activeCategory === "ecosistema" ? "none" : "block" // Nascondo in ecosistema se lo mostro in organizzazione per non duplicare
+                      display: "block"
                     }}
                   >
                     🎫 {isEng ? "Requests & Tickets" : "Richieste & Ticket"}

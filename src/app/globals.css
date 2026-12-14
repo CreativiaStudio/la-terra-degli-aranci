@@ -434,3 +434,246 @@ input:read-only {
     text-align: center;
   }
 }
+
+/* ==================================================================
+   Design System Responsive & Simmetria Cross-Page
+   ================================================================== */
+.tda-mobile-only {
+  display: none;
+}
+.tda-desktop-only {
+  display: block;
+}
+.tda-mobile-only-sm {
+  display: none;
+}
+.tda-desktop-only-sm {
+  display: block;
+}
+.tda-cal-events-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 0.5rem;
+}
+.tda-cal-month-nav,
+.tda-cal-summary-pills,
+.tda-cal-legend-pills,
+.tda-cal-day-date-row,
+.tda-cal-day-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.tda-segreteria-card {
+  display: grid;
+  grid-template-columns: minmax(160px, 0.75fr) minmax(250px, 1.5fr) minmax(190px, 1fr) minmax(220px, auto);
+  gap: 1.2rem;
+  align-items: center;
+}
+.tda-blackbox-row {
+  display: grid;
+  grid-template-columns: 150px 78px 1fr auto;
+  gap: 0.75rem;
+  align-items: center;
+}
+.tda-eventi-row {
+  display: grid;
+  grid-template-columns: minmax(240px, 1.4fr) minmax(200px, 1fr) minmax(220px, 1.1fr) auto;
+  gap: 1rem;
+  align-items: center;
+}
+.tda-sim-layout {
+  display: grid;
+  grid-template-columns: 1fr 420px;
+  gap: 2rem;
+  align-items: start;
+}
+
+@media (max-width: 1023px) {
+  .tda-mobile-only {
+    display: block !important;
+  }
+  .tda-desktop-only {
+    display: none !important;
+  }
+  .tda-sym-tabs {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.45rem !important;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .tda-sym-tabs > button,
+  .tda-sym-tabs > a {
+    width: 100%;
+    min-width: 0 !important;
+    justify-content: center !important;
+    text-align: center !important;
+    white-space: normal !important;
+    line-height: 1.25;
+  }
+  .tda-sym-tabs > *:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .tda-segreteria-card,
+  .tda-eventi-row,
+  .tda-sim-layout {
+    grid-template-columns: 1fr !important;
+    gap: 0.85rem !important;
+  }
+  .tda-seg-actions-wrap {
+    min-width: 0 !important;
+    width: 100%;
+  }
+  .tda-blackbox-row {
+    grid-template-columns: 1fr !important;
+    gap: 0.45rem !important;
+    align-items: stretch !important;
+  }
+}
+
+@media (max-width: 767px) {
+  .tda-mobile-only-sm {
+    display: block !important;
+  }
+  .tda-desktop-only-sm {
+    display: none !important;
+  }
+  .tda-hide-mobile {
+    display: none !important;
+  }
+  .tda-mobile-stack-1 {
+    grid-template-columns: 1fr !important;
+  }
+  .tda-kpi-grid-compact {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.55rem !important;
+  }
+  .tda-kpi-grid-compact > *:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .tda-sym-grid-2 {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.45rem !important;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .tda-sym-grid-2 > button,
+  .tda-sym-grid-2 > a,
+  .tda-sym-grid-2 > select,
+  .tda-sym-grid-2 > div {
+    width: 100%;
+    min-width: 0 !important;
+    justify-content: center !important;
+    text-align: center !important;
+  }
+  .tda-sym-grid-2 > *:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .tda-role-switcher {
+    bottom: 0.65rem !important;
+    right: 0.65rem !important;
+  }
+  .tda-role-switcher-btn {
+    padding: 0.45rem 0.72rem !important;
+    font-size: 0.76rem !important;
+  }
+  .tda-portal-header {
+    padding: 0.75rem 0.9rem !important;
+    gap: 0.55rem !important;
+    flex-wrap: wrap !important;
+  }
+  .tda-portal-main {
+    padding: 1rem 0.75rem 5rem !important;
+  }
+  .tda-portal-hero {
+    padding: 1.35rem 1.1rem !important;
+    margin-bottom: 1.25rem !important;
+    border-radius: 16px !important;
+  }
+  .tda-portal-hero h2 {
+    font-size: 1.65rem !important;
+  }
+  .tda-portal-countdown {
+    position: static !important;
+    transform: none !important;
+    margin-top: 1rem !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    padding: 0.95rem 1rem !important;
+  }
+  .tda-cal-month-nav {
+    display: grid !important;
+    grid-template-columns: repeat(6, minmax(0, 1fr)) !important;
+    gap: 0.4rem !important;
+    width: 100%;
+  }
+  .tda-cal-month-nav > button:first-child {
+    grid-column: span 3;
+    justify-content: center;
+  }
+  .tda-cal-month-nav > div {
+    grid-column: span 3;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+  }
+  .tda-cal-month-nav > select {
+    grid-column: span 3;
+    width: 100%;
+    min-width: 0;
+  }
+  .tda-cal-summary-pills,
+  .tda-cal-legend-pills,
+  .tda-cal-events-legend {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.4rem !important;
+    width: 100%;
+  }
+  .tda-cal-summary-pills > span:first-child {
+    grid-column: 1 / -1;
+  }
+  .tda-cal-summary-pills > span:not(:first-child),
+  .tda-cal-legend-pills > span,
+  .tda-cal-events-legend > div {
+    justify-content: center;
+    text-align: center;
+  }
+  .tda-cal-events-legend > *:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .tda-cal-day-nav {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+    gap: 0.45rem !important;
+    width: 100%;
+  }
+  .tda-cal-day-date-row {
+    display: grid !important;
+    grid-template-columns: 44px minmax(0, 1fr) 44px !important;
+    gap: 0.4rem !important;
+    width: 100%;
+  }
+  .tda-cal-day-date-row > input {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    text-align: center;
+  }
+  .tda-cal-day-quick-row {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0.4rem !important;
+    width: 100%;
+  }
+  .tda-cal-day-quick-row > a,
+  .tda-cal-day-quick-row > button:nth-child(3) {
+    grid-column: 1 / -1;
+    width: 100%;
+    text-align: center;
+    justify-content: center;
+    box-sizing: border-box;
+  }
+}

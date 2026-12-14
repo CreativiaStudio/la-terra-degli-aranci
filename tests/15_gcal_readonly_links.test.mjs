@@ -414,4 +414,40 @@ test("calendarEventStyle distinguishes Wedding, Battesimo, Comunione, Laurea, 18
   assert.match(cssSrc, /max-width:\s*767px/);
   assert.match(cssSrc, /\.tda-cal-mobile-month/);
   assert.match(cssSrc, /\.tda-cal-desktop-grid/);
+  assert.match(cssSrc, /\.tda-sym-tabs/);
+  assert.match(cssSrc, /\.tda-sym-grid-2/);
+
+  const rootLayoutSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/layout.tsx"),
+    "utf8"
+  );
+  assert.match(rootLayoutSrc, /export const viewport:\s*Viewport/);
+
+  const clientiSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/clienti/ClientiClient.tsx"),
+    "utf8"
+  );
+  assert.match(clientiSrc, /expandedClientId/);
+  assert.match(clientiSrc, /tda-mobile-only/);
+
+  const eventRegiaSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/eventi/[id]/EventRegiaClient.tsx"),
+    "utf8"
+  );
+  assert.doesNotMatch(eventRegiaSrc, /<main[\s>]/);
+  assert.match(eventRegiaSrc, /tda-sym-tabs/);
+
+  const clientPortalSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/cliente/ClientPortalWrapper.tsx"),
+    "utf8"
+  );
+  assert.match(clientPortalSrc, /tda-portal-header/);
+  assert.match(clientPortalSrc, /tda-sym-tabs/);
+
+  const segreteriaSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/segreteria/SegreteriaClient.tsx"),
+    "utf8"
+  );
+  assert.match(segreteriaSrc, /tda-segreteria-card/);
+  assert.match(segreteriaSrc, /tda-sym-tabs/);
 });

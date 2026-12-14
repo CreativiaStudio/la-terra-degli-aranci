@@ -825,7 +825,7 @@ export default function BlogApprovalAdminPage() {
               </div>
 
               <div style={{ padding: "1.3rem 1.8rem", background: "#faf8f5", borderTop: "1px solid #e8e2d9", display: "flex", gap: "0.8rem", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
-                <div style={{ display: "flex", gap: "0.6rem" }}>
+                <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.6rem" }}>
                   <button
                     type="button"
                     onClick={() => handleOpenPreview(p)}

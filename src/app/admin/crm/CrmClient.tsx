@@ -372,13 +372,15 @@ export default function CrmClient({
       </div>
 
       {/* Tabella Clienti CRM */}
-      <div className="premium-card" style={{ padding: "1rem", background: "#ffffff", borderRadius: "16px", border: "1px solid #e8e2d8", boxShadow: "0 4px 16px rgba(0,0,0,0.03)", overflowX: "auto" }}>
+      <div className="premium-card" style={{ padding: "1rem", background: "#ffffff", borderRadius: "16px", border: "1px solid #e8e2d8", boxShadow: "0 4px 16px rgba(0,0,0,0.03)" }}>
         {filteredClients.length === 0 ? (
           <div style={{ textAlign: "center", padding: "3rem 1rem", color: "#64748b" }}>
             <span style={{ fontSize: "2rem" }}>👥</span>
             <div style={{ fontWeight: 700, color: "#1e1b18", marginTop: "0.5rem" }}>Nessun contatto corrisponde ai filtri di ricerca</div>
           </div>
         ) : (
+          <>
+          <div className="tda-desktop-only" style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
             <thead>
               <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.74rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
@@ -535,6 +537,84 @@ export default function CrmClient({
               ))}
             </tbody>
           </table>
+          </div>
+          <div className="tda-mobile-only">
+            <div style={{ display: "grid", gap: "0.75rem" }}>
+              {filteredClients.map((c) => (
+                <div
+                  key={`mob-crm-${c.id}`}
+                  style={{
+                    background: "#faf8f5",
+                    border: "1px solid #e8e2d8",
+                    borderRadius: "14px",
+                    padding: "0.85rem",
+                    display: "grid",
+                    gap: "0.45rem",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 800, fontSize: "0.95rem", color: "#1e1b18" }}>
+                        {c.nome} {c.cognome} {c.sposa_nome ? `& ${c.sposa_nome} ${c.sposa_cognome}` : ""}
+                      </div>
+                      <div style={{ fontSize: "0.76rem", color: "#514d48", marginTop: "0.15rem" }}>
+                        <span style={{ color: "#e58c2c", fontWeight: 700 }}>
+                          {c.tipo_evento === "wedding" ? "💍 Wedding" : "🎉 Privato"} ({c.n_ospiti} Pax)
+                        </span>{" "}
+                        · 📅 {c.data_evento ? safeFormatDate(c.data_evento, "dd MMM yyyy") : "Da definire"}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        padding: "0.2rem 0.55rem",
+                        borderRadius: "16px",
+                        fontSize: "0.7rem",
+                        fontWeight: 800,
+                        whiteSpace: "nowrap",
+                        background: c.status === "firmato" ? "#f0fdf4" : c.status === "openday_lead" ? "#ecfdf5" : "#fff7ed",
+                        color: c.status === "firmato" ? "#15803d" : c.status === "openday_lead" ? "#047857" : "#c2410c",
+                        border: `1px solid ${c.status === "firmato" ? "#bbf7d0" : c.status === "openday_lead" ? "#a7f3d0" : "#ffedd5"}`,
+                      }}
+                    >
+                      {c.status === "firmato"
+                        ? "✍️ FIRMATO"
+                        : c.status === "openday_lead"
+                        ? `💍 DIARIO ${c.wedding_diary?.progress || 0}%`
+                        : "📋 IN VISITA"}
+                    </span>
+                  </div>
+                  {(c.email || c.telefono) && (
+                    <div style={{ fontSize: "0.78rem", color: "#6a6764", display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                      {c.telefono && (
+                        <a href={`https://wa.me/${c.telefono.replace(/[^0-9]/g, "")}`} target="_blank" rel="noreferrer" style={{ color: "#16a34a", fontWeight: 700, textDecoration: "none" }}>
+                          📱 {c.telefono}
+                        </a>
+                      )}
+                      {c.email && <span>{c.email}</span>}
+                    </div>
+                  )}
+                  <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                    <a
+                      href={`/admin/project-builder/roberto?session=${c.id}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ padding: "0.42rem 0.7rem", background: "#1e1b18", color: "#fff", borderRadius: "8px", fontSize: "0.78rem", fontWeight: 700, textDecoration: "none" }}
+                    >
+                      💼 Roberto
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedClient(c)}
+                      style={{ padding: "0.42rem 0.75rem", background: "#fff", color: "#1e1b18", border: "1px solid #cbd5e1", borderRadius: "8px", fontSize: "0.78rem", fontWeight: 700, cursor: "pointer" }}
+                    >
+                      👁️ Scheda 360°
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+          </>
         )}
       </div>
 
@@ -650,7 +730,7 @@ export default function CrmClient({
             </div>
 
             {/* Grid 2 Colonne Informazioni */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1.5rem" }}>
               {/* Colonna Sinistra: Anagrafica & Note Direzionali */}
               <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
                 {/* 1. Dati di Contatto & Origine */}

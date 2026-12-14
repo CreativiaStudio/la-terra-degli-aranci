@@ -1781,6 +1781,7 @@ export default function CalendarioClient({
   );
   const [activeFilter, setActiveFilter] = useState<string>("tutti");
   const [locationFilter, setLocationFilter] = useState<LocationKey>("tutte");
+  const [expandedMobileDays, setExpandedMobileDays] = useState<Record<string, boolean>>({});
   const [eventsList, setEventsList] = useState<CalendarEvent[]>(() =>
     buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents, localAppointments)
   );
@@ -2927,7 +2928,7 @@ export default function CalendarioClient({
             {/* Riga 1: Navigazione Google Calendar (Oggi · ‹ · › · Mese · Anno) + Filtri rapidi + Vista */}
             <div className="tda-cal-controls-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.65rem" }}>
               {/* Navigatore Mese stile Google Calendar */}
-              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+              <div className="tda-cal-month-nav" style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                 <button
                   type="button"
                   onClick={handleGoToday}
@@ -3111,7 +3112,7 @@ export default function CalendarioClient({
 
             {/* Riga 2: Colpo d'occhio mensile istantaneo + legenda cromatica netta */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", borderTop: "1px solid #f0ece4", paddingTop: "0.45rem", fontSize: "0.76rem" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+              <div className="tda-cal-summary-pills" style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                 <span style={{ fontWeight: 800, color: "#544e45", textTransform: "capitalize" }}>
                   {format(currentMonth, "MMMM yyyy", { locale: it })}:
                 </span>
@@ -3128,7 +3129,7 @@ export default function CalendarioClient({
                   🔴 {monthFullDays} pieni
                 </span>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap", fontWeight: 800, fontSize: "0.7rem" }}>
+              <div className="tda-cal-legend-pills" style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap", fontWeight: 800, fontSize: "0.7rem" }}>
                 <span style={{ background: TDA_CONFIRMED_BG, color: TDA_CONFIRMED_TEXT, padding: "2px 8px", borderRadius: "999px" }}>
                   🟠 TDA Confermato
                 </span>
@@ -3641,6 +3642,10 @@ export default function CalendarioClient({
               <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
                 {mobileDaysWithEvents.map(({ day, plan, events: dayEventsFiltered }) => {
                   const st = DAY_STATE_STYLE[plan.state];
+                  const isDayExpanded =
+                    expandedMobileDays[plan.iso] !== undefined
+                      ? expandedMobileDays[plan.iso]
+                      : selectedDayIso === plan.iso;
                   return (
                     <div
                       key={`mob-agenda-${plan.iso}`}
@@ -3652,15 +3657,22 @@ export default function CalendarioClient({
                         padding: "0.75rem",
                         display: "flex",
                         flexDirection: "column",
-                        gap: "0.5rem",
+                        gap: isDayExpanded ? "0.5rem" : 0,
                         boxShadow: "0 4px 12px rgba(0,0,0,0.025)",
                       }}
                     >
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
                         <button
                           type="button"
-                          onClick={() => selectSpecificDay(plan.iso, true)}
+                          onClick={() =>
+                            setExpandedMobileDays((prev) => ({
+                              ...prev,
+                              [plan.iso]: !isDayExpanded,
+                            }))
+                          }
+                          aria-expanded={isDayExpanded}
                           style={{
+                            flex: 1,
                             background: "transparent",
                             border: "none",
                             padding: 0,
@@ -3670,8 +3682,11 @@ export default function CalendarioClient({
                             minWidth: 0,
                           }}
                         >
-                          <div style={{ fontSize: "0.94rem", fontWeight: 800, color: "#1e1b18", textTransform: "capitalize", fontFamily: "Georgia, serif" }}>
-                            {format(day, "EEEE d MMMM", { locale: it })}
+                          <div style={{ fontSize: "0.94rem", fontWeight: 800, color: "#1e1b18", textTransform: "capitalize", fontFamily: "Georgia, serif", display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                            <span>{format(day, "EEEE d MMMM", { locale: it })}</span>
+                            <span style={{ fontSize: "0.7rem", padding: "1px 7px", borderRadius: "999px", background: "#f5f0e8", color: "#544e45", fontFamily: "sans-serif", fontWeight: 800 }}>
+                              {dayEventsFiltered.length} {isDayExpanded ? "▲" : "▾"}
+                            </span>
                           </div>
                           <div style={{ fontSize: "0.7rem", fontWeight: 700, color: st.chipText }}>
                             {plan.tdaSummary}{plan.pagodinaState !== "libera" ? ` · VP: ${plan.pagodinaSummary}` : ""}
@@ -3697,6 +3712,7 @@ export default function CalendarioClient({
                         </button>
                       </div>
 
+                      {isDayExpanded && (
                       <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
                         {dayEventsFiltered.map((evt) => {
                           const isInternal = Boolean(evt.isInternalMemo);
@@ -3821,6 +3837,7 @@ export default function CalendarioClient({
                           );
                         })}
                       </div>
+                      )}
                     </div>
                   );
                 })}
@@ -4212,145 +4229,150 @@ export default function CalendarioClient({
               </div>
 
               <div className="tda-cal-day-nav" style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  onClick={() => stepSelectedDay(-1, dayIso)}
-                  aria-label="Giorno precedente"
-                  title="Giorno precedente"
-                  style={{
-                    padding: "0.42rem 0.65rem",
-                    borderRadius: "9px",
-                    border: "1px solid #d4c8b8",
-                    background: "#faf8f5",
-                    color: "#1e1b18",
-                    fontSize: "0.86rem",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                  }}
-                >
-                  ‹
-                </button>
-                <input
-                  type="date"
-                  aria-label="Seleziona giorno specifico"
-                  value={dayIso}
-                  onChange={(e) => selectSpecificDay(e.target.value)}
-                  style={{
-                    padding: "0.4rem 0.65rem",
-                    borderRadius: "9px",
-                    border: "1px solid #d4c8b8",
-                    background: "#ffffff",
-                    color: "#1e1b18",
-                    fontSize: "0.84rem",
-                    fontWeight: 800,
-                    fontFamily: "inherit",
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => stepSelectedDay(1, dayIso)}
-                  aria-label="Giorno successivo"
-                  title="Giorno successivo"
-                  style={{
-                    padding: "0.42rem 0.65rem",
-                    borderRadius: "9px",
-                    border: "1px solid #d4c8b8",
-                    background: "#faf8f5",
-                    color: "#1e1b18",
-                    fontSize: "0.86rem",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                  }}
-                >
-                  ›
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectSpecificDay(todayIsoStr)}
-                  style={{
-                    padding: "0.42rem 0.72rem",
-                    borderRadius: "9px",
-                    border: "1px solid #d4c8b8",
-                    background: dayIso === todayIsoStr ? "#1e1b18" : "#ffffff",
-                    color: dayIso === todayIsoStr ? "#ffffff" : "#544e45",
-                    fontSize: "0.78rem",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                >
-                  Oggi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => selectSpecificDay(tomorrowIsoStr)}
-                  style={{
-                    padding: "0.42rem 0.72rem",
-                    borderRadius: "9px",
-                    border: "1px solid #d4c8b8",
-                    background: dayIso === tomorrowIsoStr ? "#1e1b18" : "#ffffff",
-                    color: dayIso === tomorrowIsoStr ? "#ffffff" : "#544e45",
-                    fontSize: "0.78rem",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                >
-                  Domani
-                </button>
-
-                {!gcalWriteEnabled ? (
-                  <a
-                    href={buildGoogleCalendarDayUrl({
-                      date: dayIso,
-                      accountEmail: gcalAccountEmail,
-                    })}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleOpenGoogleCalendar(
-                        buildGoogleCalendarDayUrl({
-                          date: dayIso,
-                          accountEmail: gcalAccountEmail,
-                        }),
-                        `📅 Aperto il ${format(safeDayDate, "dd/MM/yyyy")} su Google Calendar.`
-                      );
-                    }}
-                    style={{
-                      padding: "0.42rem 0.78rem",
-                      borderRadius: "9px",
-                      background: "#eff6ff",
-                      border: "1px solid #bfdbfe",
-                      color: "#1d4ed8",
-                      fontSize: "0.78rem",
-                      fontWeight: 800,
-                      textDecoration: "none",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    📅 Apri giorno su Google Calendar
-                  </a>
-                ) : (
+                <div className="tda-cal-day-date-row">
                   <button
                     type="button"
-                    onClick={() => handleChooseSlot({ iso: dayIso, formula: "esclusiva" })}
+                    onClick={() => stepSelectedDay(-1, dayIso)}
+                    aria-label="Giorno precedente"
+                    title="Giorno precedente"
                     style={{
-                      padding: "0.42rem 0.78rem",
+                      padding: "0.42rem 0.65rem",
                       borderRadius: "9px",
-                      background: "#fff7ed",
-                      border: `1px solid ${TDA_CONFIRMED_BORDER}`,
-                      color: TDA_SOFT_TEXT,
+                      border: "1px solid #d4c8b8",
+                      background: "#faf8f5",
+                      color: "#1e1b18",
+                      fontSize: "0.86rem",
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ‹
+                  </button>
+                  <input
+                    type="date"
+                    aria-label="Seleziona giorno specifico"
+                    value={dayIso}
+                    onChange={(e) => selectSpecificDay(e.target.value)}
+                    style={{
+                      padding: "0.4rem 0.65rem",
+                      borderRadius: "9px",
+                      border: "1px solid #d4c8b8",
+                      background: "#ffffff",
+                      color: "#1e1b18",
+                      fontSize: "0.84rem",
+                      fontWeight: 800,
+                      fontFamily: "inherit",
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => stepSelectedDay(1, dayIso)}
+                    aria-label="Giorno successivo"
+                    title="Giorno successivo"
+                    style={{
+                      padding: "0.42rem 0.65rem",
+                      borderRadius: "9px",
+                      border: "1px solid #d4c8b8",
+                      background: "#faf8f5",
+                      color: "#1e1b18",
+                      fontSize: "0.86rem",
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    ›
+                  </button>
+                </div>
+
+                <div className="tda-cal-day-quick-row">
+                  <button
+                    type="button"
+                    onClick={() => selectSpecificDay(todayIsoStr)}
+                    style={{
+                      padding: "0.42rem 0.72rem",
+                      borderRadius: "9px",
+                      border: "1px solid #d4c8b8",
+                      background: dayIso === todayIsoStr ? "#1e1b18" : "#ffffff",
+                      color: dayIso === todayIsoStr ? "#ffffff" : "#544e45",
                       fontSize: "0.78rem",
                       fontWeight: 800,
                       cursor: "pointer",
                       fontFamily: "inherit",
-                      whiteSpace: "nowrap",
                     }}
                   >
-                    ＋ Blocca su TDA
+                    Oggi
                   </button>
-                )}
+                  <button
+                    type="button"
+                    onClick={() => selectSpecificDay(tomorrowIsoStr)}
+                    style={{
+                      padding: "0.42rem 0.72rem",
+                      borderRadius: "9px",
+                      border: "1px solid #d4c8b8",
+                      background: dayIso === tomorrowIsoStr ? "#1e1b18" : "#ffffff",
+                      color: dayIso === tomorrowIsoStr ? "#ffffff" : "#544e45",
+                      fontSize: "0.78rem",
+                      fontWeight: 800,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    Domani
+                  </button>
+
+                  {!gcalWriteEnabled ? (
+                    <a
+                      href={buildGoogleCalendarDayUrl({
+                        date: dayIso,
+                        accountEmail: gcalAccountEmail,
+                      })}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleOpenGoogleCalendar(
+                          buildGoogleCalendarDayUrl({
+                            date: dayIso,
+                            accountEmail: gcalAccountEmail,
+                          }),
+                          `📅 Aperto il ${format(safeDayDate, "dd/MM/yyyy")} su Google Calendar.`
+                        );
+                      }}
+                      style={{
+                        padding: "0.42rem 0.78rem",
+                        borderRadius: "9px",
+                        background: "#eff6ff",
+                        border: "1px solid #bfdbfe",
+                        color: "#1d4ed8",
+                        fontSize: "0.78rem",
+                        fontWeight: 800,
+                        textDecoration: "none",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      📅 Apri giorno su Google Calendar
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleChooseSlot({ iso: dayIso, formula: "esclusiva" })}
+                      style={{
+                        padding: "0.42rem 0.78rem",
+                        borderRadius: "9px",
+                        background: "#fff7ed",
+                        border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                        color: TDA_SOFT_TEXT,
+                        fontSize: "0.78rem",
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      ＋ Blocca su TDA
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -4503,7 +4525,7 @@ export default function CalendarioClient({
           </span>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+        <div className="tda-cal-events-legend" style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
           {EVENT_TYPE_LEGEND.map((cat) => (
             <div
               key={cat.key}
@@ -4949,7 +4971,7 @@ export default function CalendarioClient({
               )}
 
               {/* Riga 1: Data Evento & Orario */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <div>
                   <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
                     Data Evento / Appuntamento:
@@ -4978,7 +5000,7 @@ export default function CalendarioClient({
               </div>
 
               {/* Riga 2: Tipologia & Assegnazione Sale */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <div>
                   <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
                     Tipologia Evento:
@@ -5507,7 +5529,7 @@ export default function CalendarioClient({
                 <input id="opt-nome" type="text" value={optNome} onChange={(e) => setOptNome(e.target.value)} placeholder="Es. De Luca & Russo" style={MODAL_INPUT} />
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.8rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.8rem" }}>
                 <div>
                   <label htmlFor="opt-tel" style={MODAL_LABEL}>Telefono *</label>
                   <input id="opt-tel" type="tel" inputMode="tel" autoComplete="tel" value={optTelefono} onChange={(e) => setOptTelefono(e.target.value)} placeholder="+39 333 1234567" style={MODAL_INPUT} />

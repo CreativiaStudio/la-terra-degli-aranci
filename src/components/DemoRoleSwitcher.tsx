@@ -22,7 +22,7 @@ const ROLES: RoleOption[] = [
     icon: "🏛️",
     user: "admin",
     pass: "Roberto2026!",
-    dest: "/admin",
+    dest: "/admin/calendario",
     accent: "#e58c2c",
   },
   {
@@ -136,6 +136,7 @@ export default function DemoRoleSwitcher() {
   return (
     <aside
       aria-label="Demo Role Switcher"
+      className="tda-role-switcher"
       style={{
         position: "fixed",
         bottom: "1rem",
@@ -147,6 +148,7 @@ export default function DemoRoleSwitcher() {
       {minimized ? (
         <button
           type="button"
+          className="tda-role-switcher-btn"
           onClick={() => setMinimized(false)}
           style={{
             background: "rgba(30, 27, 24, 0.95)",
@@ -168,7 +170,7 @@ export default function DemoRoleSwitcher() {
           onMouseLeave={(e) => (e.currentTarget.style.transform = "scale(1)")}
         >
           <span style={{ fontSize: "1.1rem" }}>🎭</span>
-          <span>Simulatore Ruoli</span>
+          <span className="tda-hide-mobile">Simulatore Ruoli</span>
           <span
             style={{
               background: "#e58c2c",
@@ -184,6 +186,7 @@ export default function DemoRoleSwitcher() {
         </button>
       ) : (
         <div
+          className="tda-role-switcher-panel"
           style={{
             background: "rgba(30, 27, 24, 0.96)",
             color: "#ffffff",
@@ -192,7 +195,7 @@ export default function DemoRoleSwitcher() {
             borderRadius: "20px",
             padding: "1rem 1.2rem",
             boxShadow: "0 16px 40px rgba(0,0,0,0.4)",
-            maxWidth: "720px",
+            maxWidth: "min(720px, calc(100vw - 1.5rem))",
             display: "flex",
             flexDirection: "column",
             gap: "0.8rem",

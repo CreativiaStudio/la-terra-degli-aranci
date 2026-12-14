@@ -216,7 +216,7 @@ export default function PaymentSchedule({
               gap: "1rem",
             }}
           >
-            <div style={{ flex: "1 1 360px" }}>
+            <div style={{ flex: "1 1 240px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "0.8rem", marginBottom: "0.3rem", flexWrap: "wrap" }}>
                 <span style={{ fontWeight: 700, fontSize: "1.1rem", color: "#1e1b18" }}>{p.step}</span>
                 <span
@@ -256,7 +256,7 @@ export default function PaymentSchedule({
               </small>
             </div>
 
-            <div style={{ textAlign: "right", minWidth: "180px" }}>
+            <div style={{ textAlign: "right", minWidth: "min(100%, 150px)" }}>
               <span style={{ fontSize: "1.4rem", fontWeight: 800, color: p.status === "paid" ? "#166534" : "#e58c2c" }}>
                 € {p.amount.toLocaleString("it-IT")}
               </span>
@@ -322,7 +322,7 @@ export default function PaymentSchedule({
             : "Ai sensi del disciplinare di gestione, ogni acconto va intestato alla società di competenza indicando nella causale il nome degli sposi e la data evento."}
         </p>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1.2rem" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1.2rem" }}>
           {/* Santo Stefano S.r.l. */}
           <div style={{ padding: "1.2rem", borderRadius: "12px", background: "#f8fafc", border: "1.5px solid #e2e8f0" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.6rem" }}>

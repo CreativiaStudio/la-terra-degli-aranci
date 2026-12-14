@@ -726,7 +726,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
       </div>
 
       {/* Tab Nav */}
-      <div style={{ display: "flex", gap: "0.6rem", marginBottom: "1.8rem", flexWrap: "wrap", borderBottom: "1px solid #eae2d6", paddingBottom: "1rem" }}>
+      <div className="tda-sym-tabs" style={{ display: "flex", gap: "0.6rem", marginBottom: "1.8rem", flexWrap: "wrap", borderBottom: "1px solid #eae2d6", paddingBottom: "1rem" }}>
         {TABS.map((t) => {
           const active = tab === t.id;
           return (
@@ -753,7 +753,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
 
       {/* ------------------------------- INCASSI ------------------------------- */}
       {tab === "incassi" && (
-        <div className="premium-card" style={{ padding: "1.5rem", overflowX: "auto" }}>
+        <div className="premium-card" style={{ padding: "1.5rem" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.2rem", flexWrap: "wrap", gap: "1rem" }}>
             <div>
               <h2 style={{ margin: 0, color: "#1e1b18", fontSize: "1.3rem" }}>💰 Registro Cronologico Incassi Ufficiali</h2>
@@ -762,7 +762,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                 {incassiQuery && ` (filtrati: ${filteredPayments.length})`}
               </small>
             </div>
-            <div style={{ display: "flex", gap: "0.8rem", alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ display: "flex", gap: "0.8rem", alignItems: "center", flexWrap: "wrap", flex: "1 1 260px", justifyContent: "flex-end" }}>
               <input
                 type="search"
                 value={incassiQuery}
@@ -773,7 +773,9 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                   borderRadius: "10px",
                   border: "1px solid #dcd7cf",
                   fontSize: "0.88rem",
-                  minWidth: "260px",
+                  width: "min(100%, 260px)",
+                  flex: "1 1 200px",
+                  minWidth: 0,
                   outline: "none",
                 }}
               />
@@ -796,6 +798,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
             </div>
           </div>
 
+          <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
             <thead>
               <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.74rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
@@ -885,12 +888,61 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
               )}
             </tbody>
           </table>
+          </div>
+          <div className="tda-mobile-only-sm">
+            {filteredPayments.length === 0 ? (
+              <div style={{ padding: "2rem 1rem", textAlign: "center", color: "#94a3b8", fontSize: "0.9rem" }}>
+                {incassiQuery ? `Nessun incasso trovato per "${incassiQuery}".` : "Nessun incasso registrato. Usa “+ Registra Incasso” per iniziare."}
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: "0.65rem" }}>
+                {filteredPayments.map((p) => {
+                  const annullato = p.stato === "annullato";
+                  return (
+                    <div
+                      key={`mob-inc-${p.id}`}
+                      style={{
+                        padding: "0.8rem 0.9rem",
+                        borderRadius: "12px",
+                        border: "1px solid #eae2d6",
+                        background: "#faf8f5",
+                        opacity: annullato ? 0.55 : 1,
+                        display: "grid",
+                        gap: "0.35rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                        <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#78716c" }}>{formatDate(p.data_incasso)}</span>
+                        <strong style={{ fontSize: "1rem", color: annullato ? "#9a9a9a" : "#16a34a" }}>
+                          {formatEuro(p.importo_cents / 100)}
+                        </strong>
+                      </div>
+                      <a href={`/admin/eventi/${p.quote_id}`} style={{ color: "#1e1b18", fontWeight: 800, textDecoration: "none", fontSize: "0.92rem" }}>
+                        {p.is_demo ? "🎭 DEMO · " : ""}{p.eventoLabel}
+                      </a>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.4rem", fontSize: "0.78rem", color: "#57534e" }}>
+                        <span>{METHOD_LABELS[p.metodo] || p.metodo} · {COMPANY_LABELS[p.incassato_da] || p.incassato_da}</span>
+                        <span style={{ fontSize: "0.7rem", fontWeight: 700, padding: "0.14rem 0.45rem", borderRadius: "999px", background: annullato ? "#fef2f2" : "#f0fdf4", color: annullato ? "#b91c1c" : "#15803d", border: `1px solid ${annullato ? "#fecaca" : "#bbf7d0"}` }}>
+                          {annullato ? "Annullato" : "Valido"}
+                        </span>
+                      </div>
+                      {(p.riferimento || p.note) && (
+                        <div style={{ fontSize: "0.75rem", color: "#78716c" }}>
+                          {[p.riferimento ? `Rif: ${p.riferimento}` : "", p.note || ""].filter(Boolean).join(" · ")}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
       {/* ------------------------------ SCADENZE ------------------------------ */}
       {tab === "scadenze" && (
-        <div className="premium-card" style={{ padding: "1.5rem", overflowX: "auto" }}>
+        <div className="premium-card" style={{ padding: "1.5rem" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.2rem", flexWrap: "wrap", gap: "1rem" }}>
             <div>
               <h2 style={{ margin: 0, color: "#1e1b18", fontSize: "1.3rem" }}>📅 Rate Contrattuali Aperte</h2>
@@ -903,6 +955,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
             )}
           </div>
 
+          <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
             <thead>
               <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.74rem", textTransform: "uppercase", letterSpacing: "0.5px" }}>
@@ -991,6 +1044,55 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
               )}
             </tbody>
           </table>
+          </div>
+          <div className="tda-mobile-only-sm">
+            {scadenze.length === 0 ? (
+              <div style={{ padding: "2rem 1rem", textAlign: "center", color: "#94a3b8", fontSize: "0.9rem" }}>
+                Nessuna rata aperta: tutti i contratti confermati risultano saldati.
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: "0.65rem" }}>
+                {scadenze.map(({ evento, rata }, idx) => {
+                  const residuo = Math.max(0, rata.importo_cents - rata.coperto_cents);
+                  return (
+                    <div
+                      key={`mob-scad-${evento.id}-${rata.key}-${idx}`}
+                      style={{
+                        padding: "0.85rem",
+                        borderRadius: "12px",
+                        border: rata.in_ritardo ? "1px solid #fecaca" : "1px solid #eae2d6",
+                        background: rata.in_ritardo ? "#fef2f2" : "#faf8f5",
+                        display: "grid",
+                        gap: "0.4rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                        <strong style={{ fontSize: "0.92rem", color: "#1e1b18" }}>{evento.sposi}</strong>
+                        <strong style={{ fontSize: "0.96rem", color: rata.in_ritardo ? "#b91c1c" : "#e58c2c" }}>
+                          {formatEuro(residuo / 100)}
+                        </strong>
+                      </div>
+                      <div style={{ fontSize: "0.78rem", color: "#57534e" }}>
+                        {rata.label} · Scadenza <strong>{formatDate(rata.scadenza)}</strong> · Evento {formatDate(evento.data_evento)}
+                      </div>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", marginTop: "0.15rem" }}>
+                        <span style={{ fontSize: "0.72rem", fontWeight: 700, padding: "0.18rem 0.55rem", borderRadius: "999px", background: rata.in_ritardo ? "#fee2e2" : rata.stato === "parziale" ? "#fff7ed" : "#f0fdf4", color: rata.in_ritardo ? "#b91c1c" : rata.stato === "parziale" ? "#c2410c" : "#15803d" }}>
+                          {rata.in_ritardo ? "Scaduta" : rata.stato === "parziale" ? "Parziale" : "In scadenza"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openSollecito(evento, rata)}
+                          style={{ background: "#25D366", color: "#fff", border: "none", borderRadius: "8px", padding: "0.35rem 0.7rem", fontSize: "0.78rem", fontWeight: 700, cursor: "pointer" }}
+                        >
+                          💬 Sollecito WA
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1380,7 +1482,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                   <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
                     {formatEuro(ripartizioneEvento.totOffSp / 100)}
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
+                  <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
                     <div>
                       <small style={{ color: "#64748b", display: "block" }}>Incassato Ufficiale</small>
                       <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.totOffInc / 100)}</strong>
@@ -1418,7 +1520,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                       <span>🏛️ Quota Ufficiale (Fitto & Servizi Fatturati)</span>
                       <span>{formatEuro(ripartizioneEvento.ssOffSp / 100)}</span>
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
+                    <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
                       <div>
                         <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
                         <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.ssOffInc / 100)}</strong>
@@ -1454,7 +1556,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                       <span>🏛️ Quota Ufficiale (Ristorazione & Somministrazione)</span>
                       <span>{formatEuro(ripartizioneEvento.iovOffSp / 100)}</span>
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
+                    <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
                       <div>
                         <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
                         <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.iovOffInc / 100)}</strong>
@@ -1553,8 +1655,9 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
               })()}
 
               {/* Tabella analitica servizi */}
-              <div style={{ ...cardStyle, padding: "1.4rem 1.5rem", overflowX: "auto" }}>
+              <div style={{ ...cardStyle, padding: "1.4rem 1.5rem" }}>
                 <h3 style={{ margin: "0 0 1rem 0", color: "#1e1b18", fontSize: "1.15rem" }}>🧾 Servizi dell’evento e ripartizione riga per riga</h3>
+                <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", minWidth: "900px" }}>
                   <thead>
                     <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "0.4px" }}>
@@ -1616,6 +1719,29 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                     </tr>
                   </tfoot>
                 </table>
+                </div>
+                <div className="tda-mobile-only-sm">
+                  {selectedEvent.items.length === 0 ? (
+                    <div style={{ padding: "1.2rem", textAlign: "center", color: "#94a3b8", fontSize: "0.86rem" }}>
+                      Nessuna voce di spesa registrata su questo evento.
+                    </div>
+                  ) : (
+                    <div style={{ display: "grid", gap: "0.55rem" }}>
+                      {selectedEvent.items.map((it, idx) => (
+                        <div key={`mob-srv-${it.id}-${idx}`} style={{ padding: "0.75rem", borderRadius: "10px", background: "#faf8f5", border: "1px solid #eae2d6", display: "grid", gap: "0.3rem" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem" }}>
+                            <strong style={{ fontSize: "0.86rem", color: "#1e1b18" }}>{it.descrizione} (×{it.quantita})</strong>
+                            <strong style={{ fontSize: "0.9rem", color: "#1e1b18", whiteSpace: "nowrap" }}>{formatEuro(it.totale_cents / 100)}</strong>
+                          </div>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.76rem", color: "#64748b", flexWrap: "wrap", gap: "0.35rem" }}>
+                            <span>SS: <strong style={{ color: "#c2410c" }}>{formatEuro(it.spettanza_ss_cents / 100)}</strong></span>
+                            <span>Iovino: <strong style={{ color: "#15803d" }}>{formatEuro(it.spettanza_iovino_cents / 100)}</strong></span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
                 <small style={{ display: "block", marginTop: "0.6rem", color: "#8a847c" }}>
                   Il totale delle spettanze riga per riga può differire di pochi centesimi dalla spettanza complessiva per arrotondamenti e sconti contrattuali.
                 </small>
@@ -1694,7 +1820,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                   <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
                     {formatEuro(ripartizioneGlobale.totOffSp / 100)}
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
+                  <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
                     <div>
                       <small style={{ color: "#64748b", display: "block" }}>Incassato Ufficiale</small>
                       <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.totOffInc / 100)}</strong>
@@ -2039,10 +2165,11 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
               )}
 
               {/* Registro Movimenti Extra & Fornitori */}
-              <div className="premium-card" style={{ padding: "1.5rem", overflowX: "auto" }}>
+              <div className="premium-card" style={{ padding: "1.5rem" }}>
                 <h3 style={{ margin: "0 0 1rem 0", color: "#1e1b18", fontSize: "1.15rem" }}>
                   📋 Registro Movimenti Servizi Extra & Fornitori ({extraPayments.length})
                 </h3>
+                <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
                 <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
                   <thead>
                     <tr style={{ borderBottom: "2px solid #e8e2d9", color: "#78716c", fontSize: "0.74rem", textTransform: "uppercase" }}>
@@ -2079,6 +2206,29 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                     )}
                   </tbody>
                 </table>
+                </div>
+                <div className="tda-mobile-only-sm">
+                  {extraPayments.length === 0 ? (
+                    <div style={{ padding: "1.5rem 1rem", textAlign: "center", color: "#94a3b8", fontSize: "0.88rem" }}>
+                      Nessun movimento extra/fornitori registrato.
+                    </div>
+                  ) : (
+                    <div style={{ display: "grid", gap: "0.6rem" }}>
+                      {extraPayments.map((p) => (
+                        <div key={`mob-ext-${p.id}`} style={{ padding: "0.75rem", borderRadius: "10px", background: "#faf8f5", border: "1px solid #eae2d6", opacity: p.stato === "annullato" ? 0.5 : 1, display: "grid", gap: "0.3rem" }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                            <strong style={{ fontSize: "0.86rem" }}>{formatDate(p.data_incasso)}</strong>
+                            <strong style={{ fontSize: "0.92rem", color: "#92400e" }}>{formatEuro(p.importo_cents / 100)}</strong>
+                          </div>
+                          <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "#1e1b18" }}>{p.eventoLabel}</div>
+                          <div style={{ fontSize: "0.76rem", color: "#78716c" }}>
+                            {METHOD_LABELS[p.metodo] || p.metodo} · {COMPANY_LABELS[p.incassato_da] || p.incassato_da}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -2499,7 +2649,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                 )}
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.85rem", color: "#514d48", fontWeight: 600 }}>
                   Data incasso
                   <input type="date" value={incData} onChange={(e) => setIncData(e.target.value)} required style={{ padding: "0.65rem 0.8rem", borderRadius: "8px", border: "1px solid #ddd", fontSize: "0.95rem" }} />
@@ -2510,7 +2660,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                 </label>
               </div>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.85rem", color: "#514d48", fontWeight: 600 }}>
                   Metodo
                   <select value={incMetodo} onChange={(e) => setIncMetodo(e.target.value as Metodo)} style={{ padding: "0.65rem 0.8rem", borderRadius: "8px", border: "1px solid #ddd", fontSize: "0.95rem", background: "#fff" }}>
@@ -2551,7 +2701,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
                 )}
               </label>
 
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
+              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.85rem", color: "#514d48", fontWeight: 600 }}>
                   Riferimento (CRO / n. assegno)
                   <input type="text" value={incRif} onChange={(e) => setIncRif(e.target.value)} style={{ padding: "0.65rem 0.8rem", borderRadius: "8px", border: "1px solid #ddd", fontSize: "0.95rem" }} />
