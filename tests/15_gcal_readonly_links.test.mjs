@@ -235,8 +235,8 @@ test("CalendarioClient shows all events without + altri truncation, split Pranzo
     path.join(process.cwd(), "src/app/admin/calendario/CalendarioClient.tsx"),
     "utf8"
   );
-  // Colori netti richiesti
-  assert.match(calSrc, /TDA_CONFIRMED_BG\s*=\s*"#c2410c"/);
+  // Colori netti richiesti (arancio brand logo TDA #e58c2c)
+  assert.match(calSrc, /TDA_CONFIRMED_BG\s*=\s*"#e58c2c"/);
   assert.match(calSrc, /PAGODINA_BG\s*=\s*"#15803d"/);
   assert.match(calSrc, /OPTION_LIGHT_BG\s*=\s*"#fef9c3"/);
   assert.match(calSrc, /VISIT_BG\s*=\s*"#dbeafe"/);

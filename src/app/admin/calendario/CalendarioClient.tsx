@@ -156,12 +156,12 @@ const GOLD_BG = "#fff7ed";
 const GOLD_BORDER = "#c9a24b";
 const GOLD_TEXT = "#7c3f08";
 
-// Palette netta "colpo d'occhio" richiesta da Mario (per griglia e pannello giorno)
-const TDA_CONFIRMED_BG = "#c2410c"; // arancione scuro brand TDA
-const TDA_CONFIRMED_BORDER = "#9a3412";
+// Palette netta "colpo d'occhio" allineata al logo ufficiale La Terra degli Aranci (#e58c2c)
+const TDA_CONFIRMED_BG = "#e58c2c"; // arancio ufficiale logo TDA
+const TDA_CONFIRMED_BORDER = "#c46f18";
 const TDA_CONFIRMED_TEXT = "#ffffff";
 const TDA_SOFT_BG = "#ffedd5";
-const TDA_SOFT_TEXT = "#7c2d12";
+const TDA_SOFT_TEXT = "#9a4f0a";
 
 const PAGODINA_BG = "#15803d"; // verde scuro Villa Pagodina
 const PAGODINA_BORDER = "#166534";
@@ -4043,9 +4043,9 @@ export default function CalendarioClient({
                             } else if (isPending) {
                               pillStyle = { ...pillStyle, background: OPTION_LIGHT_BG, border: `1.5px dashed ${OPTION_LIGHT_BORDER}`, color: OPTION_LIGHT_TEXT };
                             } else if (isGarden) {
-                              pillStyle = { ...pillStyle, background: "#9a3412", border: "1px solid #7c2d12", color: "#ffffff" };
+                              pillStyle = { ...pillStyle, background: "#d17a22", border: "1px solid #b45f0c", color: "#ffffff" };
                             } else if (isAmici) {
-                              pillStyle = { ...pillStyle, background: "#ea580c", border: "1px dashed #7c2d12", color: "#ffffff" };
+                              pillStyle = { ...pillStyle, background: "#e58c2c", border: "1px dashed #9a4f0a", color: "#ffffff" };
                             }
 
                             const turnoGlyph =
