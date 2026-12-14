@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { loadModule } from "./test-helper.mjs";
 
+const { buildOptionExpiryNotifications } = loadModule("src/lib/optionExpiryAlerts.ts");
 const {
   buildGoogleCalendarEid,
   buildGoogleCalendarEventUrl,
@@ -263,4 +264,92 @@ test("CalendarioClient shows all events without + altri truncation, split Pranzo
   assert.match(calSrc, /background:\s*isVP \? PAGODINA_BG : TDA_CONFIRMED_BG/);
   // Zero violazioni Brand Vault
   assert.doesNotMatch(calSrc, /Revoca opzione|Revoca Contratto|Banquetting|celiachia/i);
+});
+
+test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow-up & skips confirmed clients", () => {
+  const alerts = buildOptionExpiryNotifications({
+    todayIso: "2026-12-14",
+    gcalOptions: [
+      {
+        id: "dead-paduano",
+        client_id: "cli-paduano",
+        summary: "Scadenza optione 12 giugno 2027 - Paduano, (3381062667)",
+        start_at: "2026-12-02",
+        is_option_deadline: true,
+        client_nome: "Paduano",
+        client_telefono: "3381062667",
+      },
+      {
+        id: "dead-ferraioli",
+        client_id: "cli-ferraioli",
+        summary: "Scadenza opzione 23.05.27 Maria Antonietta",
+        start_at: "2026-10-06",
+        is_option_deadline: true,
+        client_nome: "Maria",
+        client_telefono: "3339180139",
+      },
+      {
+        id: "verb-old",
+        client_id: "cli-maria-giulia",
+        summary: "?Battesimo sala bianca Maria Giulia 3468225364",
+        start_at: "2026-12-28",
+        is_verbal_confirmation: true,
+        client_nome: "Maria Giulia",
+        client_telefono: "3468225364",
+        gcal_updated_at: "2026-12-05T10:00:00Z", // +7gg = 2026-12-12 (scaduta da 2gg)
+      },
+      {
+        id: "verb-soon",
+        client_id: "cli-cioffi",
+        summary: "? Evento sala Tufo Cioffi",
+        start_at: "2026-12-22",
+        is_verbal_confirmation: true,
+        client_nome: "Cioffi",
+        gcal_updated_at: "2026-12-09T10:00:00Z", // +7gg = 2026-12-16 (tra 2gg)
+      },
+    ],
+    confirmedQuotes: [
+      {
+        client_id: "cli-ferraioli",
+        data_evento: "2027-05-23",
+        status: "firmato",
+        is_option_deadline: false,
+      },
+    ],
+  });
+
+  // Paduano scaduta, Maria Giulia scaduta (7gg), Cioffi in scadenza (tra 2gg); Ferraioli esclusa!
+  assert.equal(alerts.length, 3);
+  const pad = alerts.find((a) => a.id === "option-deadline:dead-paduano");
+  assert.ok(pad);
+  assert.equal(pad.priorita, "alta");
+  assert.equal(pad.badgeLabel, "Opzione scaduta");
+  assert.match(pad.whatsappUrl || "", /^https:\/\/wa\.me\/393381062667\?text=/);
+  assert.equal(pad.link, "/admin/clienti/cli-paduano");
+
+  const ferr = alerts.find((a) => a.id.includes("ferraioli"));
+  assert.equal(ferr, undefined);
+
+  const mg = alerts.find((a) => a.id === "option-verbal:verb-old");
+  assert.ok(mg);
+  assert.equal(mg.badgeLabel, "Opzione scaduta");
+  assert.match(mg.whatsappUrl || "", /^https:\/\/wa\.me\/393468225364\?text=/);
+
+  const cioffi = alerts.find((a) => a.id === "option-verbal:verb-soon");
+  assert.ok(cioffi);
+  assert.equal(cioffi.badgeLabel, "In scadenza");
+
+  // Brand Vault audit
+  const alertsSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/lib/optionExpiryAlerts.ts"),
+    "utf8"
+  );
+  const notifCenterSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/components/AdminNotificationCenter.tsx"),
+    "utf8"
+  );
+  assert.doesNotMatch(alertsSrc, /Revoca opzione|Tenuta|Banquetting|celiachia/i);
+  assert.doesNotMatch(notifCenterSrc, /Revoca opzione|Tenuta|Banquetting|celiachia/i);
+  assert.match(notifCenterSrc, /scadenza_opzione/);
+  assert.match(notifCenterSrc, /Contatta su WhatsApp/);
 });

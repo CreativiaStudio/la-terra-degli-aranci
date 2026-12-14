@@ -13,12 +13,18 @@
  * La funzione è di sola lettura: non muta mai lo store.
  */
 
-import { getStore, type LocalStore } from "@/lib/localDb";
+import { getQuickCalendarOptionsLocal, getStore, type LocalStore } from "@/lib/localDb";
 import { getOpenDayCloudState } from "@/lib/openDayCloudSync";
 import { computeDiaryProgress } from "@/app/cliente/components/weddingDiaryFields";
 import { createDiaryShareToken } from "@/lib/magicLinkAuth";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { formatEuro } from "@/lib/contractPayments";
+import { getServiceSupabase } from "@/lib/supabase";
+import { isSupabasePrimaryEnabled } from "@/lib/supabaseDb";
+import {
+  buildOptionExpiryNotifications,
+  type OptionAlertGCalInput,
+} from "@/lib/optionExpiryAlerts";
 
 /* ------------------------------------------------------------------ */
 /* Tipi pubblici                                                       */
@@ -26,7 +32,7 @@ import { formatEuro } from "@/lib/contractPayments";
 
 export interface AdminNotification {
   id: string;
-  tipo: "ticket_servizi" | "contratto_firmato" | "allegato_b" | "appuntamento" | "diary" | "openday" | "scadenza_rata";
+  tipo: "ticket_servizi" | "contratto_firmato" | "allegato_b" | "appuntamento" | "diary" | "openday" | "scadenza_rata" | "scadenza_opzione";
   titolo: string;
   messaggio: string;
   data: string;
@@ -36,6 +42,70 @@ export interface AdminNotification {
   badgeBg: string;
   priorita: "alta" | "media" | "bassa";
   letta?: boolean;
+  whatsappUrl?: string;
+}
+
+const OPTION_ALERTS_CACHE_TTL_MS = 5 * 60_000;
+let optionAlertsCache: {
+  ts: number;
+  gcalOptions: OptionAlertGCalInput[];
+  confirmedQuotes: Array<{ client_id?: string | null; data_evento?: string | null; status?: string | null; is_option_deadline?: boolean | null }>;
+} | null = null;
+let optionAlertsInFlight: Promise<{
+  gcalOptions: OptionAlertGCalInput[];
+  confirmedQuotes: Array<{ client_id?: string | null; data_evento?: string | null; status?: string | null; is_option_deadline?: boolean | null }>;
+}> | null = null;
+
+async function getCachedLiveOptionAlertInputs(todayIso: string) {
+  if (!isSupabasePrimaryEnabled()) {
+    return { gcalOptions: [] as OptionAlertGCalInput[], confirmedQuotes: [] };
+  }
+  const now = Date.now();
+  if (optionAlertsCache && now - optionAlertsCache.ts < OPTION_ALERTS_CACHE_TTL_MS) {
+    return {
+      gcalOptions: optionAlertsCache.gcalOptions,
+      confirmedQuotes: optionAlertsCache.confirmedQuotes,
+    };
+  }
+  if (optionAlertsInFlight) return optionAlertsInFlight;
+
+  optionAlertsInFlight = (async () => {
+    try {
+      const sb = getServiceSupabase();
+      const minus31Iso = new Date(Date.now() - 31 * 86_400_000).toISOString().slice(0, 10);
+      const [gcalRes, confRes] = await Promise.all([
+        sb
+          .from("gcal_events")
+          .select(
+            "id,gcal_id,client_id,summary,start_at,is_verbal_confirmation,is_option_deadline,client_nome,client_cognome,client_telefono,location,gcal_updated_at,imported_at"
+          )
+          .or("is_verbal_confirmation.eq.true,is_option_deadline.eq.true")
+          .gte("start_at", minus31Iso),
+        sb
+          .from("quotes")
+          .select("client_id,data_evento,status,is_option_deadline")
+          .eq("status", "firmato")
+          .gte("data_evento", todayIso),
+      ]);
+      const data = {
+        gcalOptions: Array.isArray(gcalRes.data) ? (gcalRes.data as OptionAlertGCalInput[]) : [],
+        confirmedQuotes: Array.isArray(confRes.data) ? confRes.data : [],
+      };
+      optionAlertsCache = { ts: Date.now(), ...data };
+      return data;
+    } catch {
+      return (
+        optionAlertsCache || {
+          gcalOptions: [] as OptionAlertGCalInput[],
+          confirmedQuotes: [],
+        }
+      );
+    } finally {
+      optionAlertsInFlight = null;
+    }
+  })();
+
+  return optionAlertsInFlight;
 }
 
 /* ------------------------------------------------------------------ */
@@ -197,9 +267,14 @@ function resolveDiaryLink(store: LocalStore, diary: any): string {
  * più recente alla più vecchia.
  */
 export async function getAdminNotificationsAction(): Promise<AdminNotification[]> {
-  const [store, cloudState] = await Promise.all([
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [store, cloudState, liveOptionInputs] = await Promise.all([
     Promise.resolve(getStore()),
     getOpenDayCloudState().catch(() => ({ leads: [] })),
+    getCachedLiveOptionAlertInputs(todayIso).catch(() => ({
+      gcalOptions: [] as OptionAlertGCalInput[],
+      confirmedQuotes: [],
+    })),
   ]);
   const openDayLeads = Array.isArray(cloudState?.leads) ? cloudState.leads : [];
   const notifications: AdminNotification[] = [];
@@ -455,7 +530,6 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
   }
 
   /* 7) Scadenze Rate e Acconti (Cassa & Calendario Pagamenti) --------- */
-  const todayIso = new Date().toISOString().slice(0, 10);
   const allPayments = Array.isArray(store.payments) ? store.payments : [];
   const confirmedQuotesList = quotes.filter((q) => {
     const status = String(q?.status || "").toLowerCase();
@@ -520,6 +594,34 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
         });
       }
     }
+  }
+
+  /* 8) Promemoria Opzioni in Scadenza / Scadute (7gg Google Calendar & Locali) */
+  const quickOpts = getQuickCalendarOptionsLocal().map((qo) => ({
+    quoteId: qo.quoteId,
+    nome: qo.nome,
+    telefono: qo.telefono,
+    data_evento: qo.data_evento,
+    scadenza: qo.scadenza,
+    created_at: qo.created_at,
+  }));
+  const localConfirmed = quotes
+    .filter((q) => q && String(q.status || "").toLowerCase() === "firmato")
+    .map((q) => ({
+      client_id: q.client_id ? String(q.client_id) : null,
+      data_evento: q.data_evento ? String(q.data_evento) : null,
+      status: String(q.status || ""),
+      is_option_deadline: Boolean((q as any).is_option_deadline),
+    }));
+
+  const optionAlerts = buildOptionExpiryNotifications({
+    gcalOptions: liveOptionInputs.gcalOptions,
+    quickOptions: quickOpts,
+    confirmedQuotes: [...(liveOptionInputs.confirmedQuotes || []), ...localConfirmed],
+    todayIso,
+  });
+  for (const alert of optionAlerts) {
+    notifications.push(alert);
   }
 
   /* Ordinamento: dalla più recente alla più vecchia ----------------- */

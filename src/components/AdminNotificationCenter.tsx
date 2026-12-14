@@ -26,26 +26,42 @@ const TYPE_META: Record<AdminNotification["tipo"], { icon: string; label: string
   diary: { icon: "💍", label: "Wedding Diary" },
   openday: { icon: "🌿", label: "Open Day" },
   scadenza_rata: { icon: "💶", label: "Scadenza Rata" },
+  scadenza_opzione: { icon: "⏳", label: "Opzione 7gg" },
 };
 
-/** Formatta una data in etichetta relativa ("5 min fa", "Oggi", ...). */
+/** Formatta una data in etichetta relativa ("5 min fa", "Oggi", "Domani", "Tra 2 giorni"...). */
 function formatRelative(iso: string): string {
   const time = new Date(iso).getTime();
   if (!Number.isFinite(time)) return "";
 
   const now = new Date();
-  const diffMs = now.getTime() - time;
-  if (diffMs < 0) return "Adesso";
-
-  const minutes = Math.floor(diffMs / 60_000);
-  if (minutes < 1) return "Adesso";
-  if (minutes < 60) return `${minutes} min fa`;
-
   const target = new Date(time);
   const sameDay =
     target.getFullYear() === now.getFullYear() &&
     target.getMonth() === now.getMonth() &&
     target.getDate() === now.getDate();
+
+  const diffMs = now.getTime() - time;
+  if (diffMs < 0) {
+    if (sameDay) return "Oggi";
+    const tomorrow = new Date(now);
+    tomorrow.setDate(now.getDate() + 1);
+    if (
+      target.getFullYear() === tomorrow.getFullYear() &&
+      target.getMonth() === tomorrow.getMonth() &&
+      target.getDate() === tomorrow.getDate()
+    ) {
+      return "Domani";
+    }
+    const daysAhead = Math.max(1, Math.ceil((time - now.getTime()) / 86_400_000));
+    if (daysAhead <= 7) return `Tra ${daysAhead} ${daysAhead === 1 ? "giorno" : "giorni"}`;
+    return target.toLocaleDateString("it-IT", { day: "2-digit", month: "short" });
+  }
+
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return "Adesso";
+  if (minutes < 60) return `${minutes} min fa`;
+
   if (sameDay) return "Oggi";
 
   const yesterday = new Date(now);
@@ -177,7 +193,7 @@ export default function AdminNotificationCenter() {
     persistRead(next);
   }, [notifications, readMap, persistRead]);
 
-  const handleNotificationClick = useCallback(
+  const markOneRead = useCallback(
     (notification: AdminNotification) => {
       const nowTs = Date.now();
       const notifTs = Date.parse(notification.data);
@@ -186,10 +202,17 @@ export default function AdminNotificationCenter() {
         [notification.id]: Number.isFinite(notifTs) ? Math.max(nowTs, notifTs) : nowTs,
       };
       persistRead(next);
+    },
+    [readMap, persistRead]
+  );
+
+  const handleNotificationClick = useCallback(
+    (notification: AdminNotification) => {
+      markOneRead(notification);
       setOpen(false);
       if (notification.link) router.push(notification.link);
     },
-    [readMap, persistRead, router]
+    [markOneRead, router]
   );
 
   /* --- Chiusura con tasto Escape ---------------------------------- */
@@ -423,14 +446,22 @@ export default function AdminNotificationCenter() {
                   const meta = TYPE_META[notification.tipo] || { icon: "🔔", label: "Notifica" };
                   const isRead = isNotificationRead(notification, readMap);
                   return (
-                    <button
+                    <div
                       key={notification.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       className="tda-notify-card"
                       onClick={() => handleNotificationClick(notification)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleNotificationClick(notification);
+                        }
+                      }}
                       style={{
                         textAlign: "left",
                         width: "100%",
+                        boxSizing: "border-box",
                         cursor: "pointer",
                         background: isRead ? "#fbfaf9" : "#ffffff",
                         border: "1px solid #ece7e0",
@@ -507,17 +538,52 @@ export default function AdminNotificationCenter() {
                         </span>
                         <span
                           style={{
-                            display: "inline-block",
-                            marginTop: "0.5rem",
-                            fontSize: "0.72rem",
-                            fontWeight: 700,
-                            color: "#e58c2c",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            flexWrap: "wrap",
+                            gap: "0.5rem",
+                            marginTop: "0.55rem",
                           }}
                         >
-                          {meta.label} → Apri
+                          <span
+                            style={{
+                              fontSize: "0.72rem",
+                              fontWeight: 700,
+                              color: "#e58c2c",
+                            }}
+                          >
+                            {meta.label} → Apri
+                          </span>
+                          {notification.whatsappUrl && (
+                            <a
+                              href={notification.whatsappUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                markOneRead(notification);
+                              }}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "0.3rem",
+                                padding: "0.24rem 0.6rem",
+                                borderRadius: "999px",
+                                background: "#15803d",
+                                color: "#ffffff",
+                                fontSize: "0.7rem",
+                                fontWeight: 800,
+                                textDecoration: "none",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              💬 Contatta su WhatsApp
+                            </a>
+                          )}
                         </span>
                       </span>
-                    </button>
+                    </div>
                   );
                 })
               )}
