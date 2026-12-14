@@ -92,6 +92,8 @@ export default async function PreventivoPublicPage({
 
   const contractParams = new URLSearchParams();
   contractParams.set("open", "1");
+  const resolvedClientId = quote.client_id || quote.clients?.id;
+  if (resolvedClientId) contractParams.set("clientId", String(resolvedClientId));
   if (clientName) contractParams.set("nome", clientName);
   if (partnerName) contractParams.set("partner_nome", partnerName);
   if (quote.clients?.telefono) contractParams.set("telefono", String(quote.clients.telefono));
@@ -196,11 +198,20 @@ export default async function PreventivoPublicPage({
               </thead>
               <tbody>
                 {items.map((item: any, idx: number) => {
-                  const val = item.prezzo_unitario !== undefined ? item.prezzo_unitario : item.prezzo;
+                  const val = item.totale !== undefined ? item.totale : item.prezzo_unitario !== undefined ? item.prezzo_unitario : item.prezzo;
+                  const subPersona =
+                    item.pricing_mode === "persona" && item.tariffa_persona && item.persone_calcolo
+                      ? `€ ${Number(item.tariffa_persona).toLocaleString("it-IT")} / persona × ${item.persone_calcolo} ospiti`
+                      : null;
                   return (
                     <tr key={idx} style={{ borderBottom: "1px solid #f5f2ec" }}>
                       <td style={{ padding: "1rem 0", fontSize: "1rem", fontWeight: 500, color: "#2b2b2b" }}>
-                        {item.descrizione}
+                        <div>{item.descrizione}</div>
+                        {subPersona && (
+                          <div style={{ fontSize: "0.78rem", color: "#78716c", marginTop: "0.18rem", fontWeight: 400 }}>
+                            {subPersona}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: "1rem 0", textAlign: "right", fontWeight: 700, color: "#1e1b18", fontSize: "1.02rem", whiteSpace: "nowrap" }}>
                         € {Number(val || 0).toLocaleString("it-IT", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
@@ -243,7 +254,7 @@ export default async function PreventivoPublicPage({
             <div style={{ background: "#fcfbf9", padding: "1rem 1.2rem", borderRadius: "10px", border: "1px solid #f0ece4" }}>
               <div style={{ fontWeight: 700, color: "#1e1b18", marginBottom: "0.35rem" }}>Condizioni della Proposta</div>
               <div>• Validità commerciale: <strong>{validitaGiorni} giorni</strong> dalla data di emissione.</div>
-              <div>• Opzione di blocco data: <strong>{opzioneGiorni} giorni</strong> (con diritto di revoca contratto entro 7 giorni dalla sottoscrizione).</div>
+              <div>• Opzione di blocco data: <strong>{opzioneGiorni} giorni</strong> (con diritto di recesso entro 7 giorni dalla sottoscrizione).</div>
               <div>• La conferma definitiva avviene con la sottoscrizione del contratto e il versamento della caparra confirmatoria.</div>
               {quote.note_pulite && (
                 <div style={{ marginTop: "0.5rem", fontStyle: "italic", color: "#333" }}>

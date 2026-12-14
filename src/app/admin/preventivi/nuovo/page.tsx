@@ -1,6 +1,7 @@
 import PreventivoForm, { type PreventivoInitialValues, type CrmClientOption } from "./PreventivoForm";
 import Link from "next/link";
-import { getClientsFast } from "@/lib/dataHelper";
+import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
+import { getQuoteLocal } from "@/lib/localDb";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +10,7 @@ export default async function NuovoPreventivoPage({
 }: {
   searchParams?: Promise<{
     clientId?: string;
+    from_lead?: string;
     nome?: string;
     cognome?: string;
     partner?: string;
@@ -19,21 +21,46 @@ export default async function NuovoPreventivoPage({
     ospiti?: string;
   }>;
 }) {
-  const [params, sbClients] = await Promise.all([
-    searchParams ? searchParams : Promise.resolve({} as Record<string, string | undefined>),
+  const params = (searchParams ? await searchParams : {}) as Record<string, string | undefined>;
+  const [sbClients, sbQuotes] = await Promise.all([
     getClientsFast().catch(() => []),
+    params?.from_lead ? getQuotesFast().catch(() => []) : Promise.resolve([]),
   ]);
 
+  const fromLead = String(params?.from_lead || "").trim();
+  const matchedQuote: any = fromLead
+    ? sbQuotes.find((q: any) => String(q.id) === fromLead) || getQuoteLocal(fromLead)
+    : null;
+  const matchedClientFromId: any =
+    (params?.clientId
+      ? sbClients.find((c: any) => String(c.id) === String(params.clientId))
+      : null) ||
+    (matchedQuote?.client_id
+      ? sbClients.find((c: any) => String(c.id) === String(matchedQuote.client_id))
+      : null) ||
+    (fromLead && !matchedQuote
+      ? sbClients.find((c: any) => String(c.id) === fromLead)
+      : null);
+
+  const clientData: any = matchedClientFromId || matchedQuote?.clients || {};
+
   const initialValues: PreventivoInitialValues = {
-    clientId: params?.clientId || "",
-    nome: params?.nome || "",
-    cognome: params?.cognome || "",
-    partner: params?.partner || "",
-    email: params?.email || "",
-    telefono: params?.telefono || "",
-    tipoEvento: params?.tipo === "eventi" ? "eventi" : "wedding",
-    dataEvento: params?.data || "",
-    numeroOspiti: params?.ospiti ? Number(params.ospiti) || 100 : 100,
+    clientId: params?.clientId || clientData?.id || matchedQuote?.client_id || "",
+    nome: params?.nome || clientData?.nome || "",
+    cognome: params?.cognome || clientData?.cognome || "",
+    partner: params?.partner || clientData?.partner || clientData?.sposera_nome || "",
+    email: params?.email || clientData?.email || "",
+    telefono: params?.telefono || clientData?.telefono || "",
+    codice_fiscale: clientData?.codice_fiscale || "",
+    tipoEvento:
+      params?.tipo === "eventi" || matchedQuote?.tipo_evento === "eventi" ? "eventi" : "wedding",
+    dataEvento:
+      params?.data || (matchedQuote?.data_evento ? String(matchedQuote.data_evento).slice(0, 10) : ""),
+    numeroOspiti:
+      Number(params?.ospiti || matchedQuote?.numero_ospiti) || 100,
+    initialItems: Array.isArray(matchedQuote?.items) ? matchedQuote.items : undefined,
+    noteProposta:
+      matchedQuote?.note_cliente || matchedQuote?.meta_preventivo?.note_proposta || undefined,
   };
 
   const crmClients: CrmClientOption[] = (sbClients || [])

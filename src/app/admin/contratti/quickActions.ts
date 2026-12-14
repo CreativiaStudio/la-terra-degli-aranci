@@ -16,6 +16,7 @@ import { logActivity, logError } from "@/lib/blackbox";
 import { pushContractToGCal } from "@/lib/calendarSyncEngine";
 import {
   upsertClientsToSupabase,
+  getClientByIdFromSupabase,
   upsertQuotesToSupabase,
   writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
@@ -23,6 +24,7 @@ import { persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 
 interface QuickContractInput {
+  clientId?: string;
   nome: string;
   cognome: string;
   telefono: string;
@@ -242,8 +244,15 @@ export async function createQuickContract(data: QuickContractInput) {
       .filter(Boolean)
       .join("\n");
 
-    // 2. Cliente + preventivo formale
+    // 2. Cliente + preventivo formale (collega il profilo CRM esistente quando selezionato)
+    const explicitClientId = String(data.clientId || "").trim() || undefined;
+    const existingClient = explicitClientId
+      ? await getClientByIdFromSupabase(explicitClientId).catch(() => null)
+      : null;
+
     const { quoteId, quote, client } = saveAdminQuickQuoteLocal({
+      client_id: explicitClientId,
+      existing_client: existingClient,
       cliente: {
         nome: data.nome,
         cognome: data.cognome,
@@ -396,6 +405,9 @@ export async function createQuickContract(data: QuickContractInput) {
         tipoEsclusiva: data.tipoEsclusiva,
       },
     });
+
+    revalidatePath("/admin/contratti");
+    revalidatePath("/admin/clienti");
 
     return {
       success: true as const,

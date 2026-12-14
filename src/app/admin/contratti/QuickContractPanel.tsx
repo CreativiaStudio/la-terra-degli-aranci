@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { AlertTriangle, Loader2, X } from "lucide-react";
 import ContractLinkShare from "@/components/ContractLinkShare";
+import { filterCrmContacts } from "@/lib/crmSearchHelper";
 import { createQuickContract } from "@/app/admin/contratti/quickActions";
 import {
   DEFAULT_SEVERE_ALLERGY_CLAUSE_IT,
@@ -298,7 +299,12 @@ export default function QuickContractPanel({
   const [isOpen, setIsOpen] = useState(
     () => searchParams.get("open") === "1" || searchParams.get("open") === "true" || hasPrefilledParams
   );
-  const [selectedClientId, setSelectedClientId] = useState<string>("");
+  const [selectedClientId, setSelectedClientId] = useState<string>(
+    () => searchParams.get("clientId") ?? ""
+  );
+  const [crmSearch, setCrmSearch] = useState("");
+  const [showCrmDropdown, setShowCrmDropdown] = useState(false);
+  const crmDropdownRef = useRef<HTMLDivElement | null>(null);
 
   const parsedSposi = useMemo(() => {
     return parseSposiParams(
@@ -360,8 +366,30 @@ export default function QuickContractPanel({
   const [recoveredDraft, setRecoveredDraft] = useState<ContractDraft | null>(null);
   const autosaveReadyRef = useRef(false);
 
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (crmDropdownRef.current && !crmDropdownRef.current.contains(e.target as Node)) {
+        setShowCrmDropdown(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => document.removeEventListener("mousedown", handleOutsideClick);
+  }, []);
+
+  const crmMatches = useMemo(
+    () => filterCrmContacts(availableClients, crmSearch, 15),
+    [availableClients, crmSearch]
+  );
+
+  const selectedClientObj = useMemo(
+    () => availableClients.find((item) => item.id === selectedClientId) || null,
+    [availableClients, selectedClientId]
+  );
+
   const handleSelectClient = (clientId: string) => {
     setSelectedClientId(clientId);
+    setShowCrmDropdown(false);
+    setCrmSearch("");
     if (!clientId) return;
     const c = availableClients.find((item) => item.id === clientId);
     if (!c) return;
@@ -510,6 +538,8 @@ export default function QuickContractPanel({
 
   const resetForm = () => {
     setSelectedClientId("");
+    setCrmSearch("");
+    setShowCrmDropdown(false);
     setTipoEvento("wedding");
     setSottoTipoEvento("Comunione");
     setOrarioInizio("13:00");
@@ -690,6 +720,7 @@ export default function QuickContractPanel({
       const finalCognome = cognome.trim();
 
       const res = await createQuickContract({
+        clientId: selectedClientId || undefined,
         nome: finalNome,
         cognome: finalCognome,
         telefono: telefono.trim(),
@@ -711,7 +742,7 @@ export default function QuickContractPanel({
         tipoCliente,
         ragioneSociale: isAzienda && ragioneSociale.trim() ? ragioneSociale.trim() : undefined,
         partitaIva: isAzienda && partitaIva.trim() ? partitaIva.trim() : undefined,
-        codiceFiscale: isAzienda && codiceFiscale.trim() ? codiceFiscale.trim() : undefined,
+        codiceFiscale: codiceFiscale.trim() ? codiceFiscale.trim() : undefined,
         sdi: isAzienda && sdi.trim() ? sdi.trim() : undefined,
         pec: isAzienda && pec.trim() ? pec.trim() : undefined,
         caparraPersonalizzata: cashflow.caparra,
@@ -932,7 +963,7 @@ export default function QuickContractPanel({
               boxShadow: "0 4px 14px rgba(201,162,75,0.12)",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.5rem" }}>
               <h3 style={{ ...sectionTitle, margin: 0, color: "#92400e" }}>
                 👤 Aggancia Lead CRM / Google Calendar (Opzionale)
               </h3>
@@ -941,6 +972,8 @@ export default function QuickContractPanel({
                   type="button"
                   onClick={() => {
                     setSelectedClientId("");
+                    setCrmSearch("");
+                    setShowCrmDropdown(false);
                     setNome("");
                     setCognome("");
                     setTelefono("");
@@ -951,39 +984,175 @@ export default function QuickContractPanel({
                   }}
                   style={{ fontSize: "0.78rem", color: "#666", background: "none", border: "none", cursor: "pointer", textDecoration: "underline" }}
                 >
-                  Scollega / Pulisci
+                  ✕ Scollega Lead
                 </button>
               )}
             </div>
             <p style={{ margin: "0 0 0.8rem 0", fontSize: "0.85rem", color: "#6a6764" }}>
-              Seleziona un contatto per precompilare i campi. Se lasci i campi anagrafici vuoti, il link generato permetterà alla coppia di compilarli in autonomia (Self-Service).
+              Cerca per nome, cognome, partner, numero di telefono o email ({availableClients.length} contatti CRM): precompila i dati e collega il contratto senza duplicare la scheda cliente.
             </p>
-            <select
-              value={selectedClientId}
-              onChange={(e) => handleSelectClient(e.target.value)}
-              style={{
-                width: "100%",
-                padding: "0.75rem 1rem",
-                borderRadius: "10px",
-                border: `1.5px solid ${BORDER}`,
-                background: "#faf8f5",
-                fontSize: "0.95rem",
-                fontWeight: 600,
-                color: ANTHRACITE,
-                fontFamily: "inherit",
-              }}
-            >
-              <option value="">— Nessun lead agganciato (inserimento libero o compilazione a carico cliente) —</option>
-              {availableClients.map((c) => {
-                const label = c.ragioneSociale || `${c.nome} ${c.cognome}`.trim() || c.email || c.telefono || "Contatto senza nome";
-                const details = [c.telefono, c.email].filter(Boolean).join(" · ");
-                return (
-                  <option key={c.id} value={c.id}>
-                    {label} {details ? `(${details})` : ""}
-                  </option>
-                );
-              })}
-            </select>
+
+            {selectedClientObj && (
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "0.5rem",
+                  padding: "0.65rem 0.9rem",
+                  marginBottom: "0.65rem",
+                  borderRadius: "10px",
+                  background: "#ecfdf5",
+                  border: "1px solid #a7f3d0",
+                  color: "#065f46",
+                  fontSize: "0.84rem",
+                }}
+              >
+                <div>
+                  <strong>
+                    ✅ Lead collegato:{" "}
+                    {selectedClientObj.ragioneSociale ||
+                      `${selectedClientObj.nome} ${selectedClientObj.cognome}`.trim() ||
+                      selectedClientObj.email ||
+                      selectedClientObj.telefono}
+                  </strong>
+                  <span style={{ marginLeft: "0.5rem", fontSize: "0.78rem", opacity: 0.9 }}>
+                    {[selectedClientObj.telefono, selectedClientObj.email].filter(Boolean).join(" · ")}
+                  </span>
+                </div>
+                <span style={{ fontSize: "0.72rem", fontWeight: 700, padding: "0.15rem 0.5rem", borderRadius: "999px", background: "#d1fae5" }}>
+                  ID CRM Collegato
+                </span>
+              </div>
+            )}
+
+            <div ref={crmDropdownRef} style={{ position: "relative" }}>
+              <div style={{ position: "relative", display: "flex", alignItems: "center" }}>
+                <input
+                  type="text"
+                  value={crmSearch}
+                  onFocus={() => setShowCrmDropdown(true)}
+                  onChange={(e) => {
+                    setCrmSearch(e.target.value);
+                    setShowCrmDropdown(true);
+                  }}
+                  placeholder="🔍 Cerca cliente CRM per nome, telefono o email..."
+                  aria-label="Cerca cliente CRM"
+                  style={{
+                    width: "100%",
+                    padding: "0.75rem 2.4rem 0.75rem 1rem",
+                    borderRadius: "10px",
+                    border: `1.5px solid ${BORDER}`,
+                    background: "#faf8f5",
+                    fontSize: "0.95rem",
+                    fontWeight: 500,
+                    color: ANTHRACITE,
+                    fontFamily: "inherit",
+                    boxSizing: "border-box",
+                  }}
+                />
+                {crmSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCrmSearch("")}
+                    aria-label="Pulisci ricerca CRM"
+                    style={{
+                      position: "absolute",
+                      right: "0.65rem",
+                      background: "transparent",
+                      border: "none",
+                      cursor: "pointer",
+                      color: "#78716c",
+                      fontWeight: 700,
+                      fontSize: "0.9rem",
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+
+              {showCrmDropdown && (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: 0,
+                    right: 0,
+                    top: "calc(100% + 4px)",
+                    zIndex: 50,
+                    background: "#ffffff",
+                    border: `1px solid ${BORDER}`,
+                    borderRadius: "10px",
+                    boxShadow: "0 12px 32px rgba(0,0,0,0.14)",
+                    maxHeight: "260px",
+                    overflowY: "auto",
+                  }}
+                >
+                  <div
+                    style={{
+                      padding: "0.45rem 0.85rem",
+                      fontSize: "0.74rem",
+                      fontWeight: 700,
+                      color: "#78716c",
+                      background: "#faf8f5",
+                      borderBottom: "1px solid #f0ece6",
+                    }}
+                  >
+                    {crmMatches.totalMatches === 0
+                      ? `Nessun contatto trovato per "${crmSearch}"`
+                      : `Mostrati ${crmMatches.matches.length} di ${crmMatches.totalMatches} contatti CRM`}
+                  </div>
+                  {crmMatches.matches.map((c) => {
+                    const label =
+                      c.ragioneSociale ||
+                      `${c.nome} ${c.cognome}`.trim() ||
+                      c.email ||
+                      c.telefono ||
+                      "Contatto senza nome";
+                    const partnerTxt = [c.partnerNome, c.partnerCognome].filter(Boolean).join(" ").trim();
+                    const details = [c.telefono, c.email].filter(Boolean).join(" · ");
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => handleSelectClient(c.id)}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "0.65rem 0.9rem",
+                          background: c.id === selectedClientId ? "#fffbeb" : "#ffffff",
+                          border: "none",
+                          borderBottom: "1px solid #f5f2ec",
+                          cursor: "pointer",
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "0.5rem",
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 700, fontSize: "0.88rem", color: "#1c1917" }}>
+                            {label}
+                            {partnerTxt && (
+                              <span style={{ fontWeight: 500, color: "#78716c" }}> &amp; {partnerTxt}</span>
+                            )}
+                          </div>
+                          {details && (
+                            <div style={{ fontSize: "0.76rem", color: "#57534e", marginTop: "0.15rem" }}>
+                              {details}
+                            </div>
+                          )}
+                        </div>
+                        <span style={{ fontSize: "0.72rem", color: "#92400e", fontWeight: 700, flexShrink: 0 }}>
+                          Seleziona
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </section>
         )}
 

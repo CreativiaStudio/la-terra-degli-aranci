@@ -1211,6 +1211,8 @@ export function getFinalContractsLocal(): any[] {
 }
 
 export interface AdminQuickQuotePayload {
+  client_id?: string;
+  existing_client?: any;
   cliente: {
     nome: string;
     cognome: string;
@@ -1271,7 +1273,7 @@ export function saveAdminQuickQuoteLocal(payload: AdminQuickQuotePayload) {
   const pec = tipoCliente === 'azienda' ? String(payload.pec || "").trim() : "";
   const codiceFiscale = String(payload.cliente.codice_fiscale || "").trim();
 
-  // Stesso cliente SOLO se coincidono contatto (email o telefono) E nome + cognome.
+  const explicitClientId = String(payload.client_id || "").trim();
   const hasContact = Boolean(email || telefono);
   const contactMatches = (c: any) =>
     (!!email && String(c.email || "").trim().toLowerCase() === email) ||
@@ -1281,32 +1283,37 @@ export function saveAdminQuickQuoteLocal(payload: AdminQuickQuotePayload) {
     String(c.cognome || "").trim().toLowerCase() === cognomeNorm;
 
   let client: any;
-  if (hasContact) {
+  if (explicitClientId) {
+    client = store.clients.find((c) => c && String(c.id) === explicitClientId);
+  }
+  if (!client && hasContact) {
     client = store.clients.find((c) => contactMatches(c) && nameMatches(c));
   }
 
   if (!client) {
-    // Persona (o simulazione) diversa: nuovo record cliente autonomo.
+    const ext = payload.existing_client || {};
+    // Persona (o simulazione) diversa: nuovo record cliente autonomo (o ripristino da Supabase preservando client_id).
     client = {
-      id: crypto.randomUUID(),
-      nome,
-      cognome,
-      email: emailRaw,
-      telefono,
-      codice_fiscale: codiceFiscale,
+      ...ext,
+      id: explicitClientId || crypto.randomUUID(),
+      nome: nome || String(ext.nome || "").trim(),
+      cognome: cognome || String(ext.cognome || "").trim(),
+      email: emailRaw || String(ext.email || "").trim(),
+      telefono: telefono || String(ext.telefono || "").trim(),
+      codice_fiscale: codiceFiscale || String(ext.codice_fiscale || "").trim(),
       tipo_cliente: tipoCliente,
-      ragione_sociale: ragioneSociale,
-      partita_iva: partitaIva,
-      sdi: sdi,
-      pec: pec,
-      sposera_nome: partnerNome,
-      sposera_cognome: partnerCognome,
-      provenienza: "Admin Rapido",
-      created_at: new Date().toISOString(),
+      ragione_sociale: ragioneSociale || String(ext.ragione_sociale || "").trim(),
+      partita_iva: partitaIva || String(ext.partita_iva || "").trim(),
+      sdi: sdi || String(ext.sdi || "").trim(),
+      pec: pec || String(ext.pec || "").trim(),
+      sposera_nome: partnerNome || String(ext.sposera_nome || ext.partner || "").trim(),
+      sposera_cognome: partnerCognome || String(ext.sposera_cognome || "").trim(),
+      provenienza: ext.provenienza || "Admin Rapido",
+      created_at: ext.created_at || new Date().toISOString(),
     };
     store.clients.unshift(client);
   } else {
-    // Stesso cliente: i dati dell'emissione corrente aggiornano il record.
+    // Stesso cliente: aggiorna solo i campi valorizzati senza sovrascrivere dati storici con stringhe vuote.
     if (nome) client.nome = nome;
     if (cognome) client.cognome = cognome;
     if (emailRaw) client.email = emailRaw;

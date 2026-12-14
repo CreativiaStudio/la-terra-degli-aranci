@@ -5,6 +5,7 @@ import { createQuote } from "../actions";
 import { useRouter } from "next/navigation";
 import ServiceItemsEditor, { ServiceItem } from "@/components/ServiceItemsEditor";
 import { calculateServiceSplit } from "@/lib/servicesCatalog";
+import { filterCrmContacts } from "@/lib/crmSearchHelper";
 
 export interface PreventivoInitialValues {
   clientId?: string;
@@ -13,9 +14,12 @@ export interface PreventivoInitialValues {
   partner?: string;
   email?: string;
   telefono?: string;
+  codice_fiscale?: string;
   tipoEvento?: string;
   dataEvento?: string;
   numeroOspiti?: number;
+  initialItems?: ServiceItem[];
+  noteProposta?: string;
 }
 
 export interface CrmClientOption {
@@ -147,7 +151,7 @@ export default function PreventivoForm({
     partner: initialValues?.partner || "",
     email: initialValues?.email || "",
     telefono: initialValues?.telefono || "",
-    codice_fiscale: "",
+    codice_fiscale: initialValues?.codice_fiscale || "",
     tipo_cliente: "privato" as "privato" | "azienda",
     ragione_sociale: "",
     partita_iva: "",
@@ -181,10 +185,12 @@ export default function PreventivoForm({
   const [validitaGiorni, setValiditaGiorni] = useState(30);
   const [opzioneGiorni, setOpzioneGiorni] = useState(7);
   const [predispostoDa, setPredispostoDa] = useState("Ing. Roberto Sola — Direzione");
-  const [noteProposta, setNoteProposta] = useState("");
+  const [noteProposta, setNoteProposta] = useState(initialValues?.noteProposta || "");
 
   // Extra servizi dal catalogo 129 voci / righe libere
-  const [extraItems, setExtraItems] = useState<ServiceItem[]>([]);
+  const [extraItems, setExtraItems] = useState<ServiceItem[]>(() =>
+    Array.isArray(initialValues?.initialItems) ? initialValues.initialItems : []
+  );
 
   const isSaturday = saturdayOverride !== null ? saturdayOverride : isIsoDateSaturday(dataEvento);
 
@@ -241,8 +247,12 @@ export default function PreventivoForm({
       list.push({
         id: "base-wedding-2026",
         descrizione: `Ricevimento Matrimonio · ${weddingCalc.menu.label} (${spaceLabel}, ${weddingCalc.adults} adulti, ${tierNote}${satNote})`,
-        quantita: weddingCalc.adults,
+        quantita: 1,
         prezzo_unitario: weddingCalc.adultsTotal,
+        totale: weddingCalc.adultsTotal,
+        pricing_mode: "persona",
+        tariffa_persona: weddingCalc.adultUnitPrice,
+        persone_calcolo: weddingCalc.adults,
         splitKey: "40_60",
         splitLabel: "40% Santo Stefano S.r.l. / 60% Iovino Banqueting S.r.l.",
       } as any);
@@ -251,8 +261,12 @@ export default function PreventivoForm({
         list.push({
           id: "kids-wedding-2026",
           descrizione: `Menu Bambini 3–12 anni (${weddingCalc.kids} bambini × € 60)`,
-          quantita: weddingCalc.kids,
+          quantita: 1,
           prezzo_unitario: weddingCalc.kidsTotal,
+          totale: weddingCalc.kidsTotal,
+          pricing_mode: "persona",
+          tariffa_persona: 60,
+          persone_calcolo: weddingCalc.kids,
           splitKey: "40_60",
           splitLabel: "40% Santo Stefano S.r.l. / 60% Iovino Banqueting S.r.l.",
         } as any);
@@ -268,15 +282,17 @@ export default function PreventivoForm({
           })`,
           quantita: 1,
           prezzo_unitario: weddingCalc.afterPartyTotal,
+          totale: weddingCalc.afterPartyTotal,
+          pricing_mode: "corpo",
           splitKey: "40_60",
           splitLabel: "40% Santo Stefano S.r.l. / 60% Iovino Banqueting S.r.l.",
         } as any);
       }
     } else {
+      const safeAdults = Math.max(1, Number(numeroAdulti) || 1);
+      const unitPriv = Number(privateUnitPrice) || 0;
       const totalPriv =
-        privatePricingMode === "persona"
-          ? Math.max(1, Number(numeroAdulti) || 1) * (Number(privateUnitPrice) || 0)
-          : Number(privateUnitPrice) || 0;
+        privatePricingMode === "persona" ? safeAdults * unitPriv : unitPriv;
       list.push({
         id: "base-evento-privato",
         descrizione: `${sottoTipoEvento} · ${SPACE_OPTIONS[spazio].label} (${
@@ -286,16 +302,25 @@ export default function PreventivoForm({
         })`,
         quantita: 1,
         prezzo_unitario: totalPriv,
+        totale: totalPriv,
+        pricing_mode: privatePricingMode,
+        tariffa_persona: privatePricingMode === "persona" ? unitPriv : undefined,
+        persone_calcolo: privatePricingMode === "persona" ? safeAdults : undefined,
         splitKey: "40_60",
         splitLabel: "40% Santo Stefano S.r.l. / 60% Iovino Banqueting S.r.l.",
       } as any);
 
       if (numeroBambini > 0) {
+        const kidsTot = numeroBambini * 60;
         list.push({
           id: "kids-privato",
           descrizione: `Menu Bambini 3–12 anni (${numeroBambini} bambini × € 60)`,
-          quantita: numeroBambini,
-          prezzo_unitario: numeroBambini * 60,
+          quantita: 1,
+          prezzo_unitario: kidsTot,
+          totale: kidsTot,
+          pricing_mode: "persona",
+          tariffa_persona: 60,
+          persone_calcolo: numeroBambini,
           splitKey: "40_60",
           splitLabel: "40% Santo Stefano S.r.l. / 60% Iovino Banqueting S.r.l.",
         } as any);
@@ -303,7 +328,21 @@ export default function PreventivoForm({
     }
 
     for (const ex of extraItems) {
-      list.push(ex);
+      const exTotal = Math.round((Number((ex as any).totale ?? ex.prezzo_unitario) || 0) * 100) / 100;
+      const exNome = String(ex.nome || "").trim();
+      const exDescRaw = String(ex.descrizione || "").trim();
+      const exDescrizione = exNome
+        ? exDescRaw && !exDescRaw.includes(exNome)
+          ? `${exNome} — ${exDescRaw}`
+          : exDescRaw || exNome
+        : exDescRaw || "Servizio extra";
+      list.push({
+        ...ex,
+        descrizione: exDescrizione,
+        quantita: 1,
+        prezzo_unitario: exTotal,
+        totale: exTotal,
+      });
     }
 
     return list;
@@ -322,35 +361,51 @@ export default function PreventivoForm({
     extraItems,
   ]);
 
-  // Calcolo Imponibile + IVA 10% (60% Iovino) / IVA 22% (40% Santo Stefano)
+  // Calcolo Imponibile + IVA 10% (Iovino) / IVA 22% (Santo Stefano) per singola riga
   const fiscalSummary = useMemo(() => {
-    const subtotale = allProposalItems.reduce((acc, item) => acc + (Number(item.prezzo_unitario) || 0), 0);
-    const imponibileNetto = Math.max(0, subtotale - (Number(scontoFisso) || 0));
+    let subtotale = 0;
+    let rawSantoStefanoNet = 0;
+    let rawIovinoNet = 0;
 
-    // Applica la regola di ripartizione 40% Santo Stefano (IVA 22%) / 60% Iovino (IVA 10%)
-    const split = calculateServiceSplit(imponibileNetto, "40_60");
-    const santoStefanoGross = Math.round((split.santoStefanoNet + split.santoStefanoIva) * 100) / 100;
-    const iovinoGross = Math.round((split.iovinoNet + split.iovinoIva) * 100) / 100;
+    for (const item of allProposalItems) {
+      const lineTotal = Number((item as any).totale ?? item.prezzo_unitario) || 0;
+      subtotale += lineTotal;
+      const itemSplitKey = String((item as any).splitKey || "40_60");
+      const itemSplitLabel = String((item as any).splitLabel || "");
+      const sp = calculateServiceSplit(lineTotal, itemSplitKey, itemSplitLabel);
+      rawSantoStefanoNet += sp.santoStefanoNet;
+      rawIovinoNet += sp.iovinoNet;
+    }
+
+    subtotale = Math.round(subtotale * 100) / 100;
+    const sconto = Math.max(0, Number(scontoFisso) || 0);
+    const imponibileNetto = Math.max(0, Math.round((subtotale - sconto) * 100) / 100);
+    const ratio = subtotale > 0 ? imponibileNetto / subtotale : 0;
+
+    const santoStefanoNet = Math.round(rawSantoStefanoNet * ratio * 100) / 100;
+    const iovinoNet = Math.round((imponibileNetto - santoStefanoNet) * 100) / 100;
+    const santoStefanoIva = Math.round(santoStefanoNet * 0.22 * 100) / 100;
+    const iovinoIva = Math.round(iovinoNet * 0.1 * 100) / 100;
+    const santoStefanoGross = Math.round((santoStefanoNet + santoStefanoIva) * 100) / 100;
+    const iovinoGross = Math.round((iovinoNet + iovinoIva) * 100) / 100;
+    const totaleIva = Math.round((santoStefanoIva + iovinoIva) * 100) / 100;
+
     return {
       subtotale,
       imponibileNetto,
-      santoStefanoNet: split.santoStefanoNet,
-      santoStefanoIva: split.santoStefanoIva,
+      santoStefanoNet,
+      santoStefanoIva,
       santoStefanoGross,
-      iovinoNet: split.iovinoNet,
-      iovinoIva: split.iovinoIva,
+      iovinoNet,
+      iovinoIva,
       iovinoGross,
-      totaleIva: Math.round((split.santoStefanoIva + split.iovinoIva) * 100) / 100,
-      totaleLordo: split.totalGross,
+      totaleIva,
+      totaleLordo: Math.round((imponibileNetto + totaleIva) * 100) / 100,
     };
   }, [allProposalItems, scontoFisso]);
 
   const filteredCrmClients = useMemo(() => {
-    const q = crmSearch.trim().toLowerCase();
-    if (!q) return crmClients.slice(0, 12);
-    return crmClients
-      .filter((c) => `${c.nome} ${c.cognome} ${c.partner || ""} ${c.telefono} ${c.email}`.toLowerCase().includes(q))
-      .slice(0, 15);
+    return filterCrmContacts(crmClients, crmSearch, 15).matches;
   }, [crmClients, crmSearch]);
 
   const handleSelectCrmClient = (c: CrmClientOption) => {
@@ -421,7 +476,7 @@ export default function PreventivoForm({
     border: "1px solid #e0ddd9",
     borderRadius: "8px",
     boxSizing: "border-box" as const,
-    marginBottom: "0.6rem",
+    marginBottom: 0,
     fontFamily: "inherit",
     fontSize: "0.95rem",
     background: "#fff",
@@ -481,10 +536,49 @@ export default function PreventivoForm({
 
         {/* Picker CRM da Supabase */}
         {crmClients.length > 0 && (
-          <div className="no-print" style={{ position: "relative", marginBottom: "1.2rem", background: "#faf8f5", padding: "0.9rem 1rem", borderRadius: "10px", border: "1px solid #ece7df" }}>
-            <label style={{ ...labelStyle, color: "#8a6a2f", marginBottom: "0.4rem" }}>
-              🔎 Seleziona un cliente già presente nel CRM Supabase ({crmClients.length} profili) — opzionale
-            </label>
+          <div className="no-print" style={{ position: "relative", marginBottom: "1.2rem", background: "#faf8f5", padding: "0.95rem 1rem", borderRadius: "10px", border: "1px solid #ece7df" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.45rem" }}>
+              <label style={{ ...labelStyle, color: "#8a6a2f", marginBottom: 0 }}>
+                🔎 Cerca cliente CRM ({crmClients.length} profili) — nome, partner, telefono o email
+              </label>
+              {cliente.id && (
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.45rem",
+                    padding: "0.2rem 0.65rem",
+                    borderRadius: "999px",
+                    background: "#ecfdf5",
+                    border: "1px solid #a7f3d0",
+                    color: "#065f46",
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                  }}
+                >
+                  ✅ Cliente CRM collegato
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCliente((prev) => ({ ...prev, id: "" }));
+                      setCrmSearch("");
+                    }}
+                    style={{
+                      background: "transparent",
+                      border: "none",
+                      color: "#065f46",
+                      cursor: "pointer",
+                      fontWeight: 800,
+                      padding: 0,
+                      fontSize: "0.75rem",
+                    }}
+                    title="Scollega anagrafica CRM"
+                  >
+                    ✕ Scollega
+                  </button>
+                </span>
+              )}
+            </div>
             <input
               type="text"
               value={crmSearch}
@@ -551,7 +645,7 @@ export default function PreventivoForm({
           </div>
         )}
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.9rem" }}>
+        <div className="tda-prev-grid-3" style={{ marginBottom: "1rem" }}>
           <div>
             <label style={labelStyle}>Nome *</label>
             <input type="text" style={inputStyle} required value={cliente.nome} onChange={(e) => setCliente({ ...cliente, nome: e.target.value })} placeholder="Es. Lorenzo" />
@@ -566,7 +660,7 @@ export default function PreventivoForm({
           </div>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "0.9rem" }}>
+        <div className="tda-prev-grid-3" style={{ marginBottom: "0.2rem" }}>
           <div>
             <label style={labelStyle}>Email Cliente (per invio link & Area Clienti)</label>
             <input type="email" style={inputStyle} value={cliente.email} onChange={(e) => setCliente({ ...cliente, email: e.target.value })} placeholder="coppia@email.com" />
@@ -582,7 +676,7 @@ export default function PreventivoForm({
         </div>
 
         {cliente.tipo_cliente === "azienda" && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.9rem", marginTop: "0.3rem" }}>
+          <div className="tda-prev-grid-2" style={{ marginTop: "1rem" }}>
             <div>
               <label style={labelStyle}>Ragione Sociale *</label>
               <input type="text" style={inputStyle} required value={cliente.ragione_sociale} onChange={(e) => setCliente({ ...cliente, ragione_sociale: e.target.value })} placeholder="Es. Azienda S.r.l." />
@@ -601,7 +695,7 @@ export default function PreventivoForm({
           2. Evento, Spazi & Listino Ufficiale 2026
         </h2>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "0.9rem", marginBottom: "1rem" }}>
+        <div className={tipoEvento === "eventi" ? "tda-prev-grid-4" : "tda-prev-grid-3"} style={{ marginBottom: "1.15rem" }}>
           <div>
             <label style={labelStyle}>Tipologia Evento *</label>
             <select
@@ -651,7 +745,7 @@ export default function PreventivoForm({
         {/* Spazi Riservati */}
         <div style={{ marginBottom: "1.3rem" }}>
           <label style={labelStyle}>Spazio & Formula di Concessione</label>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.7rem" }}>
+          <div className="tda-prev-grid-4">
             {(Object.keys(SPACE_OPTIONS) as SpaceOptionKey[]).map((key) => {
               const opt = SPACE_OPTIONS[key];
               const active = spazio === key;
@@ -686,7 +780,7 @@ export default function PreventivoForm({
             <label style={{ ...labelStyle, color: "#8a6a2f", marginBottom: "0.7rem" }}>
               🍽️ Scegli uno dei 3 Menu Matrimonio 2026 (Preventivo Matrimonio Estivo)
             </label>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "0.8rem", marginBottom: "1.1rem" }}>
+            <div className="tda-prev-grid-3" style={{ marginBottom: "1.1rem" }}>
               {(Object.keys(WEDDING_MENUS_2026) as MenuKey2026[]).map((k) => {
                 const m = WEDDING_MENUS_2026[k];
                 const active = menuKey === k;
@@ -720,7 +814,7 @@ export default function PreventivoForm({
               })}
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.9rem", alignItems: "end" }}>
+            <div className="tda-prev-grid-3" style={{ alignItems: "end" }}>
               <div>
                 <label style={labelStyle}>Adulti ({numeroAdulti >= 100 ? "100+ → base € 130" : "70–99 → +€ 10 (€ 140)"})</label>
                 <input
@@ -766,12 +860,12 @@ export default function PreventivoForm({
                 />
                 🎧 Aggiungi After Party Sala Tufo (€ 2.500 fino a 50 ospiti)
                 <span style={{ fontSize: "0.72rem", fontWeight: 700, background: "#fef3c7", color: "#92400e", padding: "2px 8px", borderRadius: "999px" }}>
-                  Extra &gt;50 ospiti: da confermare 30€ vs 40€
+                  Extra &gt;50 ospiti: € 30 / € 40
                 </span>
               </label>
 
               {afterPartyEnabled && (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.8rem", marginTop: "0.75rem" }}>
+                <div className="tda-prev-grid-2" style={{ marginTop: "0.75rem" }}>
                   <div>
                     <label style={labelStyle}>Ospiti previsti After Party</label>
                     <input
@@ -803,7 +897,7 @@ export default function PreventivoForm({
         ) : (
           /* Configurazione Eventi Privati / Corporate */
           <div style={{ background: "#faf8f5", padding: "1.2rem", borderRadius: "12px", border: "1px solid #ece7df" }}>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.9rem" }}>
+            <div className="tda-prev-grid-4">
               <div>
                 <label style={labelStyle}>Modalità Tariffa</label>
                 <select
@@ -872,7 +966,7 @@ export default function PreventivoForm({
         />
 
         {/* Condizioni & Firma Direzione */}
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.9rem", marginTop: "1.5rem", paddingTop: "1.2rem", borderTop: "1px solid #eee" }}>
+        <div className="tda-prev-grid-3" style={{ marginTop: "1.5rem", marginBottom: "1rem", paddingTop: "1.2rem", borderTop: "1px solid #eee" }}>
           <div>
             <label style={labelStyle}>Validità Proposta (giorni)</label>
             <input type="number" min={1} style={inputStyle} value={validitaGiorni} onChange={(e) => setValiditaGiorni(parseInt(e.target.value, 10) || 30)} />
@@ -921,7 +1015,7 @@ export default function PreventivoForm({
             <div style={{ fontWeight: 700, color: "#1e293b", marginBottom: "0.5rem" }}>
               ⚖️ Ripartizione Fiscale & IVA (Prezzi al netto IVA)
             </div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "0.6rem" }}>
+            <div className="tda-prev-grid-2">
               <div>
                 <strong>60% Iovino Banqueting S.r.l.</strong> (somministrazione, IVA 10%):
                 <div>Netto {euro(fiscalSummary.iovinoNet)} + IVA {euro(fiscalSummary.iovinoIva)} = <strong>{euro(fiscalSummary.iovinoGross)}</strong></div>

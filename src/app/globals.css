@@ -677,3 +677,79 @@ input:read-only {
     box-sizing: border-box;
   }
 }
+
+/* ============================================================================
+   Griglie simmetriche Preventivatore & Catalogo Servizi (2 / 3 / 4 colonne)
+   ============================================================================ */
+
+.tda-prev-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.tda-prev-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.tda-prev-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.tda-prev-grid-2 > *,
+.tda-prev-grid-3 > *,
+.tda-prev-grid-4 > * {
+  min-width: 0;
+}
+
+.tda-service-item-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.tda-catalog-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.tda-catalog-modal-grid > * {
+  min-width: 0;
+}
+
+@media (max-width: 1023px) {
+  .tda-prev-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tda-prev-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .tda-prev-grid-2,
+  .tda-prev-grid-3,
+  .tda-catalog-modal-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tda-service-item-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+}
+
+@media (max-width: 560px) {
+  .tda-prev-grid-4 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+

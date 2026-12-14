@@ -39,13 +39,25 @@ export default function PreventiviOverviewClient({
     if (filterStatus === "bozze") {
       return q.status === "bozza_visita" || q.source === "tablet_segreteria";
     }
-    if (filterStatus !== "tutti" && q.status !== filterStatus) return false;
+    if (filterStatus === "convertito") {
+      if (q.status !== "convertito" && q.status !== "firmato") return false;
+    } else if (filterStatus !== "tutti" && q.status !== filterStatus) {
+      return false;
+    }
 
     if (searchQuery.trim() !== "") {
       const qLower = searchQuery.toLowerCase();
+      const qDigits = searchQuery.replace(/\D/g, "").replace(/^0039(?=\d{7,})|^39(?=\d{9,})/, "");
       const nomeCompleto = `${q.clients?.nome || ""} ${q.clients?.cognome || ""}`.toLowerCase();
       const email = (q.clients?.email || "").toLowerCase();
-      return nomeCompleto.includes(qLower) || email.includes(qLower);
+      const telefono = (q.clients?.telefono || "").toLowerCase();
+      const phoneDigits = telefono.replace(/\D/g, "").replace(/^0039(?=\d{7,})|^39(?=\d{9,})/, "");
+      return (
+        nomeCompleto.includes(qLower) ||
+        email.includes(qLower) ||
+        telefono.includes(qLower) ||
+        (qDigits.length >= 3 && phoneDigits.includes(qDigits))
+      );
     }
 
     return true;
