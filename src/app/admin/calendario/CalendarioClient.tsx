@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import type { CSSProperties } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -18,6 +18,11 @@ import { it } from "date-fns/locale";
 import type { PendingContractLocal, QuickCalendarOptionLocal, GoogleCalendarEvent } from "@/lib/localDb";
 import { normalizeTipoEsclusiva, isTufoSide, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
 import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
+import {
+  buildGoogleCalendarDayUrl,
+  buildGoogleCalendarEventUrl,
+  openGoogleCalendarPopup,
+} from "@/lib/gcalUrl";
 import {
   saveQuickCalendarOptionAction,
   releaseQuickCalendarOptionAction,
@@ -113,6 +118,9 @@ interface CalendarEvent {
   formulaOpzione?: OptionFormula;
   // Google Calendar Integration
   isGCal?: boolean;
+  gcalId?: string;
+  gcalCalendarId?: string;
+  gcalHtmlLink?: string;
   isVerbalOption?: boolean;
   isOptionDeadline?: boolean;
   isInternalMemo?: boolean;
@@ -982,12 +990,24 @@ function buildEvents(
     const turno = q.turno || q.opzione?.turno || "pranzo";
     const isWedding = q.tipo_evento === "wedding";
 
+    const matchedIsGCal = Boolean(
+      matchedGcal ||
+        id.startsWith("gcal-ev-") ||
+        q.gcal_id ||
+        q.source === "google_calendar" ||
+        q.is_gcal_projected
+    );
+
     events.push({
       id: String(q.id),
       quoteId: String(q.id),
       clientId: q.client_id ? String(q.client_id) : undefined,
       contractCode: q.contract_code || matchedGcal?.contract_code,
       sottoTipo: q.sotto_tipo_evento || matchedGcal?.sotto_tipo_evento,
+      isGCal: matchedIsGCal,
+      gcalId: matchedGcal?.gcal_id || q.gcal_id,
+      gcalCalendarId: matchedGcal?.calendar_id || q.calendar_id,
+      gcalRawSummary: matchedGcal?.summary || q.gcal_raw_summary,
       title: isVisita
         ? `Visita Accoglienza ${clientName}`
         : `${isWedding ? "Matrimonio" : "Evento Privato"} ${clientName}`,
@@ -1062,6 +1082,8 @@ function buildEvents(
       isPending: isVerbal,
       tipoEsclusiva: isFullVillaGCal ? "esclusiva" : "semi_esclusiva",
       isGCal: true,
+      gcalId: g.gcal_id || String(g.id).replace(/^gcal-/, ""),
+      gcalCalendarId: g.calendar_id,
       isVerbalOption: isVerbal,
       isOptionDeadline,
       isInternalMemo: isInternal,
@@ -1698,6 +1720,29 @@ export default function CalendarioClient({
   const [isSyncingGCal, setIsSyncingGCal] = useState(false);
   const [syncMsg, setSyncMsg] = useState(initialBannerMessage || "");
   const [dismissingAnomalyId, setDismissingAnomalyId] = useState<string | null>(null);
+  const pendingGCalPopupSyncRef = useRef(false);
+  const handleSyncLiveRef = useRef<() => Promise<void>>(async () => {});
+  const gcalAccountEmail = gcalAuth?.email || "segreteriatda@gmail.com";
+
+  const handleOpenGoogleCalendar = (url: string, helperToast?: string) => {
+    pendingGCalPopupSyncRef.current = Boolean(gcalAuth?.connected);
+    openGoogleCalendarPopup(url);
+    if (helperToast) {
+      setToast(helperToast);
+      window.setTimeout(() => setToast(""), 5500);
+    }
+  };
+
+  useEffect(() => {
+    if (!gcalAuth?.connected) return;
+    const onFocusReturn = () => {
+      if (!pendingGCalPopupSyncRef.current) return;
+      pendingGCalPopupSyncRef.current = false;
+      void handleSyncLiveRef.current();
+    };
+    window.addEventListener("focus", onFocusReturn);
+    return () => window.removeEventListener("focus", onFocusReturn);
+  }, [gcalAuth?.connected]);
 
   const handleDismissAnomaly = async (anomalyId: string) => {
     setDismissingAnomalyId(anomalyId);
@@ -1742,6 +1787,7 @@ export default function CalendarioClient({
       setIsSyncingGCal(false);
     }
   };
+  handleSyncLiveRef.current = handleSyncLive;
 
   const handleDisconnect = async () => {
     if (
@@ -2431,31 +2477,119 @@ export default function CalendarioClient({
                 {isSyncingGCal ? "⏳ Sync…" : "🔄 Sincronizza"}
               </button>
             )}
+
+            <a
+              href={buildGoogleCalendarDayUrl({
+                date:
+                  searchDate ||
+                  highlightIso ||
+                  format(currentMonth, "yyyy-MM-dd"),
+                accountEmail: gcalAccountEmail,
+              })}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                const targetIso =
+                  searchDate ||
+                  highlightIso ||
+                  format(currentMonth, "yyyy-MM-dd");
+                handleOpenGoogleCalendar(
+                  buildGoogleCalendarDayUrl({
+                    date: targetIso,
+                    accountEmail: gcalAccountEmail,
+                  }),
+                  "📅 Google Calendar aperto: ogni modifica fatta lì verrà sincronizzata al rientro."
+                );
+              }}
+              title="Apri Google Calendar in una finestra popup senza uscire dal gestionale"
+              style={{
+                padding: "0.34rem 0.75rem",
+                borderRadius: "999px",
+                border: "1px solid #bfdbfe",
+                background: "#eff6ff",
+                color: "#1d4ed8",
+                fontSize: "0.74rem",
+                fontWeight: 800,
+                textDecoration: "none",
+                whiteSpace: "nowrap",
+              }}
+            >
+              📅 Apri Google Calendar
+            </a>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openOptionModal()}
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "0.45rem",
-            padding: "0.65rem 1.15rem",
-            borderRadius: "12px",
-            border: "none",
-            cursor: "pointer",
-            fontFamily: "inherit",
-            fontWeight: 800,
-            fontSize: "0.88rem",
-            color: "#ffffff",
-            background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)",
-            boxShadow: "0 6px 16px rgba(229,140,44,0.3)",
-            whiteSpace: "nowrap",
-          }}
-        >
-          ＋ Fissa Opzione (7gg)
-        </button>
+        {!gcalWriteEnabled ? (
+          <a
+            href={buildGoogleCalendarDayUrl({
+              date:
+                searchDate ||
+                highlightIso ||
+                format(currentMonth, "yyyy-MM-dd"),
+              accountEmail: gcalAccountEmail,
+            })}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              const targetIso =
+                searchDate ||
+                highlightIso ||
+                format(currentMonth, "yyyy-MM-dd");
+              handleOpenGoogleCalendar(
+                buildGoogleCalendarDayUrl({
+                  date: targetIso,
+                  accountEmail: gcalAccountEmail,
+                }),
+                "📅 Google Calendar aperto sul giorno selezionato: blocca la data o fissa l'opzione (?) direttamente lì."
+              );
+            }}
+            title="Per bloccare una data o fissare un'opzione usa sempre Google Calendar (Fonte Unica)"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.45rem",
+              padding: "0.65rem 1.15rem",
+              borderRadius: "12px",
+              border: "none",
+              cursor: "pointer",
+              fontFamily: "inherit",
+              fontWeight: 800,
+              fontSize: "0.86rem",
+              color: "#ffffff",
+              background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+              boxShadow: "0 6px 16px rgba(37,99,235,0.28)",
+              textDecoration: "none",
+              whiteSpace: "nowrap",
+            }}
+          >
+            📅 Blocca Data / Fissa Opzione (GCal)
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openOptionModal()}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.45rem",
+              padding: "0.65rem 1.15rem",
+              borderRadius: "12px",
+              border: "none",
+              cursor: "pointer",
+              fontFamily: "inherit",
+              fontWeight: 800,
+              fontSize: "0.88rem",
+              color: "#ffffff",
+              background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)",
+              boxShadow: "0 6px 16px rgba(229,140,44,0.3)",
+              whiteSpace: "nowrap",
+            }}
+          >
+            ＋ Fissa Opzione (7gg)
+          </button>
+        )}
       </div>
 
       {/* PANNELLO DETTAGLI GOOGLE CALENDAR (COLLASSABILE — APERTO DI DEFAULT SOLO SE DISCONNESSO O CON ANOMALIE) */}
@@ -3056,13 +3190,37 @@ export default function CalendarioClient({
                     📍 Vai al giorno
                   </button>
                   {searchLevel !== "occupata" && searchFreeTurno && (
-                    <button
-                      type="button"
-                      onClick={() => openOptionModal({ iso: searchPlan.iso, turno: searchFreeTurno })}
-                      style={{ ...SEARCH_BTN, border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff" }}
-                    >
-                      ⚡ Opzione rapida
-                    </button>
+                    !gcalWriteEnabled ? (
+                      <a
+                        href={buildGoogleCalendarDayUrl({
+                          date: searchPlan.iso,
+                          accountEmail: gcalAccountEmail,
+                        })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          handleOpenGoogleCalendar(
+                            buildGoogleCalendarDayUrl({
+                              date: searchPlan.iso,
+                              accountEmail: gcalAccountEmail,
+                            }),
+                            `📅 Aperto il ${formatDateOnly(searchPlan.iso)} su Google Calendar: inserisci lì la data o l'opzione (?).`
+                          );
+                        }}
+                        style={{ ...SEARCH_BTN, border: "none", background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)", color: "#ffffff", textDecoration: "none", display: "inline-flex", alignItems: "center" }}
+                      >
+                        📅 Blocca su Google Calendar
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openOptionModal({ iso: searchPlan.iso, turno: searchFreeTurno })}
+                        style={{ ...SEARCH_BTN, border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff" }}
+                      >
+                        ⚡ Opzione rapida
+                      </button>
+                    )
                   )}
                 </div>
               </div>
@@ -3112,15 +3270,39 @@ export default function CalendarioClient({
                           >
                             📍 Vai
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openOptionModal({ iso: alt.iso, turno: searchTurno === "cena" ? "cena" : "pranzo" })
-                            }
-                            style={{ ...SEARCH_BTN, padding: "0.3rem 0.6rem", fontSize: "0.72rem", border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff" }}
-                          >
-                            ⚡ Opzione
-                          </button>
+                          {!gcalWriteEnabled ? (
+                            <a
+                              href={buildGoogleCalendarDayUrl({
+                                date: alt.iso,
+                                accountEmail: gcalAccountEmail,
+                              })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                handleOpenGoogleCalendar(
+                                  buildGoogleCalendarDayUrl({
+                                    date: alt.iso,
+                                    accountEmail: gcalAccountEmail,
+                                  }),
+                                  `📅 Aperto il ${formatDateOnly(alt.iso)} su Google Calendar: blocca lì la data o fissa l'opzione (?).`
+                                );
+                              }}
+                              style={{ ...SEARCH_BTN, padding: "0.3rem 0.6rem", fontSize: "0.72rem", border: "none", background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)", color: "#ffffff", textDecoration: "none", display: "inline-flex", alignItems: "center" }}
+                            >
+                              📅 Apri GCal
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openOptionModal({ iso: alt.iso, turno: searchTurno === "cena" ? "cena" : "pranzo" })
+                              }
+                              style={{ ...SEARCH_BTN, padding: "0.3rem 0.6rem", fontSize: "0.72rem", border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff" }}
+                            >
+                              ⚡ Opzione
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setSearchDate(alt.iso)}
@@ -3310,31 +3492,72 @@ export default function CalendarioClient({
                       </span>
                     </div>
 
-                    <button
-                      type="button"
-                      title={`Blocca data o fissa opzione per il ${format(day, "dd/MM/yyyy")}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleChooseSlot({ iso: plan.iso, formula: "esclusiva" });
-                      }}
-                      style={{
-                        width: "22px",
-                        height: "22px",
-                        borderRadius: "6px",
-                        border: "1px solid rgba(0,0,0,0.1)",
-                        background: "rgba(255,255,255,0.85)",
-                        color: "#544e45",
-                        fontSize: "0.78rem",
-                        fontWeight: 800,
-                        cursor: "pointer",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        flexShrink: 0,
-                      }}
-                    >
-                      ＋
-                    </button>
+                    {!gcalWriteEnabled ? (
+                      <a
+                        href={buildGoogleCalendarDayUrl({
+                          date: plan.iso,
+                          accountEmail: gcalAccountEmail,
+                        })}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title={`Blocca data o fissa opzione su Google Calendar per il ${format(day, "dd/MM/yyyy")}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          handleOpenGoogleCalendar(
+                            buildGoogleCalendarDayUrl({
+                              date: plan.iso,
+                              accountEmail: gcalAccountEmail,
+                            }),
+                            `📅 Aperto il ${format(day, "dd/MM/yyyy")} su Google Calendar: blocca data o fissa opzione (?) direttamente lì.`
+                          );
+                        }}
+                        style={{
+                          width: "22px",
+                          height: "22px",
+                          borderRadius: "6px",
+                          border: "1px solid #bfdbfe",
+                          background: "#eff6ff",
+                          color: "#1d4ed8",
+                          fontSize: "0.78rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          textDecoration: "none",
+                        }}
+                      >
+                        ＋
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        title={`Blocca data o fissa opzione per il ${format(day, "dd/MM/yyyy")}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleChooseSlot({ iso: plan.iso, formula: "esclusiva" });
+                        }}
+                        style={{
+                          width: "22px",
+                          height: "22px",
+                          borderRadius: "6px",
+                          border: "1px solid rgba(0,0,0,0.1)",
+                          background: "rgba(255,255,255,0.85)",
+                          color: "#544e45",
+                          fontSize: "0.78rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                        }}
+                      >
+                        ＋
+                      </button>
+                    )}
                   </div>
 
                   {/* Giorno totalmente vuoto: colpo d'occhio pulito */}
@@ -3505,7 +3728,20 @@ export default function CalendarioClient({
       )}
 
       {/* MODALE DETTAGLIO & MODIFICA */}
-      {selectedEvent && editForm && (
+      {selectedEvent && editForm && (() => {
+        const isReadOnlyGCalEvent = Boolean(selectedEvent.isGCal && !gcalWriteEnabled);
+        const gcalEventDeepUrl = buildGoogleCalendarEventUrl({
+          gcalId: selectedEvent.gcalId,
+          calendarId: selectedEvent.gcalCalendarId,
+          accountEmail: gcalAccountEmail,
+          date: selectedEvent.data,
+          htmlLink: selectedEvent.gcalHtmlLink,
+        });
+        const lockedFieldStyle: CSSProperties = isReadOnlyGCalEvent
+          ? { opacity: 0.78, cursor: "not-allowed", background: "#f5f5f4", borderColor: "#d6d3d1", color: "#57534e" }
+          : {};
+
+        return (
         <div style={{
           position: "fixed",
           top: 0,
@@ -3608,7 +3844,7 @@ export default function CalendarioClient({
                 padding: "1rem 1.1rem",
                 marginBottom: "1.4rem"
               }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem", flexWrap: "wrap", gap: "0.4rem" }}>
                   <span style={{ fontWeight: 800, color: selectedEvent.location === "villa_pagodina" ? "#7e22ce" : "#b45f0c" }}>
                     {selectedEvent.location === "villa_pagodina" ? "🏡 VILLA PAGODINA (GCal)" : "📅 SINCRONIZZATO DA GOOGLE CALENDAR"}
                   </span>
@@ -3618,6 +3854,55 @@ export default function CalendarioClient({
                     </span>
                   )}
                 </div>
+
+                {isReadOnlyGCalEvent && (
+                  <div
+                    style={{
+                      marginBottom: "0.85rem",
+                      padding: "0.75rem 0.9rem",
+                      borderRadius: "10px",
+                      background: "#ffffff",
+                      border: "1.5px solid #93c5fd",
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "0.65rem",
+                    }}
+                  >
+                    <div style={{ flex: "1 1 250px", fontSize: "0.8rem", color: "#1e3a8a", lineHeight: 1.45 }}>
+                      🔒 <strong>Fonte Unica Google Calendar (Sola Lettura):</strong> per modificare data, orario, sala o annullare questo evento agisci direttamente su Google Calendar. Al rientro il gestionale si riallinea in automatico.
+                    </div>
+                    <a
+                      href={gcalEventDeepUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleOpenGoogleCalendar(
+                          gcalEventDeepUrl,
+                          "📅 Evento aperto su Google Calendar: dopo aver salvato lì, rientra qui per sincronizzare."
+                        );
+                      }}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "0.4rem",
+                        padding: "0.55rem 0.95rem",
+                        borderRadius: "9px",
+                        background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
+                        color: "#ffffff",
+                        fontSize: "0.8rem",
+                        fontWeight: 800,
+                        textDecoration: "none",
+                        whiteSpace: "nowrap",
+                        boxShadow: "0 4px 12px rgba(37,99,235,0.22)",
+                      }}
+                    >
+                      📅 Apri Evento su Google Calendar
+                    </a>
+                  </div>
+                )}
 
                 <div style={{ fontSize: "0.88rem", color: "#2c2a27", lineHeight: 1.5, marginBottom: "0.8rem" }}>
                   <div><strong>Cliente:</strong> {selectedEvent.clientName}</div>
@@ -3855,6 +4140,12 @@ export default function CalendarioClient({
 
             <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
 
+              {isReadOnlyGCalEvent && (
+                <div style={{ fontSize: "0.78rem", color: "#78716c", background: "#f5f5f4", border: "1px solid #e7e5e4", borderRadius: "10px", padding: "0.6rem 0.85rem", fontWeight: 600 }}>
+                  🔒 Campi in sola consultazione da Google Calendar. Per cambiare la categoria statistica o collegare il cliente usa <strong>📋 Dettaglio Evento</strong>.
+                </div>
+              )}
+
               {/* Riga 1: Data Evento & Orario */}
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
                 <div>
@@ -3863,9 +4154,10 @@ export default function CalendarioClient({
                   </label>
                   <input
                     type="date"
+                    disabled={isReadOnlyGCalEvent}
                     value={editForm.data || ""}
                     onChange={(e) => setEditForm({ ...editForm, data: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e58c2c", background: "#fff7ed", color: "#1e1b18", fontWeight: 700, outline: "none" }}
+                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e58c2c", background: "#fff7ed", color: "#1e1b18", fontWeight: 700, outline: "none", ...lockedFieldStyle }}
                   />
                 </div>
 
@@ -3875,9 +4167,10 @@ export default function CalendarioClient({
                   </label>
                   <input
                     type="text"
+                    disabled={isReadOnlyGCalEvent}
                     value={editForm.ora || ""}
                     onChange={(e) => setEditForm({ ...editForm, ora: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none" }}
+                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none", ...lockedFieldStyle }}
                   />
                 </div>
               </div>
@@ -3889,9 +4182,10 @@ export default function CalendarioClient({
                     Tipologia Evento:
                   </label>
                   <select
+                    disabled={isReadOnlyGCalEvent}
                     value={editForm.tipo || "wedding"}
                     onChange={(e) => setEditForm({ ...editForm, tipo: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none" }}
+                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none", ...lockedFieldStyle }}
                   >
                     <option value="wedding">💍 Matrimonio</option>
                     <option value="privato">🎉 Evento Privato (Battesimo/Comunione/Festa)</option>
@@ -3904,9 +4198,10 @@ export default function CalendarioClient({
                     Occupazione Sale &amp; Esclusività:
                   </label>
                   <select
+                    disabled={isReadOnlyGCalEvent}
                     value={editForm.sala || "esclusiva_villa"}
                     onChange={(e) => setEditForm({ ...editForm, sala: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none" }}
+                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none", ...lockedFieldStyle }}
                   >
                     <option value="esclusiva_villa">👑 Esclusiva Intera Villa (6.000 mq)</option>
                     <option value="sala_bianca">🏛️ Sala Bianca e relativi giardini</option>
@@ -3919,17 +4214,20 @@ export default function CalendarioClient({
               {/* Riga 3: Note & Istruzioni */}
               <div>
                 <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
-                  Note Direzionali per lo Staff / Motivo Spostamento:
+                  {isReadOnlyGCalEvent
+                    ? "Note sincronizzate da Google Calendar (Sola Lettura):"
+                    : "Note Direzionali per lo Staff / Motivo Spostamento:"}
                 </label>
                 <textarea
+                  disabled={isReadOnlyGCalEvent}
                   value={editForm.note || ""}
                   onChange={(e) => setEditForm({ ...editForm, note: e.target.value })}
-                  style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fffefb", color: "#2c2a27", fontSize: "0.88rem", minHeight: "80px" }}
+                  style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fffefb", color: "#2c2a27", fontSize: "0.88rem", minHeight: "80px", ...lockedFieldStyle }}
                 />
               </div>
 
-              {/* Conferma Esplicita Annullamento Evento (Call 05/11) */}
-              {cancelConfirmOpen && (
+              {/* Conferma Esplicita Annullamento Evento (Call 05/11) — solo entità locali/scrivibili */}
+              {!isReadOnlyGCalEvent && cancelConfirmOpen && (
                 <div style={{ background: "#fef2f2", border: "1.5px solid #fca5a5", borderRadius: "14px", padding: "1rem", display: "flex", flexDirection: "column", gap: "0.65rem" }}>
                   <div style={{ fontWeight: 800, color: "#991b1b", fontSize: "0.92rem" }}>
                     ⚠️ Confermi l&apos;annullamento di &ldquo;{selectedEvent.clientName}&rdquo;?
@@ -3968,7 +4266,7 @@ export default function CalendarioClient({
                 </div>
               )}
 
-              {/* Footer Azioni: Scheda Regia 360° + Annulla Evento + Salva */}
+              {/* Footer Azioni: Dettaglio Evento + GCal (se Sola Lettura) o Annulla/Salva */}
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", marginTop: "0.5rem", flexWrap: "wrap" }}>
                 <div style={{ display: "flex", gap: "0.55rem", flexWrap: "wrap" }}>
                   {selectedEvent.tipo !== "visita" && (selectedEvent.quoteId || selectedEvent.id) && (
@@ -3979,14 +4277,32 @@ export default function CalendarioClient({
                       📋 Dettaglio Evento
                     </Link>
                   )}
-                  {!cancelConfirmOpen && selectedEvent.tipo !== "visita" && (
-                    <button
-                      type="button"
-                      onClick={() => setCancelConfirmOpen(true)}
-                      style={{ padding: "0.7rem 1rem", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", color: "#b91c1c", cursor: "pointer" }}
+                  {isReadOnlyGCalEvent ? (
+                    <a
+                      href={gcalEventDeepUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleOpenGoogleCalendar(
+                          gcalEventDeepUrl,
+                          "📅 Evento aperto su Google Calendar: sposta, modifica o annulla direttamente lì."
+                        );
+                      }}
+                      style={{ padding: "0.7rem 1rem", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", color: "#1d4ed8", textDecoration: "none" }}
                     >
-                      🚫 Annulla Evento
-                    </button>
+                      📅 Modifica / Annulla su GCal
+                    </a>
+                  ) : (
+                    !cancelConfirmOpen && selectedEvent.tipo !== "visita" && (
+                      <button
+                        type="button"
+                        onClick={() => setCancelConfirmOpen(true)}
+                        style={{ padding: "0.7rem 1rem", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", color: "#b91c1c", cursor: "pointer" }}
+                      >
+                        🚫 Annulla Evento
+                      </button>
+                    )
                   )}
                 </div>
 
@@ -3998,13 +4314,15 @@ export default function CalendarioClient({
                   >
                     Chiudi
                   </button>
-                  <button
-                    type="button"
-                    onClick={handleSaveEdit}
-                    style={{ padding: "0.75rem 1.4rem", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", border: "none", borderRadius: "10px", fontWeight: 800, color: "#ffffff", cursor: "pointer", boxShadow: "0 4px 14px rgba(229,140,44,0.3)" }}
-                  >
-                    💾 Salva Modifiche
-                  </button>
+                  {!isReadOnlyGCalEvent && (
+                    <button
+                      type="button"
+                      onClick={handleSaveEdit}
+                      style={{ padding: "0.75rem 1.4rem", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", border: "none", borderRadius: "10px", fontWeight: 800, color: "#ffffff", cursor: "pointer", boxShadow: "0 4px 14px rgba(229,140,44,0.3)" }}
+                    >
+                      💾 Salva Modifiche
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -4012,7 +4330,8 @@ export default function CalendarioClient({
 
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* SCELTA SLOT LIBERO: contratto completo oppure opzione rapida */}
       {slotChoice && (
@@ -4125,36 +4444,85 @@ export default function CalendarioClient({
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: "0.7rem" }}>
-              <button
-                type="button"
-                onClick={() => handleChooseContract(slotChoice, slotSelectedClient)}
-                style={{ padding: "0.95rem 1rem", borderRadius: "14px", border: "none", background: "linear-gradient(135deg, #1e1b18 0%, #2e2924 100%)", color: "#ffffff", fontFamily: "inherit", fontSize: "0.95rem", fontWeight: 800, cursor: "pointer", textAlign: "left" }}
-              >
-                ⚡ Emetti Contratto Completo
-                <div style={{ fontSize: "0.76rem", fontWeight: 500, color: "#d6cfc4", marginTop: "2px" }}>
-                  {slotSelectedClient
-                    ? `Apre i Contratti con data, turno e dati di ${slotSelectedClient.nome} già inseriti`
-                    : "Apre i Contratti con data e turno già impostati"}
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => openOptionModal({ iso: slotChoice.iso, turno: slotChoice.turno, formula: slotChoice.formula, client: slotSelectedClient })}
-                style={{ padding: "0.95rem 1rem", borderRadius: "14px", border: `1.5px solid ${COLOR_PENDING}`, background: "#fff7ed", color: "#b45f0c", fontFamily: "inherit", fontSize: "0.95rem", fontWeight: 800, cursor: "pointer", textAlign: "left" }}
-              >
-                ⏳ Fissa Opzione Rapida 7gg (Senza Prezzo)
-                <div style={{ fontSize: "0.76rem", fontWeight: 500, color: "#92400e", marginTop: "2px" }}>
-                  {slotSelectedClient
-                    ? `Blocca lo slot a nome di ${slotSelectedClient.nome}`
-                    : "Solo nome, telefono e spazio: 5 secondi"}
-                </div>
-              </button>
+              {!gcalWriteEnabled ? (
+                <>
+                  <div style={{ background: "#eff6ff", border: "1px solid #93c5fd", borderRadius: "12px", padding: "0.75rem 0.9rem", fontSize: "0.8rem", color: "#1e3a8a", lineHeight: 1.45 }}>
+                    🔒 <strong>Fonte Unica Google Calendar:</strong> per bloccare questa data o fissare un&apos;opzione (<code>?</code>) inseriscila sul giorno specifico di Google Calendar. Al rientro il gestionale si aggiorna da solo.
+                  </div>
+                  <a
+                    href={buildGoogleCalendarDayUrl({
+                      date: slotChoice.iso,
+                      accountEmail: gcalAccountEmail,
+                    })}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      const url = buildGoogleCalendarDayUrl({
+                        date: slotChoice.iso,
+                        accountEmail: gcalAccountEmail,
+                      });
+                      const dateTxt = formatDateOnly(slotChoice.iso);
+                      setSlotChoice(null);
+                      handleOpenGoogleCalendar(
+                        url,
+                        `📅 Aperto il ${dateTxt} su Google Calendar: blocca la data o fissa l'opzione (?) lì.`
+                      );
+                    }}
+                    style={{ padding: "0.95rem 1rem", borderRadius: "14px", border: "none", background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)", color: "#ffffff", fontFamily: "inherit", fontSize: "0.95rem", fontWeight: 800, cursor: "pointer", textAlign: "left", textDecoration: "none", display: "block" }}
+                  >
+                    📅 Blocca Data / Fissa Opzione su Google Calendar
+                    <div style={{ fontSize: "0.76rem", fontWeight: 500, color: "#dbeafe", marginTop: "2px" }}>
+                      Apre direttamente il giorno {formatDateOnly(slotChoice.iso)} su Google Calendar
+                    </div>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => handleChooseContract(slotChoice, slotSelectedClient)}
+                    style={{ padding: "0.85rem 1rem", borderRadius: "14px", border: "1px solid #d6d3d1", background: "#ffffff", color: "#1e1b18", fontFamily: "inherit", fontSize: "0.88rem", fontWeight: 800, cursor: "pointer", textAlign: "left" }}
+                  >
+                    📄 Compila Preventivo / Contratto PDF nel CRM
+                    <div style={{ fontSize: "0.74rem", fontWeight: 500, color: "#78716c", marginTop: "2px" }}>
+                      {slotSelectedClient
+                        ? `Precompila i Contratti per ${slotSelectedClient.nome} (data ${formatDateOnly(slotChoice.iso)})`
+                        : "Apre i Contratti con data e turno già preimpostati"}
+                    </div>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleChooseContract(slotChoice, slotSelectedClient)}
+                    style={{ padding: "0.95rem 1rem", borderRadius: "14px", border: "none", background: "linear-gradient(135deg, #1e1b18 0%, #2e2924 100%)", color: "#ffffff", fontFamily: "inherit", fontSize: "0.95rem", fontWeight: 800, cursor: "pointer", textAlign: "left" }}
+                  >
+                    ⚡ Emetti Contratto Completo
+                    <div style={{ fontSize: "0.76rem", fontWeight: 500, color: "#d6cfc4", marginTop: "2px" }}>
+                      {slotSelectedClient
+                        ? `Apre i Contratti con data, turno e dati di ${slotSelectedClient.nome} già inseriti`
+                        : "Apre i Contratti con data e turno già impostati"}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openOptionModal({ iso: slotChoice.iso, turno: slotChoice.turno, formula: slotChoice.formula, client: slotSelectedClient })}
+                    style={{ padding: "0.95rem 1rem", borderRadius: "14px", border: `1.5px solid ${COLOR_PENDING}`, background: "#fff7ed", color: "#b45f0c", fontFamily: "inherit", fontSize: "0.95rem", fontWeight: 800, cursor: "pointer", textAlign: "left" }}
+                  >
+                    ⏳ Fissa Opzione Rapida 7gg (Senza Prezzo)
+                    <div style={{ fontSize: "0.76rem", fontWeight: 500, color: "#92400e", marginTop: "2px" }}>
+                      {slotSelectedClient
+                        ? `Blocca lo slot a nome di ${slotSelectedClient.nome}`
+                        : "Solo nome, telefono e spazio: 5 secondi"}
+                    </div>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => setSlotChoice(null)}
                 style={{ padding: "0.6rem", borderRadius: "12px", border: "none", background: "transparent", color: "#78716c", fontFamily: "inherit", fontWeight: 700, cursor: "pointer" }}
               >
-                Annulla
+                Chiudi
               </button>
             </div>
           </div>

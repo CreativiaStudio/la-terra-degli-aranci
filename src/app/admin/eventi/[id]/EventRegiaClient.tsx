@@ -25,6 +25,7 @@ import {
 import { recordPaymentAction, cancelPaymentAction } from "@/app/admin/cassa/paymentActions";
 import { savePlannerNoteAction, type PlannerNoteEntry } from "@/app/planner/actions";
 import { EVENT_CATEGORY_OPTIONS } from "@/lib/statisticheEngine";
+import { openGoogleCalendarPopup } from "@/lib/gcalUrl";
 import ClientPickerModal, { type PickedCrmClient } from "@/components/admin/ClientPickerModal";
 import {
   rescheduleEventAction,
@@ -56,6 +57,8 @@ interface EventRegiaClientProps {
   initialTab: TabKey;
   plannerNoteEntry?: PlannerNoteEntry | null;
   initialCoccolaLogs?: CoccolaLogEntry[];
+  gcalWriteEnabled?: boolean;
+  gcalEventUrl?: string | null;
 }
 
 type TabKey = "panoramica" | "servizi" | "ticket" | "cassa" | "diario" | "ospiti";
@@ -144,10 +147,18 @@ export default function EventRegiaClient({
   initialTab,
   plannerNoteEntry = null,
   initialCoccolaLogs = [],
+  gcalWriteEnabled = false,
+  gcalEventUrl = null,
 }: EventRegiaClientProps) {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [saving, setSaving] = useState(false);
+  const isReadOnlyGCalSchedule = Boolean(
+    !gcalWriteEnabled &&
+      (String(quote.id ?? "").startsWith("gcal-ev-") ||
+        (quote as any).gcal_id ||
+        (quote as any).source === "google_calendar")
+  );
 
   const selectTab = (key: TabKey) => {
     setTab(key);
@@ -787,7 +798,28 @@ export default function EventRegiaClient({
               📄 Contratto PDF
             </span>
           )}
-          <ActionButton onClick={() => { setMoveError(""); setMoveOpen(true); }}>📅 Sposta Data</ActionButton>
+          {isReadOnlyGCalSchedule && gcalEventUrl ? (
+            <a
+              href={gcalEventUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                openGoogleCalendarPopup(gcalEventUrl);
+              }}
+              style={{
+                ...actionLinkStyle,
+                background: "#eff6ff",
+                borderColor: "#bfdbfe",
+                color: "#1d4ed8",
+              }}
+              title="In Sola Lettura Google Calendar, sposta data, orario o annulla direttamente su Google Calendar"
+            >
+              📅 Sposta / Modifica su GCal
+            </a>
+          ) : (
+            <ActionButton onClick={() => { setMoveError(""); setMoveOpen(true); }}>📅 Sposta Data</ActionButton>
+          )}
         </div>
 
         {ledger.avvisi.length > 0 && (

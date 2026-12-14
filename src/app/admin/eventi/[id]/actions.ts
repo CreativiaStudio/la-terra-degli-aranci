@@ -14,7 +14,7 @@ import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { checkVenueConflict } from '@/lib/eventStage';
 import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
 import { getClientsFast, getQuotesFast, invalidateDataCache } from '@/lib/dataHelper';
-import { normalizePhoneNumber } from '@/lib/calendarSyncEngine';
+import { isGCalWriteEnabled, normalizePhoneNumber } from '@/lib/calendarSyncEngine';
 import { mutateGCalSyncStateCloud, type ManualEventOverride } from '@/lib/gcalCloudStore';
 import {
   findProjectedGCalQuoteById,
@@ -65,6 +65,18 @@ export async function rescheduleEventAction(
       allQuotes.find((q: any) => String(q?.id || '').toLowerCase() === quoteId.toLowerCase()) ||
       null;
     if (!quote) return { success: false, error: 'Evento non trovato' };
+
+    const isGCalSourced =
+      quoteId.startsWith('gcal-ev-') ||
+      Boolean((quote as any).gcal_id) ||
+      (quote as any).source === 'google_calendar';
+    if (isGCalSourced && !isGCalWriteEnabled()) {
+      return {
+        success: false,
+        error:
+          'Modalità Sola Lettura Google Calendar attiva: sposta data o orario direttamente su Google Calendar.',
+      };
+    }
 
     const dataEvento = String(input?.data_evento || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dataEvento)) {

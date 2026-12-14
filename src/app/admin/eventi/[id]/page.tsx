@@ -13,6 +13,9 @@ import {
 } from "@/lib/localDb";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
+import { isGCalWriteEnabled } from "@/lib/calendarSyncEngine";
+import { getGCalAuthCloud } from "@/lib/gcalCloudStore";
+import { buildGoogleCalendarEventUrl } from "@/lib/gcalUrl";
 import { getPlannerNotesMapServer, type PlannerNotesMap } from "@/app/planner/actions";
 import { getCoccolaLogsForQuoteServer } from "./actions";
 import EventRegiaClient from "./EventRegiaClient";
@@ -139,11 +142,25 @@ export default async function EventRegiaPage({
   const hasPendingOption = pendingChanges.length > 0 || Boolean((quote as any).opzione?.attiva);
 
   // Proiezione minimale di tutte le quote (Supabase + locali + eventi reali GCal) per la verifica conflitti.
-  const [baseQuotes, plannerNotesMap, coccolaLogs] = await Promise.all([
+  const [baseQuotes, plannerNotesMap, coccolaLogs, gcalAuth] = await Promise.all([
     getQuotesFast().catch(() => getAllQuotesLocal()),
     getPlannerNotesMapServer().catch((): PlannerNotesMap => ({})),
     getCoccolaLogsForQuoteServer(String(quote.id || "")).catch(() => []),
+    getGCalAuthCloud().catch(() => null),
   ]);
+  const gcalWriteEnabled = isGCalWriteEnabled();
+  const isGCalSourced =
+    String(quote.id || "").startsWith("gcal-ev-") ||
+    Boolean((quote as any).gcal_id) ||
+    (quote as any).source === "google_calendar";
+  const gcalEventUrl = isGCalSourced
+    ? buildGoogleCalendarEventUrl({
+        gcalId: (quote as any).gcal_id,
+        calendarId: (quote as any).calendar_id,
+        accountEmail: gcalAuth?.email,
+        date: (quote as any).data_evento,
+      })
+    : null;
   const allRealQuotes = await getMergedRealQuotes(baseQuotes);
   const plannerNoteEntry = plannerNotesMap[String(quote.id || "")] || null;
   const conflictQuotes = allRealQuotes.map((q: any) => ({
@@ -182,6 +199,8 @@ export default async function EventRegiaPage({
       initialTab={initialTab}
       plannerNoteEntry={plannerNoteEntry}
       initialCoccolaLogs={coccolaLogs}
+      gcalWriteEnabled={gcalWriteEnabled}
+      gcalEventUrl={gcalEventUrl}
     />
   );
 }
