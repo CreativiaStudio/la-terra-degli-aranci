@@ -36,12 +36,25 @@ const SETTINGS: NavItem[] = [
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [navigatingHref, setNavigatingHref] = useState<string | null>(null);
 
   useEffect(() => {
     setNavigatingHref(null);
+    setMobileMenuOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileMenuOpen]);
+
+  const isSidebarCompact = collapsed && !mobileMenuOpen;
 
   useEffect(() => {
     if (!navigatingHref) return;
@@ -52,6 +65,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const pendingNavItem = navigatingHref
     ? [...PILLARS, ...SETTINGS].find((item) => item.href === navigatingHref) || null
     : null;
+
+  const currentNavItem = [...PILLARS, ...SETTINGS].find((item) =>
+    pathname === item.href || (item.href !== "/admin" && pathname.startsWith(item.href))
+  );
 
   const isActive = (item: NavItem) =>
     pathname === item.href || (item.href !== "/admin" && pathname.startsWith(item.href));
@@ -65,11 +82,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         href={item.href}
         prefetch={false}
         onClick={() => {
+          setMobileMenuOpen(false);
           if (pathname !== item.href) {
             setNavigatingHref(item.href);
           }
         }}
-        title={collapsed ? item.label : undefined}
+        title={isSidebarCompact ? item.label : undefined}
         style={{
           display: "flex",
           alignItems: "center",
@@ -88,12 +106,12 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         }}
       >
         <span style={{ fontSize: "1.15rem", flexShrink: 0 }}>{item.icon}</span>
-        {!collapsed && (
+        {!isSidebarCompact && (
           <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis" }}>
             {item.label}
           </span>
         )}
-        {!collapsed && pending && (
+        {!isSidebarCompact && pending && (
           <span style={{ fontSize: "0.72rem", opacity: 0.9, flexShrink: 0 }}>⏳</span>
         )}
       </Link>
@@ -101,14 +119,56 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   };
 
   return (
-    <div style={{ display: "flex", minHeight: "100vh", background: "#fcfbfa" }}>
+    <div className="tda-admin-shell">
+      {/* Topbar visibile solo su Tablet e Mobile (<1024px) */}
+      <header className="tda-admin-topbar">
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen((v) => !v)}
+          aria-label={mobileMenuOpen ? "Chiudi menu navigazione" : "Apri menu navigazione"}
+          aria-expanded={mobileMenuOpen}
+          style={{
+            width: "40px",
+            height: "40px",
+            borderRadius: "10px",
+            border: "1px solid #3a352f",
+            background: "#2a2520",
+            color: "#ffffff",
+            fontSize: "1.25rem",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          ☰
+        </button>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ fontSize: "0.62rem", letterSpacing: "1.4px", textTransform: "uppercase", color: "#e58c2c", fontWeight: 800 }}>
+            La Terra degli Aranci
+          </div>
+          <div style={{ fontSize: "0.9rem", fontWeight: 700, color: "#ffffff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+            {currentNavItem ? `${currentNavItem.icon} ${currentNavItem.label}` : "Gestionale TDA"}
+          </div>
+        </div>
+      </header>
+
+      {mobileMenuOpen && (
+        <div
+          className="tda-admin-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
+
       {/* Sidebar Enterprise Navigation */}
       <aside
+        className={`tda-admin-sidebar${mobileMenuOpen ? " is-open" : ""}`}
         style={{
-          width: collapsed ? "80px" : "270px",
+          width: isSidebarCompact ? "80px" : "270px",
           background: "#1e1b18",
           color: "#fcfbfa",
-          transition: "all 0.3s cubic-bezier(0.4, 0, 0.2, 1)",
           display: "flex",
           flexDirection: "column",
           position: "sticky",
@@ -121,14 +181,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         {/* Header Sidebar Logo */}
         <div
           style={{
-            padding: "1.8rem 1.5rem",
+            padding: "1.5rem 1.25rem",
             borderBottom: "1px solid #332f2b",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: "0.5rem",
           }}
         >
-          {!collapsed && (
+          {!isSidebarCompact && (
             <div>
               <span
                 style={{
@@ -149,6 +210,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
           )}
           <button
             type="button"
+            className="tda-admin-desktop-collapse"
             onClick={() => setCollapsed(!collapsed)}
             style={{
               background: "transparent",
@@ -159,14 +221,32 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               padding: "0.4rem",
               borderRadius: "6px",
             }}
-            title={collapsed ? "Espandi Menu" : "Riduci Menu"}
+            title={isSidebarCompact ? "Espandi Menu" : "Riduci Menu"}
           >
-            {collapsed ? "➡️" : "⬅️"}
+            {isSidebarCompact ? "➡️" : "⬅️"}
+          </button>
+          <button
+            type="button"
+            className="tda-admin-mobile-close"
+            onClick={() => setMobileMenuOpen(false)}
+            aria-label="Chiudi menu"
+            style={{
+              background: "#2f2a25",
+              border: "1px solid #44403c",
+              color: "#ffffff",
+              fontSize: "1rem",
+              fontWeight: 700,
+              cursor: "pointer",
+              padding: "0.35rem 0.6rem",
+              borderRadius: "8px",
+            }}
+          >
+            ✕
           </button>
         </div>
 
         {/* Ricerca rapida */}
-        {!collapsed && (
+        {!isSidebarCompact && (
           <div style={{ padding: "1rem 1.2rem 0" }}>
             <input
               type="text"
@@ -201,7 +281,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         >
           {PILLARS.map(renderItem)}
 
-          {!collapsed && (
+          {!isSidebarCompact && (
             <div
               style={{
                 margin: "0.45rem 0 0.2rem",
@@ -256,7 +336,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
             >
               RS
             </div>
-            {!collapsed && (
+            {!isSidebarCompact && (
               <div style={{ overflow: "hidden" }}>
                 <div style={{ fontWeight: "bold", fontSize: "0.9rem", color: "#fff", whiteSpace: "nowrap" }}>
                   Roberto Sola
@@ -285,21 +365,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
               fontSize: "0.8rem",
             }}
           >
-            {collapsed ? "⏻" : "Esci ⏻"}
+            {isSidebarCompact ? "⏻" : "Esci ⏻"}
           </button>
         </div>
       </aside>
 
-      {/* Main Page Area — padding-bottom per non coprire contenuti col DemoRoleSwitcher */}
-      <main
-        style={{
-          flex: 1,
-          padding: "2rem 3rem",
-          paddingBottom: "5rem",
-          overflowY: "auto",
-          minWidth: 0,
-        }}
-      >
+      {/* Main Page Area — padding gestito responsive via .tda-admin-main */}
+      <main className="tda-admin-main">
         <AdminNotificationCenter />
         {pendingNavItem && (
           <div

@@ -393,4 +393,25 @@ test("calendarEventStyle distinguishes Wedding, Battesimo, Comunione, Laurea, 18
   assert.match(calSrc, /data-event-category/);
   assert.match(calSrc, /aria-label="Legenda Eventi"/);
   assert.match(calSrc, /Legenda Eventi/);
+  assert.match(calSrc, /tda-cal-mobile-month/);
+  assert.match(calSrc, /tda-cal-desktop-grid/);
+  assert.match(calSrc, /minmax\(min\(100%/);
+
+  const layoutSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/layout.tsx"),
+    "utf8"
+  );
+  assert.match(layoutSrc, /mobileMenuOpen/);
+  assert.match(layoutSrc, /tda-admin-topbar/);
+  assert.match(layoutSrc, /tda-admin-sidebar/);
+  assert.match(layoutSrc, /tda-admin-main/);
+
+  const cssSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/globals.css"),
+    "utf8"
+  );
+  assert.match(cssSrc, /max-width:\s*1023px/);
+  assert.match(cssSrc, /max-width:\s*767px/);
+  assert.match(cssSrc, /\.tda-cal-mobile-month/);
+  assert.match(cssSrc, /\.tda-cal-desktop-grid/);
 });

@@ -1396,7 +1396,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
               </div>
 
               {/* CARD DETTAGLIATE DI RIPARTIZIONE SOCIETARIA UFFICIALE (SANTO STEFANO S.R.L. vs IOVINO BANQUETING S.R.L.) */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "1.5rem" }}>
                 {/* SANTO STEFANO S.R.L. */}
                 <div style={{ ...cardStyle, borderLeft: "6px solid #ea580c" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.75rem" }}>
@@ -1710,7 +1710,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
               </div>
 
               {/* CARD DETTAGLIATE GLOBALI UFFICIALI (SANTO STEFANO S.R.L. vs IOVINO BANQUETING S.R.L.) */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))", gap: "1.5rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "1.5rem" }}>
                 {/* SANTO STEFANO S.R.L. */}
                 <div style={{ ...cardStyle, borderLeft: "6px solid #ea580c" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.75rem" }}>

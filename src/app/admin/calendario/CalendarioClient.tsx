@@ -2508,9 +2508,9 @@ export default function CalendarioClient({
     <div style={{ width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box", margin: "0 auto", fontFamily: "'Outfit', system-ui, sans-serif", color: "#2c2a27" }}>
 
       {/* HEADER COMPATTO A 1 RIGA: TITOLO + STATO GOOGLE CALENDAR + CTA */}
-      <div style={{ marginBottom: "0.9rem", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.9rem", flexWrap: "wrap" }}>
-          <h1 style={{ margin: 0, color: "#1e1b18", fontSize: "1.65rem", fontFamily: "Georgia, serif", fontWeight: 700 }}>
+      <div className="tda-cal-header" style={{ marginBottom: "0.9rem", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.9rem", flexWrap: "wrap", minWidth: 0 }}>
+          <h1 className="tda-cal-title" style={{ margin: 0, color: "#1e1b18", fontSize: "1.65rem", fontFamily: "Georgia, serif", fontWeight: 700 }}>
             📅 Calendario Villa &amp; Disponibilità
           </h1>
 
@@ -2611,6 +2611,7 @@ export default function CalendarioClient({
               );
             }}
             title="Per bloccare una data o fissare un'opzione usa sempre Google Calendar (Fonte Unica)"
+            className="tda-cal-cta-btn"
             style={{
               display: "inline-flex",
               alignItems: "center",
@@ -2635,6 +2636,7 @@ export default function CalendarioClient({
           <button
             type="button"
             onClick={() => openOptionModal()}
+            className="tda-cal-cta-btn"
             style={{
               display: "inline-flex",
               alignItems: "center",
@@ -2905,6 +2907,7 @@ export default function CalendarioClient({
 
         return (
           <div
+            className="tda-cal-controls-card"
             style={{
               position: "sticky",
               top: 0,
@@ -2922,7 +2925,7 @@ export default function CalendarioClient({
             }}
           >
             {/* Riga 1: Navigazione Google Calendar (Oggi · ‹ · › · Mese · Anno) + Filtri rapidi + Vista */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.65rem" }}>
+            <div className="tda-cal-controls-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.65rem" }}>
               {/* Navigatore Mese stile Google Calendar */}
               <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                 <button
@@ -3006,8 +3009,8 @@ export default function CalendarioClient({
                 </select>
               </div>
 
-              {/* Filtri compatti + Switch Vista Mese / Giorno + Strumenti richiudibili */}
-              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+              {/* Filtri compatti + Switch Vista Mese / Giorno */}
+              <div className="tda-cal-filters" style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                 <select
                   aria-label="Filtra location"
                   value={locationFilter}
@@ -3056,7 +3059,7 @@ export default function CalendarioClient({
                   <option value="esclusiva">👑 Solo Esclusive</option>
                 </select>
 
-                <div role="tablist" aria-label="Modalità di visualizzazione calendario" style={{ display: "inline-flex", background: "#f3efe9", borderRadius: "10px", padding: "2px", gap: "2px" }}>
+                <div role="tablist" aria-label="Modalità di visualizzazione calendario" className="tda-cal-tabs" style={{ display: "inline-flex", background: "#f3efe9", borderRadius: "10px", padding: "2px", gap: "2px" }}>
                   <button
                     type="button"
                     role="tab"
@@ -3146,10 +3149,12 @@ export default function CalendarioClient({
         );
       })()}
 
-      {/* ==================== TAB 1: VISTA MENSILE FULL-WIDTH ==================== */}
+      {/* ==================== TAB 1: VISTA MENSILE (DESKTOP/TABLET + MOBILE AGENDA) ==================== */}
       {viewMode === "griglia" && (
-        <div style={{ background: "#ffffff", borderRadius: "18px", border: "1px solid #e5ddd1", padding: "0.85rem", boxShadow: "0 10px 28px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
+        <>
+        <div className="tda-cal-desktop-grid" style={{ background: "#ffffff", borderRadius: "18px", border: "1px solid #e5ddd1", padding: "0.85rem", boxShadow: "0 10px 28px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
               <div
+                className="tda-cal-grid-7"
                 style={{
                   display: "grid",
                   gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
@@ -3514,6 +3519,316 @@ export default function CalendarioClient({
                 })}
               </div>
             </div>
+
+        {/* Vista Mobile (< 768px): Mini-calendario compatto + Agenda mensile full-width */}
+        <div className="tda-cal-mobile-month" aria-label="Calendario mobile e agenda del mese">
+          <div style={{ background: "#ffffff", borderRadius: "16px", border: "1px solid #e5ddd1", padding: "0.65rem", boxShadow: "0 6px 20px rgba(0,0,0,0.03)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.45rem" }}>
+              <span style={{ fontSize: "0.72rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                Tocca un giorno per i dettagli
+              </span>
+              <span style={{ fontSize: "0.7rem", fontWeight: 700, color: "#9a3412" }}>
+                {dayPlans.reduce((acc, d) => acc + getEventsForDay(d.day).length, 0)} voci
+              </span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(7, minmax(0, 1fr))", gap: "4px" }}>
+              {["L", "M", "M", "G", "V", "S", "D"].map((letter, idx) => (
+                <div
+                  key={`mob-hd-${idx}`}
+                  style={{
+                    textAlign: "center",
+                    fontSize: "0.68rem",
+                    fontWeight: 800,
+                    color: idx >= 5 ? "#c2410c" : "#8c857b",
+                    paddingBottom: "2px",
+                  }}
+                >
+                  {letter}
+                </div>
+              ))}
+              {Array.from({ length: leadingBlanks }, (_, i) => (
+                <div key={`mob-blank-${i}`} aria-hidden="true" style={{ minHeight: "48px", borderRadius: "9px", background: "#faf8f5", opacity: 0.45 }} />
+              ))}
+              {dayPlans.map(({ day, plan }) => {
+                const st = DAY_STATE_STYLE[plan.state];
+                const isToday = isSameDay(day, new Date());
+                const isSelected = selectedDayIso === plan.iso;
+                const mobileCellEvents = sortDayEvents(getEventsForDay(day));
+                const dots = mobileCellEvents.filter((_, dotIdx) => dotIdx < 4);
+
+                return (
+                  <button
+                    key={`mob-cell-${plan.iso}`}
+                    type="button"
+                    onClick={() => selectSpecificDay(plan.iso, true)}
+                    aria-label={`${format(day, "d MMMM yyyy", { locale: it })}: ${mobileCellEvents.length} attività`}
+                    style={{
+                      minHeight: "48px",
+                      padding: "4px 2px",
+                      borderRadius: "9px",
+                      background: st.bg,
+                      border: isSelected ? "2px solid #1e1b18" : isToday ? "2px solid #9a3412" : st.border,
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    <span style={{ fontSize: "0.78rem", fontWeight: 800, color: isToday ? "#9a3412" : "#1e1b18", lineHeight: 1.1 }}>
+                      {format(day, "d")}
+                    </span>
+                    <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: "2px", minHeight: "10px", alignItems: "center" }}>
+                      {dots.map((evt) => {
+                        const isInternal = Boolean(evt.isInternalMemo);
+                        const isVisita = evt.tipo === "visita" && !isInternal;
+                        const isPending = Boolean(evt.isPending || evt.status === "opzione" || evt.isVerbalOption);
+                        const isVP = evt.location === "villa_pagodina" || evt.sala === "villa_pagodina";
+                        const dotBg = isInternal
+                          ? "#94a3b8"
+                          : isVisita
+                            ? "#2563eb"
+                            : isPending
+                              ? "#eab308"
+                              : isVP
+                                ? PAGODINA_BG
+                                : TDA_CONFIRMED_BG;
+                        return (
+                          <span
+                            key={`dot-${evt.id}`}
+                            aria-hidden="true"
+                            style={{
+                              width: "6px",
+                              height: "6px",
+                              borderRadius: "999px",
+                              background: dotBg,
+                              display: "inline-block",
+                            }}
+                          />
+                        );
+                      })}
+                      {mobileCellEvents.length > 4 && (
+                        <span style={{ fontSize: "0.52rem", fontWeight: 800, color: "#544e45", lineHeight: 1 }}>
+                          +{mobileCellEvents.length - 4}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {(() => {
+            const mobileDaysWithEvents = dayPlans
+              .map(({ day, plan }) => ({
+                day,
+                plan,
+                events: sortDayEvents(getEventsForDay(day)),
+              }))
+              .filter((item) => item.events.length > 0);
+
+            if (mobileDaysWithEvents.length === 0) {
+              return (
+                <div style={{ background: "#ffffff", borderRadius: "14px", border: "1px solid #e5ddd1", padding: "1.1rem", textAlign: "center", color: "#78716c", fontSize: "0.84rem" }}>
+                  Nessuna attività nel mese per i filtri selezionati.
+                </div>
+              );
+            }
+
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+                {mobileDaysWithEvents.map(({ day, plan, events: dayEventsFiltered }) => {
+                  const st = DAY_STATE_STYLE[plan.state];
+                  return (
+                    <div
+                      key={`mob-agenda-${plan.iso}`}
+                      style={{
+                        background: "#ffffff",
+                        borderRadius: "14px",
+                        border: "1px solid #e5ddd1",
+                        borderLeft: `5px solid ${st.chipBorder}`,
+                        padding: "0.75rem",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.5rem",
+                        boxShadow: "0 4px 12px rgba(0,0,0,0.025)",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                        <button
+                          type="button"
+                          onClick={() => selectSpecificDay(plan.iso, true)}
+                          style={{
+                            background: "transparent",
+                            border: "none",
+                            padding: 0,
+                            textAlign: "left",
+                            cursor: "pointer",
+                            fontFamily: "inherit",
+                            minWidth: 0,
+                          }}
+                        >
+                          <div style={{ fontSize: "0.94rem", fontWeight: 800, color: "#1e1b18", textTransform: "capitalize", fontFamily: "Georgia, serif" }}>
+                            {format(day, "EEEE d MMMM", { locale: it })}
+                          </div>
+                          <div style={{ fontSize: "0.7rem", fontWeight: 700, color: st.chipText }}>
+                            {plan.tdaSummary}{plan.pagodinaState !== "libera" ? ` · VP: ${plan.pagodinaSummary}` : ""}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectSpecificDay(plan.iso, true)}
+                          style={{
+                            padding: "0.32rem 0.62rem",
+                            borderRadius: "8px",
+                            border: "1px solid #e2d7c7",
+                            background: "#faf7f2",
+                            color: "#1e1b18",
+                            fontSize: "0.72rem",
+                            fontWeight: 800,
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                            fontFamily: "inherit",
+                          }}
+                        >
+                          📆 Giorno →
+                        </button>
+                      </div>
+
+                      <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+                        {dayEventsFiltered.map((evt) => {
+                          const isInternal = Boolean(evt.isInternalMemo);
+                          const isVisita = evt.tipo === "visita" && !isInternal;
+                          const isPending = Boolean(evt.isPending || evt.status === "opzione" || evt.isVerbalOption);
+                          const isVP = evt.location === "villa_pagodina" || evt.sala === "villa_pagodina";
+                          const isGarden = isGardenOnlyEvent(evt);
+                          const isAmici = Boolean(evt.isAmici);
+                          const turnoKey = getEventTurnoKey(evt);
+                          const eventCat = !isInternal && !isVisita ? resolveEventCategoryStyle(evt) : null;
+
+                          let rowBg = TDA_CONFIRMED_BG;
+                          let rowBorder = eventCat ? `2px solid ${eventCat.borderColor}` : `1px solid ${TDA_CONFIRMED_BORDER}`;
+                          let rowBorderLeft = eventCat ? `5px solid ${eventCat.borderColor}` : undefined;
+                          let rowColor = TDA_CONFIRMED_TEXT;
+
+                          if (isInternal) {
+                            rowBg = "#f3f4f6";
+                            rowBorder = "1px solid #cbd5e1";
+                            rowBorderLeft = undefined;
+                            rowColor = "#475569";
+                          } else if (isVisita) {
+                            rowBg = VISIT_BG;
+                            rowBorder = `1px solid ${VISIT_BORDER}`;
+                            rowBorderLeft = undefined;
+                            rowColor = VISIT_TEXT;
+                          } else if (isVP && isPending) {
+                            rowBg = OPTION_LIGHT_BG;
+                            rowBorder = `1.5px dashed ${PAGODINA_BORDER}`;
+                            rowBorderLeft = `5px solid ${eventCat?.borderColor || PAGODINA_BORDER}`;
+                            rowColor = PAGODINA_SOFT_TEXT;
+                          } else if (isVP) {
+                            rowBg = PAGODINA_BG;
+                            rowBorder = `2px solid ${eventCat?.borderColor || PAGODINA_BORDER}`;
+                            rowBorderLeft = `5px solid ${eventCat?.borderColor || PAGODINA_BORDER}`;
+                            rowColor = PAGODINA_TEXT;
+                          } else if (isPending) {
+                            rowBg = OPTION_LIGHT_BG;
+                            rowBorder = `1.5px dashed ${OPTION_LIGHT_BORDER}`;
+                            rowBorderLeft = `5px solid ${eventCat?.borderColor || OPTION_LIGHT_BORDER}`;
+                            rowColor = OPTION_LIGHT_TEXT;
+                          } else if (isGarden) {
+                            rowBg = "#d17a22";
+                            rowBorder = `2px solid ${eventCat?.borderColor || "#b45f0c"}`;
+                            rowBorderLeft = `5px solid ${eventCat?.borderColor || "#b45f0c"}`;
+                            rowColor = "#ffffff";
+                          } else if (isAmici) {
+                            rowBg = "#e58c2c";
+                            rowBorder = `1.5px dashed ${eventCat?.borderColor || "#9a4f0a"}`;
+                            rowBorderLeft = `5px solid ${eventCat?.borderColor || "#9a4f0a"}`;
+                            rowColor = "#ffffff";
+                          }
+
+                          const turnoGlyph =
+                            turnoKey === "cena" ? "🌙 " : turnoKey === "intera_giornata" ? "👑 " : "☀️ ";
+                          const prefix = isInternal
+                            ? "📝 "
+                            : isVisita
+                              ? `${evt.ora && evt.ora !== "Intera giornata" ? evt.ora + " " : "🕒 "}`
+                              : isVP
+                                ? `${isPending ? "❓ " : turnoGlyph}VP · `
+                                : isGarden
+                                  ? `${turnoGlyph}🌿 `
+                                  : isAmici
+                                    ? `${turnoGlyph}🏷️ `
+                                    : isPending
+                                      ? `${turnoGlyph}❓ `
+                                      : turnoGlyph;
+
+                          return (
+                            <button
+                              key={`mob-evt-${evt.id}`}
+                              type="button"
+                              data-event-category={eventCat?.key}
+                              onClick={() => {
+                                setSelectedDayIso(plan.iso);
+                                handleOpenEdit(evt);
+                              }}
+                              style={{
+                                width: "100%",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "space-between",
+                                gap: "0.45rem",
+                                padding: "0.45rem 0.65rem",
+                                borderRadius: "8px",
+                                background: rowBg,
+                                border: rowBorder,
+                                borderLeft: rowBorderLeft,
+                                color: rowColor,
+                                fontSize: "0.8rem",
+                                fontWeight: 700,
+                                cursor: "pointer",
+                                textAlign: "left",
+                                fontFamily: "inherit",
+                              }}
+                            >
+                              <span style={{ display: "flex", alignItems: "center", gap: "0.4rem", minWidth: 0, flex: 1 }}>
+                                {isVisita && (
+                                  <span
+                                    aria-hidden="true"
+                                    style={{
+                                      width: "8px",
+                                      height: "8px",
+                                      borderRadius: "999px",
+                                      flexShrink: 0,
+                                      background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
+                                      border: "1px solid rgba(255,255,255,0.9)",
+                                    }}
+                                  />
+                                )}
+                                <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+                                  {prefix}{evt.clientName}
+                                </span>
+                              </span>
+                              {eventCat && (
+                                <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.9, whiteSpace: "nowrap", flexShrink: 0 }}>
+                                  {eventCat.label}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </div>
+        </>
       )}
 
       {/* ==================== TAB 2: VISTA GIORNO SPECIFICO (EVENTI E VISITE DEL GIORNO) ==================== */}
@@ -3869,6 +4184,7 @@ export default function CalendarioClient({
         return (
           <section
             aria-label="Dettaglio giornata per turno"
+            className="tda-cal-day-card"
             style={{
               background: "#ffffff",
               borderRadius: "20px",
@@ -3890,12 +4206,12 @@ export default function CalendarioClient({
                 <div style={{ fontSize: "0.7rem", fontWeight: 800, color: "#8c857b", textTransform: "uppercase", letterSpacing: "0.8px" }}>
                   Vista Giorno Specifico
                 </div>
-                <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.4rem", fontFamily: "Georgia, serif", color: "#1e1b18", textTransform: "capitalize" }}>
+                <h2 className="tda-cal-day-title" style={{ margin: "0.15rem 0 0", fontSize: "1.4rem", fontFamily: "Georgia, serif", color: "#1e1b18", textTransform: "capitalize" }}>
                   {format(safeDayDate, "EEEE d MMMM yyyy", { locale: it })}
                 </h2>
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+              <div className="tda-cal-day-nav" style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
                 <button
                   type="button"
                   onClick={() => stepSelectedDay(-1, dayIso)}
@@ -4039,7 +4355,7 @@ export default function CalendarioClient({
             </div>
 
             {/* Riepilogo occupazione reale delle 2 location nella data scelta */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.65rem" }}>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 200px), 1fr))", gap: "0.65rem" }}>
               <div
                 style={{
                   padding: "0.65rem 0.85rem",
@@ -4079,7 +4395,7 @@ export default function CalendarioClient({
 
             {/* Quando NON è filtrato "Solo Visite", mostra prima i turni Pranzo / Cena filtrati */}
             {!isOnlyVisits && (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "0.85rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 270px), 1fr))", gap: "0.85rem" }}>
                 {renderFilteredTurnoPanel("pranzo", "☀️ Pranzo", filteredDayPlan.pranzo)}
                 {renderFilteredTurnoPanel("cena", "🌙 Cena", filteredDayPlan.cena)}
               </div>

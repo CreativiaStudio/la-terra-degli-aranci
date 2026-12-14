@@ -269,6 +269,7 @@ export default function AdminNotificationCenter() {
       {/* Campanella fluttuante */}
       <button
         type="button"
+        className="tda-notif-bell-btn"
         onClick={() => setOpen(true)}
         aria-label="Apri Centro Notifiche Direzione"
         title="Centro Notifiche Direzione"
