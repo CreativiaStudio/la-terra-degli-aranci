@@ -2,18 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { createRequire } from "node:module";
-
-const APP_DIR = path.resolve(process.cwd());
-const require = createRequire(path.join(APP_DIR, "package.json"));
-const { createJiti } = require("jiti");
-const jiti = createJiti(import.meta.url, { alias: { "@": path.join(APP_DIR, "src") } });
+import { loadModule } from "./test-helper.mjs";
 
 const {
   buildGoogleCalendarEid,
   buildGoogleCalendarEventUrl,
   buildGoogleCalendarDayUrl,
-} = await jiti.import(path.join(APP_DIR, "src/lib/gcalUrl.ts"));
+} = loadModule("src/lib/gcalUrl.ts");
+const { deriveEventStage } = loadModule("src/lib/eventStage.ts");
 
 function decodeEid(eid) {
   const b64 = eid.replace(/-/g, "+").replace(/_/g, "/");
@@ -90,4 +86,28 @@ test("CalendarioClient & EventRegiaClient enforce read-only lock and Brand Vault
       assert.equal(forbidden.test(m), false, `Forbidden term ${forbidden} found in: ${m}`);
     }
   }
+});
+
+test("deriveEventStage exposes 'Evento Attivo' for confirmed events <= 180 days", () => {
+  const stage = deriveEventStage(
+    { status: "firmato", data_evento: "2026-12-17" },
+    { today: "2026-12-14", isSigned: true }
+  );
+  assert.equal(stage.stage, "in_regia");
+  assert.equal(stage.label, "Evento Attivo");
+});
+
+test("EventRegiaClient removes fake 1500 caparra fallback, Ilaria Pellegrino, and widens Coccola editor", () => {
+  const regiaSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/eventi/[id]/EventRegiaClient.tsx"),
+    "utf8"
+  );
+  assert.equal(/\|\|\s*150000/.test(regiaSrc), false);
+  assert.equal(regiaSrc.includes("Ilaria Pellegrino"), false);
+  assert.match(regiaSrc, /Note Condivise Event \/ Wedding Planner/);
+  assert.match(regiaSrc, /Richieste Cliente/);
+  assert.match(regiaSrc, /WhatsApp Cliente/);
+  assert.match(regiaSrc, /rows=\{8\}/);
+  assert.match(regiaSrc, /minHeight:\s*"200px"/);
+  assert.match(regiaSrc, /saveCoccolaCustomTextAction/);
 });

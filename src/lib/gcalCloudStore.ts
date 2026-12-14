@@ -248,21 +248,44 @@ function mirrorStateToLocal(state: GCalCloudSyncState): void {
   saveStore(store);
 }
 
-/** Legge stato OAuth Google Calendar dal cloud cifrato con fallback locale. */
+const GCAL_CLOUD_CACHE_TTL_MS = 60_000;
+let cachedGCalAuthCloud: { data: GoogleCalendarAuth; ts: number } | null = null;
+let authReadInFlight: Promise<GoogleCalendarAuth> | null = null;
+let cachedGCalStateCloud: { data: GCalCloudSyncState; ts: number } | null = null;
+let stateReadInFlight: Promise<GCalCloudSyncState> | null = null;
+
+/** Legge stato OAuth Google Calendar dal cloud cifrato con cache breve + deduplica chiamate concorrenti. */
 export async function getGCalAuthCloud(): Promise<GoogleCalendarAuth> {
   if (isLocalOnlyMode()) {
     return getGoogleCalendarAuthLocal();
   }
-  const cloudAuth = await readEncryptedFromR2<GoogleCalendarAuth>(GCAL_AUTH_KEY);
-  if (cloudAuth && typeof cloudAuth === "object") {
-    const normalized: GoogleCalendarAuth = {
-      ...cloudAuth,
-      connected: Boolean(cloudAuth.connected),
-    };
-    saveGoogleCalendarAuthLocal(normalized);
-    return normalized;
+  const now = Date.now();
+  if (cachedGCalAuthCloud && now - cachedGCalAuthCloud.ts < GCAL_CLOUD_CACHE_TTL_MS) {
+    return cachedGCalAuthCloud.data;
   }
-  return getGoogleCalendarAuthLocal();
+  if (authReadInFlight) return authReadInFlight;
+
+  authReadInFlight = (async () => {
+    try {
+      const cloudAuth = await readEncryptedFromR2<GoogleCalendarAuth>(GCAL_AUTH_KEY);
+      if (cloudAuth && typeof cloudAuth === "object") {
+        const normalized: GoogleCalendarAuth = {
+          ...cloudAuth,
+          connected: Boolean(cloudAuth.connected),
+        };
+        saveGoogleCalendarAuthLocal(normalized);
+        cachedGCalAuthCloud = { data: normalized, ts: Date.now() };
+        return normalized;
+      }
+      const fallback = getGoogleCalendarAuthLocal();
+      cachedGCalAuthCloud = { data: fallback, ts: Date.now() };
+      return fallback;
+    } finally {
+      authReadInFlight = null;
+    }
+  })();
+
+  return authReadInFlight;
 }
 
 /** Salva stato e token OAuth Google Calendar in modo cifrato su R2 + cache locale. */
@@ -274,6 +297,7 @@ export async function saveGCalAuthCloud(auth: GoogleCalendarAuth): Promise<void>
     };
     saveGoogleCalendarAuthLocal(normalized);
     if (!isLocalOnlyMode()) {
+      cachedGCalAuthCloud = { data: normalized, ts: Date.now() };
       await writeEncryptedToR2(GCAL_AUTH_KEY, normalized);
     }
   });
@@ -392,17 +416,38 @@ async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<vo
     }
     // 2. Backup cifrato AES-256-GCM GDPR su Cloudflare R2
     await writeEncryptedToR2(GCAL_STATE_KEY, normalized);
+    cachedGCalStateCloud = { data: normalized, ts: Date.now() };
   }
 }
 
-/** Legge stato di sincronizzazione Google Calendar (eventi, clienti, link, anomalie) da R2 cifrato. */
+/** Legge stato di sincronizzazione Google Calendar (eventi, clienti, link, anomalie) con cache 60s + deduplica concorrente. */
 export async function getGCalSyncStateCloud(): Promise<GCalCloudSyncState> {
-  return readGCalSyncStateUnlocked();
+  if (isLocalOnlyMode()) {
+    return readGCalSyncStateUnlocked();
+  }
+  const now = Date.now();
+  if (cachedGCalStateCloud && now - cachedGCalStateCloud.ts < GCAL_CLOUD_CACHE_TTL_MS) {
+    return cachedGCalStateCloud.data;
+  }
+  if (stateReadInFlight) return stateReadInFlight;
+
+  stateReadInFlight = (async () => {
+    try {
+      const state = await readGCalSyncStateUnlocked();
+      cachedGCalStateCloud = { data: state, ts: Date.now() };
+      return state;
+    } finally {
+      stateReadInFlight = null;
+    }
+  })();
+
+  return stateReadInFlight;
 }
 
 /** Persiste lo stato completo della sincronizzazione su R2 cifrato + cache locale. */
 export async function saveGCalSyncStateCloud(state: GCalCloudSyncState): Promise<void> {
   await stateMutex.runExclusive(async () => {
+    cachedGCalStateCloud = null;
     await writeGCalSyncStateUnlocked(state);
   });
 }
@@ -412,6 +457,7 @@ export async function mutateGCalSyncStateCloud<T>(
   fn: (state: GCalCloudSyncState) => Promise<T> | T
 ): Promise<T> {
   return stateMutex.runExclusive(async () => {
+    cachedGCalStateCloud = null;
     const state = await readGCalSyncStateUnlocked();
     const result = await fn(state);
     await writeGCalSyncStateUnlocked(state);

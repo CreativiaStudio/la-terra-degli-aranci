@@ -31,10 +31,12 @@ import {
   rescheduleEventAction,
   updateServiceTicketStatusAction,
   logCoccolaSentAction,
+  saveCoccolaCustomTextAction,
   reassignEventClientAction,
   updateEventCategoryAction,
   type CoccolaLogEntry,
   type CoccolaTemplateKey,
+  type CoccolaCustomTexts,
 } from "./actions";
 
 /* ------------------------------------------------------------------ */
@@ -57,6 +59,7 @@ interface EventRegiaClientProps {
   initialTab: TabKey;
   plannerNoteEntry?: PlannerNoteEntry | null;
   initialCoccolaLogs?: CoccolaLogEntry[];
+  initialCoccolaCustomTexts?: CoccolaCustomTexts;
   gcalWriteEnabled?: boolean;
   gcalEventUrl?: string | null;
 }
@@ -147,12 +150,25 @@ export default function EventRegiaClient({
   initialTab,
   plannerNoteEntry = null,
   initialCoccolaLogs = [],
+  initialCoccolaCustomTexts = {},
   gcalWriteEnabled = false,
   gcalEventUrl = null,
 }: EventRegiaClientProps) {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>(initialTab);
   const [saving, setSaving] = useState(false);
+  const isWeddingEvent = Boolean(
+    String(quote.tipo_evento || "").toLowerCase() === "wedding" ||
+      /matrimon|wedding/i.test(String((quote as any).sotto_tipo_evento || ""))
+  );
+  const visibleTabs = useMemo(
+    () =>
+      TABS.filter((t) => {
+        if (t.key === "diario") return isWeddingEvent || Boolean(diary);
+        return true;
+      }),
+    [isWeddingEvent, diary]
+  );
   const isReadOnlyGCalSchedule = Boolean(
     !gcalWriteEnabled &&
       (String(quote.id ?? "").startsWith("gcal-ev-") ||
@@ -614,11 +630,27 @@ export default function EventRegiaClient({
               </div>
 
               {/* Griglia 3 Milestones / Rate */}
+              {concordato === 0 && incassato === 0 && (!caparra || caparra.importo_cents <= 0) ? (
+                <div
+                  style={{
+                    padding: "0.95rem 1.1rem",
+                    borderRadius: "10px",
+                    background: "#faf8f5",
+                    border: "1px dashed #d6cfc4",
+                    fontSize: "0.84rem",
+                    color: "#57534e",
+                    lineHeight: 1.5,
+                  }}
+                >
+                  📋 <strong>Nessun piano rate o contratto economico attivo in cassa</strong> (evento storico o importato da Google Calendar). I movimenti di cassa si tracciano da oggi in poi: usa <strong>+ Registra Incasso</strong> se registri acconti o pagamenti.
+                </div>
+              ) : (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: "0.8rem" }}>
                 {/* 1° Acconto */}
                 {(() => {
                   const r = caparra;
-                  const isSaldata = r ? r.stato === "saldata" : false;
+                  if (!r || r.importo_cents <= 0) return null;
+                  const isSaldata = r.stato === "saldata";
                   return (
                     <div
                       style={{
@@ -649,10 +681,10 @@ export default function EventRegiaClient({
                         </span>
                       </div>
                       <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#1e1b18" }}>
-                        {formatEuro((r?.importo_cents || 150000) / 100)}
+                        {formatEuro(r.importo_cents / 100)}
                       </div>
                       <div style={{ fontSize: "0.74rem", color: "#6a6764", marginTop: "0.2rem" }}>
-                        Coperto: <strong>{formatEuro((r?.coperto_cents || 0) / 100)}</strong> · Alla firma
+                        Coperto: <strong>{formatEuro(r.coperto_cents / 100)}</strong> · Alla firma
                       </div>
                     </div>
                   );
@@ -766,6 +798,7 @@ export default function EventRegiaClient({
                   );
                 })()}
               </div>
+              )}
             </div>
           );
         })()}
@@ -784,10 +817,12 @@ export default function EventRegiaClient({
               rel="noopener noreferrer"
               style={actionLinkStyle}
             >
-              💬 WhatsApp Sposi
+              {isWeddingEvent ? "💬 WhatsApp Sposi" : "💬 WhatsApp Cliente"}
             </a>
           ) : (
-            <span style={{ ...actionLinkStyle, opacity: 0.5, cursor: "not-allowed" }}>💬 WhatsApp Sposi</span>
+            <span style={{ ...actionLinkStyle, opacity: 0.5, cursor: "not-allowed" }}>
+              {isWeddingEvent ? "💬 WhatsApp Sposi" : "💬 WhatsApp Cliente"}
+            </span>
           )}
           {contractPdfUrl ? (
             <a href={contractPdfUrl} target="_blank" rel="noopener noreferrer" style={actionLinkStyle}>
@@ -835,12 +870,14 @@ export default function EventRegiaClient({
 
       {/* ------------------------------- Tabs --------------------------- */}
       <nav style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "1.4rem" }}>
-        {TABS.map((t) => {
+        {visibleTabs.map((t) => {
           const active = tab === t.key;
+          const baseLabel =
+            t.key === "ticket" ? (isWeddingEvent ? "Richieste Sposi" : "Richieste Cliente") : t.label;
           const label =
             t.key === "ticket" && pendingTicketsCount > 0
-              ? `${t.label} (${pendingTicketsCount})`
-              : t.label;
+              ? `${baseLabel} (${pendingTicketsCount})`
+              : baseLabel;
           return (
             <button
               key={t.key}
@@ -873,6 +910,8 @@ export default function EventRegiaClient({
             payments={validPayments}
             plannerNoteEntry={plannerNoteEntry}
             initialCoccolaLogs={initialCoccolaLogs}
+            initialCoccolaCustomTexts={initialCoccolaCustomTexts}
+            isWedding={isWeddingEvent}
             onOpenReassign={() => {
               setReassignError("");
               setReassignOpen(true);
@@ -892,7 +931,12 @@ export default function EventRegiaClient({
           />
         )}
         {tab === "ticket" && (
-          <TicketTab tickets={tickets} quoteId={String(quote.id ?? "")} onChanged={() => router.refresh()} />
+          <TicketTab
+            tickets={tickets}
+            quoteId={String(quote.id ?? "")}
+            isWedding={isWeddingEvent}
+            onChanged={() => router.refresh()}
+          />
         )}
         {tab === "cassa" && (
           <CassaTab
@@ -1196,6 +1240,8 @@ function PanoramicaTab({
   payments,
   plannerNoteEntry,
   initialCoccolaLogs,
+  initialCoccolaCustomTexts,
+  isWedding,
   onOpenReassign,
   onCategoryUpdated,
 }: {
@@ -1205,6 +1251,8 @@ function PanoramicaTab({
   payments: Payment[];
   plannerNoteEntry: PlannerNoteEntry | null;
   initialCoccolaLogs: CoccolaLogEntry[];
+  initialCoccolaCustomTexts: CoccolaCustomTexts;
+  isWedding: boolean;
   onOpenReassign: () => void;
   onCategoryUpdated: () => void;
 }) {
@@ -1238,7 +1286,7 @@ function PanoramicaTab({
     onCategoryUpdated();
   };
 
-  // Note condivise Wedding Planner (Ilaria Pellegrino <-> Direzione) su Supabase EU
+  // Note condivise Event / Wedding Planner <-> Direzione su Supabase EU
   const [plannerNote, setPlannerNote] = useState(plannerNoteEntry?.note || "");
   const [plannerAuthor, setPlannerAuthor] = useState(plannerNoteEntry?.author || "");
   const [plannerUpdatedAt, setPlannerUpdatedAt] = useState(plannerNoteEntry?.updatedAt || "");
@@ -1252,7 +1300,7 @@ function PanoramicaTab({
       const res = await savePlannerNoteAction({
         quoteId,
         note: plannerNote,
-        author: "Direzione TDA (condiviso con Ilaria Pellegrino)",
+        author: "Direzione TDA (condiviso con Planner)",
       });
       if (res.success && res.entry) {
         setPlannerAuthor(res.entry.author);
@@ -1292,10 +1340,12 @@ function PanoramicaTab({
     },
     {
       key: "promemoria_30gg",
-      label: "2. Promemoria -30gg (Diary & Intolleranze)",
+      label: isWedding ? "2. Promemoria -30gg (Diary & Intolleranze)" : "2. Promemoria -30gg (Preferenze & Intolleranze)",
       phase: "-30 Giorni",
       subject: `Manca un mese al vostro evento (${dataLabel}) — La Terra degli Aranci`,
-      body: `Cari ${saluto}, manca ormai un mese al vostro grande giorno (${dataLabel})! Vi invitiamo a completare le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Wedding Planner Ilaria Pellegrino e la Wedding Coordinator Rosaria sono a vostra disposizione per ogni dettaglio.`,
+      body: isWedding
+        ? `Cari ${saluto}, manca ormai un mese al vostro grande giorno (${dataLabel})! Vi invitiamo a completare le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Coordinatrice Rosaria e tutto il team de La Terra degli Aranci sono a vostra disposizione per ogni dettaglio.`
+        : `Gentili ${saluto}, manca ormai un mese al vostro evento (${dataLabel})! Vi invitiamo a comunicarci le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Coordinatrice Rosaria e lo staff de La Terra degli Aranci sono a vostra disposizione per ogni dettaglio.`,
     },
     {
       key: "promemoria_10gg",
@@ -1315,17 +1365,83 @@ function PanoramicaTab({
 
   const [selectedCoccola, setSelectedCoccola] = useState<CoccolaTemplateKey>("ringraziamento_post");
   const activeTemplate = coccolaTemplates.find((t) => t.key === selectedCoccola) || coccolaTemplates[0];
-  const [coccolaText, setCoccolaText] = useState(activeTemplate.body);
+  const [savedCustomTexts, setSavedCustomTexts] = useState<CoccolaCustomTexts>(initialCoccolaCustomTexts || {});
+  const [draftCoccolaByTab, setDraftCoccolaByTab] = useState<CoccolaCustomTexts>({});
   const [coccolaLogs, setCoccolaLogs] = useState<CoccolaLogEntry[]>(initialCoccolaLogs);
   const [coccolaCopied, setCoccolaCopied] = useState(false);
+  const [savingCoccolaText, setSavingCoccolaText] = useState(false);
+  const [coccolaSaveFeedback, setCoccolaSaveFeedback] = useState("");
+
+  const coccolaText =
+    draftCoccolaByTab[selectedCoccola] ??
+    savedCustomTexts[selectedCoccola] ??
+    activeTemplate.body;
+  const isCoccolaCustomizedForClient = Boolean(
+    (savedCustomTexts[selectedCoccola] && savedCustomTexts[selectedCoccola]!.trim() !== activeTemplate.body.trim()) ||
+      coccolaText.trim() !== activeTemplate.body.trim()
+  );
 
   const handleSelectCoccola = (key: CoccolaTemplateKey) => {
     setSelectedCoccola(key);
-    const tpl = coccolaTemplates.find((t) => t.key === key);
-    if (tpl) setCoccolaText(tpl.body);
+    setCoccolaSaveFeedback("");
+  };
+
+  const handleChangeCoccolaText = (nextVal: string) => {
+    setCoccolaSaveFeedback("");
+    setDraftCoccolaByTab((prev) => ({ ...prev, [selectedCoccola]: nextVal }));
+  };
+
+  const handleSaveCoccolaForClient = async (customOverride?: string | null) => {
+    if (!quoteId || savingCoccolaText) return;
+    setSavingCoccolaText(true);
+    setCoccolaSaveFeedback("");
+    try {
+      const nextText =
+        customOverride === null
+          ? null
+          : coccolaText.trim() === activeTemplate.body.trim()
+            ? null
+            : coccolaText;
+      const res = await saveCoccolaCustomTextAction({
+        quoteId,
+        templateKey: selectedCoccola,
+        text: nextText,
+      });
+      if (res.success) {
+        setSavedCustomTexts(res.customTexts || {});
+        setDraftCoccolaByTab((prev) => {
+          const copy = { ...prev };
+          delete copy[selectedCoccola];
+          return copy;
+        });
+        setCoccolaSaveFeedback(
+          nextText === null
+            ? "↺ Ripristinato testo standard"
+            : "✅ Testo personalizzato salvato per questo cliente"
+        );
+        setTimeout(() => setCoccolaSaveFeedback(""), 3500);
+      } else {
+        setCoccolaSaveFeedback(`⚠️ ${res.error || "Errore salvataggio"}`);
+      }
+    } finally {
+      setSavingCoccolaText(false);
+    }
   };
 
   const trackCoccola = async (channel: "whatsapp" | "email" | "copiato") => {
+    // Se Roberto ha personalizzato il messaggio per questo cliente e non lo ha ancora salvato, salvalo in automatico
+    const savedOrStandard = savedCustomTexts[selectedCoccola] ?? activeTemplate.body;
+    if (coccolaText.trim() !== savedOrStandard.trim()) {
+      void saveCoccolaCustomTextAction({
+        quoteId,
+        templateKey: selectedCoccola,
+        text: coccolaText.trim() === activeTemplate.body.trim() ? null : coccolaText,
+      }).then((r) => {
+        if (r?.success && r.customTexts) {
+          setSavedCustomTexts(r.customTexts);
+        }
+      });
+    }
     const res = await logCoccolaSentAction({ quoteId, templateKey: selectedCoccola, channel }).catch(() => null);
     if (res?.success && res.entry) {
       setCoccolaLogs((prev) => [res.entry!, ...prev]);
@@ -1494,10 +1610,10 @@ function PanoramicaTab({
       </Panel>
     </div>
 
-    {/* Note Condivise Wedding Planner (Ilaria Pellegrino <-> Direzione) su Supabase */}
-    <Panel title="Note Condivise Wedding Planner (Ilaria Pellegrino ↔ Direzione)" icon="📝">
+    {/* Note Condivise Event / Wedding Planner <-> Direzione su Supabase */}
+    <Panel title="Note Condivise Event / Wedding Planner (Planner ↔ Direzione)" icon="📝">
       <div style={{ fontSize: "0.82rem", color: "#6a6764", marginBottom: "0.65rem" }}>
-        Sincronizzate in tempo reale su <strong>Supabase EU</strong> tra la vista <code>/planner</code> di <strong>Ilaria Pellegrino</strong> (Wedding Planner) e la Direzione / Wedding Coordinator <strong>Rosaria</strong>.
+        Sincronizzate in tempo reale su <strong>Supabase EU</strong> tra la vista <code>/planner</code> (Event / Wedding Planner) e la Direzione / Coordinatrice <strong>Rosaria</strong>.
         {plannerUpdatedAt && (
           <span style={{ marginLeft: "0.5rem", color: "#7c3aed", fontWeight: 600 }}>
             · Ultimo aggiornamento: {formatDate(plannerUpdatedAt)} ({plannerAuthor || "Planner"})
@@ -1508,7 +1624,7 @@ function PanoramicaTab({
         rows={3}
         value={plannerNote}
         onChange={(e) => setPlannerNote(e.target.value)}
-        placeholder="Nessuna nota inserita da Ilaria Pellegrino. Puoi scrivere qui una direttiva operativa visibile subito nella sua dashboard..."
+        placeholder="Nessuna nota inserita. Scrivi qui una direttiva operativa condivisa tra Direzione e Event / Wedding Planner..."
         style={{ ...inputStyle, resize: "vertical", marginBottom: "0.7rem" }}
       />
       <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
@@ -1517,7 +1633,7 @@ function PanoramicaTab({
         </ActionButton>
         {plannerNoteSaved && (
           <span style={{ fontSize: "0.84rem", fontWeight: 700, color: "#15803d" }}>
-            ✅ Nota sincronizzata su Supabase con la vista di Ilaria Pellegrino!
+            ✅ Nota sincronizzata su Supabase con la vista Event / Wedding Planner!
           </span>
         )}
       </div>
@@ -1529,6 +1645,9 @@ function PanoramicaTab({
         {coccolaTemplates.map((tpl) => {
           const active = selectedCoccola === tpl.key;
           const sentCount = coccolaLogs.filter((l) => l.templateKey === tpl.key).length;
+          const isCustomized = Boolean(
+            savedCustomTexts[tpl.key] && savedCustomTexts[tpl.key]!.trim() !== tpl.body.trim()
+          );
           return (
             <button
               key={tpl.key}
@@ -1546,22 +1665,60 @@ function PanoramicaTab({
                 fontFamily: "inherit",
               }}
             >
-              {tpl.label} {sentCount > 0 ? `✅(${sentCount})` : ""}
+              {tpl.label} {isCustomized ? "✏️" : ""} {sentCount > 0 ? `✅(${sentCount})` : ""}
             </button>
           );
         })}
       </div>
 
       <div style={{ marginBottom: "0.75rem" }}>
-        <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "#8a847c", textTransform: "uppercase", marginBottom: "0.3rem" }}>
-          Anteprima messaggio personalizzato ({activeTemplate.phase}) — modificabile prima dell&apos;invio
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.4rem" }}>
+          <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "#8a847c", textTransform: "uppercase" }}>
+            Messaggio per questo cliente ({activeTemplate.phase}) — personalizzabile e salvabile
+          </div>
+          <span
+            style={{
+              fontSize: "0.72rem",
+              fontWeight: 700,
+              padding: "0.18rem 0.6rem",
+              borderRadius: "999px",
+              background: isCoccolaCustomizedForClient ? "#eff6ff" : "#f5f5f4",
+              color: isCoccolaCustomizedForClient ? "#1d4ed8" : "#57534e",
+              border: isCoccolaCustomizedForClient ? "1px solid #bfdbfe" : "1px solid #e7e5e4",
+            }}
+          >
+            {isCoccolaCustomizedForClient ? "✏️ Personalizzato per questo cliente" : "📄 Testo standard preimpostato"}
+          </span>
         </div>
         <textarea
-          rows={4}
+          rows={8}
           value={coccolaText}
-          onChange={(e) => setCoccolaText(e.target.value)}
-          style={{ ...inputStyle, resize: "vertical", lineHeight: 1.5 }}
+          onChange={(e) => handleChangeCoccolaText(e.target.value)}
+          style={{ ...inputStyle, resize: "vertical", lineHeight: 1.55, minHeight: "200px" }}
         />
+      </div>
+
+      <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center", marginBottom: "0.6rem" }}>
+        <ActionButton
+          primary
+          onClick={() => handleSaveCoccolaForClient()}
+          disabled={savingCoccolaText}
+        >
+          {savingCoccolaText ? "Salvataggio..." : "💾 Salva per questo Cliente"}
+        </ActionButton>
+        {isCoccolaCustomizedForClient && (
+          <ActionButton
+            onClick={() => handleSaveCoccolaForClient(null)}
+            disabled={savingCoccolaText}
+          >
+            ↺ Ripristina Standard
+          </ActionButton>
+        )}
+        {coccolaSaveFeedback && (
+          <span style={{ fontSize: "0.82rem", fontWeight: 700, color: coccolaSaveFeedback.startsWith("⚠️") ? "#b91c1c" : "#15803d" }}>
+            {coccolaSaveFeedback}
+          </span>
+        )}
       </div>
 
       <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center" }}>
@@ -1603,7 +1760,7 @@ function PanoramicaTab({
           target="_blank"
           style={{ ...actionLinkStyle, background: "#fffbeb", borderColor: "#fcd34d", color: "#92400e" }}
         >
-          🏆 Anteprima Club Storico Sposi →
+          {isWedding ? "🏆 Anteprima Club Storico Sposi →" : "🏆 Anteprima Area Clienti / Club TDA →"}
         </Link>
       </div>
 
@@ -1763,10 +1920,12 @@ const splitPill: React.CSSProperties = {
 function TicketTab({
   tickets,
   quoteId,
+  isWedding,
   onChanged,
 }: {
   tickets: ServiceTicket[];
   quoteId: string;
+  isWedding: boolean;
   onChanged: () => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -1827,9 +1986,11 @@ function TicketTab({
       )}
 
       {tickets.length === 0 && (
-        <Panel title="Richieste Sposi" icon="🎫">
+        <Panel title={isWedding ? "Richieste Sposi" : "Richieste Cliente"} icon="🎫">
           <p style={{ color: "#9a948c", margin: 0 }}>
-            Nessuna richiesta di servizi inviata dalla coppia.
+            {isWedding
+              ? "Nessuna richiesta di servizi inviata dalla coppia."
+              : "Nessuna richiesta di servizi inviata dal cliente."}
           </p>
         </Panel>
       )}

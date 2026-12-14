@@ -184,6 +184,50 @@ test("▶ SIMULAZIONE 2: Dual-Key Matching & Associazione Anagrafica Clienti", a
     assert.equal(createdClient.cognome, "Bianchi");
     assert.ok(createdClient.tags.includes("Import GCal"));
   });
+
+  await t.test("Casistica 2C: Associazione aggiorna 'Cliente da definire' trovato per telefono e imposta crm_verified", () => {
+    const storeNow = getStore();
+    const anonCid = "client-test-anon-phone-2c";
+    storeNow.clients = (storeNow.clients || []).filter((c) => c.id !== anonCid);
+    storeNow.clients.push({
+      id: anonCid,
+      nome: "Cliente da definire",
+      cognome: "",
+      email: "",
+      telefono: "339 7788990",
+      needs_review: true,
+      crm_verified: false,
+      created_at: new Date().toISOString(),
+    });
+    saveStore(storeNow);
+
+    const rawAnonEv = parseGCalEvent({
+      summary: "Appuntamento matr 3397788990",
+      start: "2026-12-10T16:00:00",
+      gcal_id: "gcal-assoc-anon-2c",
+    });
+    const curEv = getGoogleCalendarEventsLocal();
+    curEv.push(rawAnonEv);
+    saveGoogleCalendarEventsLocal(curEv);
+
+    const res3 = associateGCalEventToClient(rawAnonEv.id, {
+      nome: "Chiara",
+      cognome: "Esposito",
+      email: "chiara.esposito@example.com",
+      telefono: "3397788990",
+    });
+
+    assert.equal(res3.success, true);
+    assert.equal(res3.clientId, anonCid);
+    assert.equal(res3.event?.has_incomplete_data, false);
+    assert.equal(res3.event?.client_nome, "Chiara Esposito");
+
+    const updated = getStore().clients.find((c) => c.id === anonCid);
+    assert.equal(updated.nome, "Chiara");
+    assert.equal(updated.cognome, "Esposito");
+    assert.equal(updated.crm_verified, true);
+    assert.equal(updated.needs_review, false);
+  });
 });
 
 test("▶ SIMULAZIONE 3: WhatsApp Smart Link & Preservazione Cellulare Personale Roberto", async (t) => {

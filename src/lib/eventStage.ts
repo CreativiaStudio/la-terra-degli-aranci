@@ -75,9 +75,9 @@ const STAGES: Record<EventStage, Omit<EventStageInfo, "stage">> = {
     descrizione: "Evento già svolto, in attesa di archiviazione definitiva.",
   },
   in_regia: {
-    label: "In Regia",
+    label: "Evento Attivo",
     badgeColor: "#7c3aed",
-    descrizione: "Contratto firmato: regia operativa attiva (planner -6 mesi).",
+    descrizione: "Evento confermato e in lavorazione operativa (entro 6 mesi dalla data).",
   },
   confermato: {
     label: "Confermato",

@@ -48,6 +48,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       <Link
         key={item.href}
         href={item.href}
+        prefetch={false}
         title={collapsed ? item.label : undefined}
         style={{
           display: "flex",

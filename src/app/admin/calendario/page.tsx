@@ -72,7 +72,7 @@ export default async function CalendarioPage({
     ]).then(([w, e]) => [...(w || []), ...(e || [])]).catch(() => []),
     getClientsFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
-    ensureGCalFreshSync(120_000).catch(() => null),
+    ensureGCalFreshSync(10 * 60_000).catch(() => null),
   ]);
 
   const quotes: any[] = Array.isArray(quotesRaw) ? [...quotesRaw] : [];

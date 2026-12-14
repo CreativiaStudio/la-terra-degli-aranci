@@ -12,15 +12,30 @@ import {
 } from "@/lib/calendarSyncEngine";
 import {
   clearGCalAuthCloud,
+  getGCalSyncStateCloud,
   mutateGCalSyncStateCloud,
 } from "@/lib/gcalCloudStore";
-import { getStore } from "@/lib/localDb";
+import { getStore, saveGoogleCalendarEventsLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { invalidateDataCache } from "@/lib/dataHelper";
+import { invalidateGCalProjectionCache } from "@/lib/gcalProjection";
+import {
+  readManualEventOverridesFromSupabase,
+  saveManualEventOverridesToSupabase,
+  updateGCalEventFieldsInSupabase,
+  upsertClientsToSupabase,
+} from "@/lib/supabaseDb";
 
 export async function syncGCalLiveAction() {
   const result = await syncGoogleCalendarLive({ force: true });
+  invalidateDataCache();
+  invalidateGCalProjectionCache();
+  revalidatePath("/admin");
   revalidatePath("/admin/calendario");
   revalidatePath("/admin/clienti");
   revalidatePath("/admin/crm");
+  revalidatePath("/admin/eventi");
+  revalidatePath("/admin/statistiche");
   return result;
 }
 
@@ -51,13 +66,29 @@ export async function associateGCalAction(
     note?: string;
   }
 ) {
-  const result = associateGCalEventToClient(eventId, clientData);
+  await hydrateStoreFromCloud().catch(() => undefined);
+  let result = associateGCalEventToClient(eventId, clientData);
+  if (!result.success) {
+    const cloudState = await getGCalSyncStateCloud().catch(() => null);
+    if (cloudState?.events?.length) {
+      saveGoogleCalendarEventsLocal(cloudState.events);
+      result = associateGCalEventToClient(eventId, clientData);
+    }
+  }
   if (result.success && result.event) {
     const store = getStore();
-    const matchedClient = (store.clients || []).find((c) => c?.id === result.clientId);
+    const matchedClient =
+      result.client || (store.clients || []).find((c) => c?.id === result.clientId);
+    const gid = String(result.event.gcal_id || eventId || "").replace(/^gcal-(?:ev-)?/i, "");
+    const overrideKey = gid ? `gcal-ev-${gid}` : eventId;
+
     await mutateGCalSyncStateCloud((state) => {
       const idx = state.events.findIndex(
-        (e) => e.id === eventId || e.gcal_id === eventId || e.id === result.event?.id
+        (e) =>
+          e.id === eventId ||
+          e.gcal_id === eventId ||
+          e.gcal_id === gid ||
+          e.id === result.event?.id
       );
       if (idx >= 0) {
         state.events[idx] = result.event!;
@@ -66,13 +97,56 @@ export async function associateGCalAction(
       }
       if (matchedClient) {
         const cIdx = state.clients.findIndex((c) => c?.id === matchedClient.id);
-        if (cIdx >= 0) state.clients[cIdx] = matchedClient;
+        if (cIdx >= 0) state.clients[cIdx] = { ...state.clients[cIdx], ...matchedClient };
         else state.clients.push(matchedClient);
       }
+      if (result.clientId) {
+        state.manualOverrides = {
+          ...(state.manualOverrides || {}),
+          [overrideKey]: {
+            ...(state.manualOverrides?.[overrideKey] || {}),
+            entityId: overrideKey,
+            gcalId: gid || undefined,
+            clientId: result.clientId,
+            updatedAt: new Date().toISOString(),
+            updatedBy: "Direzione TDA (Associa Calendario)",
+          },
+        };
+      }
     }).catch(() => undefined);
+
+    if (matchedClient) {
+      await upsertClientsToSupabase([matchedClient]).catch(() => undefined);
+    }
+    if (gid && result.clientId) {
+      await updateGCalEventFieldsInSupabase(gid, {
+        client_id: result.clientId,
+        client_nome: result.event.client_nome,
+        client_cognome: result.event.client_cognome || null,
+        client_email: result.event.client_email || null,
+        client_telefono: result.event.client_telefono || null,
+        has_incomplete_data: false,
+      }).catch(() => undefined);
+
+      const sbOverrides = (await readManualEventOverridesFromSupabase().catch(() => null)) || {};
+      sbOverrides[overrideKey] = {
+        ...(sbOverrides[overrideKey] || {}),
+        entityId: overrideKey,
+        gcalId: gid,
+        clientId: result.clientId,
+        updatedAt: new Date().toISOString(),
+        updatedBy: "Direzione TDA (Associa Calendario)",
+      };
+      await saveManualEventOverridesToSupabase(sbOverrides).catch(() => undefined);
+    }
+
+    invalidateDataCache();
+    invalidateGCalProjectionCache();
   }
   revalidatePath("/admin/calendario");
   revalidatePath("/admin/clienti");
+  revalidatePath("/admin/eventi");
+  revalidatePath("/admin");
   return result;
 }
 

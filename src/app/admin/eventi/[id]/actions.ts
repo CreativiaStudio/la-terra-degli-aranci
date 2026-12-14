@@ -196,6 +196,66 @@ export interface CoccolaLogEntry {
 }
 
 export type CoccolaLogsMap = Record<string, CoccolaLogEntry[]>;
+export type CoccolaCustomTexts = Partial<Record<CoccolaTemplateKey, string>>;
+export type CoccolaCustomTextsMap = Record<string, CoccolaCustomTexts>;
+
+/** Legge i testi "Coccola Cliente" personalizzati per un singolo evento/cliente da Supabase EU. */
+export async function getCoccolaCustomTextsForQuoteServer(
+  quoteId: string
+): Promise<CoccolaCustomTexts> {
+  const id = String(quoteId || '').trim();
+  if (!id) return {};
+  const sbMap = await readMetaPayloadFromSupabase<CoccolaCustomTextsMap>('coccola_custom_texts').catch(
+    () => null
+  );
+  const entry = sbMap?.[id];
+  return entry && typeof entry === 'object' ? entry : {};
+}
+
+/**
+ * Salva (o ripristina allo standard se `text` è vuoto/null) il testo personalizzato
+ * di una tab "Coccola Cliente" per questo specifico cliente/evento su Supabase EU.
+ */
+export async function saveCoccolaCustomTextAction(input: {
+  quoteId: string;
+  templateKey: CoccolaTemplateKey;
+  text: string | null;
+}): Promise<{ success: boolean; customTexts?: CoccolaCustomTexts; error?: string }> {
+  try {
+    const quoteId = String(input?.quoteId || '').trim();
+    if (!quoteId) return { success: false, error: 'Evento non specificato.' };
+
+    const currentMap =
+      (await readMetaPayloadFromSupabase<CoccolaCustomTextsMap>('coccola_custom_texts').catch(
+        () => null
+      )) || {};
+    const prevEntry: CoccolaCustomTexts = { ...(currentMap[quoteId] || {}) };
+    const cleanText = input.text == null ? '' : String(input.text).trim();
+
+    if (cleanText) {
+      prevEntry[input.templateKey] = cleanText;
+    } else {
+      delete prevEntry[input.templateKey];
+    }
+
+    const nextMap: CoccolaCustomTextsMap = { ...currentMap };
+    if (Object.keys(prevEntry).length > 0) {
+      nextMap[quoteId] = prevEntry;
+    } else {
+      delete nextMap[quoteId];
+    }
+
+    const res = await writeMetaPayloadToSupabase('coccola_custom_texts', nextMap);
+    if (!res.ok) {
+      return { success: false, error: res.error || 'Impossibile salvare il testo personalizzato.' };
+    }
+
+    revalidatePath(`/admin/eventi/${quoteId}`);
+    return { success: true, customTexts: prevEntry };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Errore salvataggio testo personalizzato.' };
+  }
+}
 
 /** Legge lo storico invii delle Automazioni Coccola per un evento da Supabase EU. */
 export async function getCoccolaLogsForQuoteServer(quoteId: string): Promise<CoccolaLogEntry[]> {

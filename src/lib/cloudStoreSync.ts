@@ -17,7 +17,7 @@ import {
 } from "./supabaseDb";
 
 const STORE_VAULT_KEY = "store/data_store.enc.json";
-const HYDRATE_TTL_MS = 30_000;
+const HYDRATE_TTL_MS = 120_000;
 
 let lastHydratedAt = 0;
 let hydrateInFlight: Promise<void> | null = null;

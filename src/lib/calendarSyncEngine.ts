@@ -303,46 +303,89 @@ export function associateGCalEventToClient(
     telefono: string;
     note?: string;
   }
-): { success: boolean; event?: GoogleCalendarEvent; clientId?: string } {
+): { success: boolean; event?: GoogleCalendarEvent; clientId?: string; client?: any } {
   const store = getStore();
   const events = getGoogleCalendarEventsLocal();
-  const event = events.find((e) => e.id === eventId || e.gcal_id === eventId);
+  const cleanEventId = String(eventId || "").replace(/^gcal-(?:ev-)?/i, "");
+  const event = events.find(
+    (e) =>
+      e.id === eventId ||
+      e.gcal_id === eventId ||
+      e.gcal_id === cleanEventId ||
+      e.id === `gcal-${cleanEventId}`
+  );
   if (!event) return { success: false };
 
   if (!Array.isArray(store.clients)) store.clients = [];
   const normEmail = String(clientData.email || "").trim().toLowerCase();
   const normPhone = normalizePhoneNumber(clientData.telefono);
+  const inputNome = String(clientData.nome || "").trim();
+  const inputCognome = String(clientData.cognome || "").trim();
+
   let client = store.clients.find(
     (c) =>
       (normEmail && String(c.email || "").trim().toLowerCase() === normEmail) ||
-      (normPhone && normalizePhoneNumber(c.telefono) === normPhone)
+      (normPhone && normalizePhoneNumber(c.telefono) === normPhone) ||
+      (event.client_id && String(c.id) === String(event.client_id))
   );
 
   if (!client) {
     client = {
       id: crypto.randomUUID(),
-      nome: clientData.nome,
-      cognome: clientData.cognome,
-      email: clientData.email,
-      telefono: clientData.telefono,
+      nome: inputNome || DEFAULT_UNKNOWN_CLIENT_NAME,
+      cognome: inputCognome,
+      email: normEmail || String(clientData.email || "").trim(),
+      telefono: String(clientData.telefono || "").trim(),
       lead_source: `gcal_${event.location || "tda"}`,
       note: `Importato da Google Calendar (${event.summary}). ${clientData.note || ""}`.trim(),
       tags: ["Import GCal", event.location === "villa_pagodina" ? "Villa Pagodina" : "TDA"],
+      crm_verified: Boolean(inputNome && !isUnknownOrDirtyClientName(inputNome)),
+      needs_review: !(inputNome && !isUnknownOrDirtyClientName(inputNome)),
       created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
     };
     store.clients.push(client);
-    saveStore(store);
+  } else {
+    if (inputNome && !isUnknownOrDirtyClientName(inputNome)) {
+      client.nome = inputNome;
+      client.cognome = inputCognome;
+      client.crm_verified = true;
+      client.needs_review = false;
+      client.name_quality = inputCognome ? 85 : 65;
+    }
+    if (normEmail && !client.email) client.email = normEmail;
+    else if (normEmail && normEmail !== String(client.email || "").trim().toLowerCase()) {
+      client.email_secondarie = Array.from(
+        new Set([...(Array.isArray(client.email_secondarie) ? client.email_secondarie : []), client.email, normEmail].filter(Boolean))
+      );
+      if (!client.email) client.email = normEmail;
+    }
+    const cleanPhone = String(clientData.telefono || "").trim();
+    if (cleanPhone && !client.telefono) {
+      client.telefono = cleanPhone;
+    } else if (normPhone && normalizePhoneNumber(client.telefono) && normalizePhoneNumber(client.telefono) !== normPhone) {
+      client.telefoni_secondari = Array.from(
+        new Set([...(Array.isArray(client.telefoni_secondari) ? client.telefoni_secondari : []), cleanPhone].filter(Boolean))
+      );
+    }
+    if (clientData.note && !String(client.note || "").includes(clientData.note.trim())) {
+      client.note = [client.note, clientData.note.trim()].filter(Boolean).join(" · ");
+    }
+    client.updated_at = new Date().toISOString();
   }
+  saveStore(store);
 
+  const fullName = [client.nome, client.cognome].filter(Boolean).join(" ").trim() || inputNome;
   event.client_id = client.id;
-  event.client_nome = `${client.nome} ${client.cognome}`.trim();
-  event.client_email = client.email;
-  event.client_telefono = client.telefono;
+  event.client_nome = fullName;
+  event.client_cognome = client.cognome || undefined;
+  event.client_email = client.email || event.client_email;
+  event.client_telefono = client.telefono || event.client_telefono;
   event.has_incomplete_data = false;
 
   saveGoogleCalendarEventsLocal(events);
 
-  return { success: true, event, clientId: client.id };
+  return { success: true, event, clientId: client.id, client };
 }
 
 /** Ottiene un access token valido usando la cache o effettuando refresh OAuth2. */
@@ -1193,14 +1236,20 @@ export async function syncGoogleCalendarLive(options?: {
 }
 
 /** Auto-sync intelligente con TTL (default 2 minuti) e timeout protetto per SSR. */
-export async function ensureGCalFreshSync(maxAgeMs: number = 120_000): Promise<{
+let bgGCalSyncInFlight: Promise<unknown> | null = null;
+
+/**
+ * Sincronizzazione automatica "stale-while-revalidate": se Google Calendar è connesso
+ * e abbiamo già gli eventi salvati in cloud, restituisce subito la vista salvata (<50ms)
+ * senza bloccare la navigazione e aggiorna in background se più vecchio di `maxAgeMs`.
+ */
+export async function ensureGCalFreshSync(maxAgeMs: number = 10 * 60_000): Promise<{
   synced: boolean;
   auth: GoogleCalendarAuth;
   state: GCalCloudSyncState;
 }> {
-  const auth = await getGCalAuthCloud();
+  const [auth, state] = await Promise.all([getGCalAuthCloud(), getGCalSyncStateCloud()]);
   if (!auth.connected || !auth.refresh_token) {
-    const state = await getGCalSyncStateCloud();
     return { synced: false, auth, state };
   }
 
@@ -1208,14 +1257,31 @@ export async function ensureGCalFreshSync(maxAgeMs: number = 120_000): Promise<{
   const stale = !Number.isFinite(lastMs) || Date.now() - lastMs > maxAgeMs;
 
   if (stale) {
-    await Promise.race([
-      syncGoogleCalendarLive().catch(() => ({ success: false })),
-      new Promise((resolve) => setTimeout(resolve, 4000)),
-    ]);
+    const startBgSync = () => {
+      if (!bgGCalSyncInFlight) {
+        bgGCalSyncInFlight = syncGoogleCalendarLive()
+          .catch(() => ({ success: false }))
+          .finally(() => {
+            bgGCalSyncInFlight = null;
+          });
+      }
+      return bgGCalSyncInFlight;
+    };
+
+    if (!state.events || state.events.length === 0) {
+      await Promise.race([
+        startBgSync(),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+      const [freshAuth, freshState] = await Promise.all([getGCalAuthCloud(), getGCalSyncStateCloud()]);
+      return { synced: true, auth: freshAuth, state: freshState };
+    }
+
+    // Abbiamo già dati reali: aggiorniamo in background senza rallentare il click dell'utente
+    void startBgSync();
   }
 
-  const [freshAuth, state] = await Promise.all([getGCalAuthCloud(), getGCalSyncStateCloud()]);
-  return { synced: stale, auth: freshAuth, state };
+  return { synced: false, auth, state };
 }
 
 function defaultEventWindow(dateIso: string, turno?: string): { start: string; end: string } {

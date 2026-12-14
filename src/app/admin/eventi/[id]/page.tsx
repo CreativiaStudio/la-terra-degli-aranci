@@ -17,7 +17,10 @@ import { isGCalWriteEnabled } from "@/lib/calendarSyncEngine";
 import { getGCalAuthCloud } from "@/lib/gcalCloudStore";
 import { buildGoogleCalendarEventUrl } from "@/lib/gcalUrl";
 import { getPlannerNotesMapServer, type PlannerNotesMap } from "@/app/planner/actions";
-import { getCoccolaLogsForQuoteServer } from "./actions";
+import {
+  getCoccolaLogsForQuoteServer,
+  getCoccolaCustomTextsForQuoteServer,
+} from "./actions";
 import EventRegiaClient from "./EventRegiaClient";
 
 export const dynamic = "force-dynamic";
@@ -142,10 +145,11 @@ export default async function EventRegiaPage({
   const hasPendingOption = pendingChanges.length > 0 || Boolean((quote as any).opzione?.attiva);
 
   // Proiezione minimale di tutte le quote (Supabase + locali + eventi reali GCal) per la verifica conflitti.
-  const [baseQuotes, plannerNotesMap, coccolaLogs, gcalAuth] = await Promise.all([
+  const [baseQuotes, plannerNotesMap, coccolaLogs, coccolaCustomTexts, gcalAuth] = await Promise.all([
     getQuotesFast().catch(() => getAllQuotesLocal()),
     getPlannerNotesMapServer().catch((): PlannerNotesMap => ({})),
     getCoccolaLogsForQuoteServer(String(quote.id || "")).catch(() => []),
+    getCoccolaCustomTextsForQuoteServer(String(quote.id || "")).catch(() => ({})),
     getGCalAuthCloud().catch(() => null),
   ]);
   const gcalWriteEnabled = isGCalWriteEnabled();
@@ -199,6 +203,7 @@ export default async function EventRegiaPage({
       initialTab={initialTab}
       plannerNoteEntry={plannerNoteEntry}
       initialCoccolaLogs={coccolaLogs}
+      initialCoccolaCustomTexts={coccolaCustomTexts}
       gcalWriteEnabled={gcalWriteEnabled}
       gcalEventUrl={gcalEventUrl}
     />
