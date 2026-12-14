@@ -12,6 +12,10 @@ const {
 } = loadModule("src/lib/gcalUrl.ts");
 const { deriveEventStage } = loadModule("src/lib/eventStage.ts");
 const {
+  EVENT_TYPE_LEGEND,
+  resolveEventCategoryStyle,
+} = loadModule("src/lib/calendarEventStyle.ts");
+const {
   isOptionDeadlineRecord,
   extractTargetDateFromDeadlineSummary,
   classifyClientOptionQuote,
@@ -369,4 +373,24 @@ test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow
   assert.doesNotMatch(notifCenterSrc, /Revoca opzione|Tenuta|Banquetting|celiachia/i);
   assert.match(notifCenterSrc, /scadenza_opzione/);
   assert.match(notifCenterSrc, /Contatta su WhatsApp/);
+});
+
+test("calendarEventStyle distinguishes Wedding, Battesimo, Comunione, Laurea, 18 Anni, Aziendale borders & exposes Legenda Eventi", () => {
+  assert.equal(resolveEventCategoryStyle({ sottoTipo: "Matrimonio", tipo: "wedding" }).borderColor, "#facc15");
+  assert.equal(resolveEventCategoryStyle({ sottoTipo: "Battesimo", tipo: "privato" }).borderColor, "#38bdf8");
+  assert.equal(resolveEventCategoryStyle({ sottoTipo: "Comunione", tipo: "privato" }).borderColor, "#ec4899");
+  assert.equal(resolveEventCategoryStyle({ sottoTipo: "Laurea", title: "Festa di laurea Giulia", tipo: "privato" }).borderColor, "#22c55e");
+  assert.equal(resolveEventCategoryStyle({ sottoTipo: "18 Anni", tipo: "privato" }).borderColor, "#7e22ce");
+  assert.equal(resolveEventCategoryStyle({ title: "Cena Aziendale Rossi Srl", tipo: "privato" }).borderColor, "#0f172a");
+  assert.equal(resolveEventCategoryStyle({ title: "Cena privata familiari", tipo: "privato" }).borderColor, "#9a3412");
+  assert.equal(EVENT_TYPE_LEGEND.length, 7);
+
+  const calSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/calendario/CalendarioClient.tsx"),
+    "utf8"
+  );
+  assert.match(calSrc, /resolveEventCategoryStyle/);
+  assert.match(calSrc, /data-event-category/);
+  assert.match(calSrc, /aria-label="Legenda Eventi"/);
+  assert.match(calSrc, /Legenda Eventi/);
 });

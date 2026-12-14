@@ -24,6 +24,10 @@ import type {
 import { normalizeTipoEsclusiva, isTufoSide, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
 import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import {
+  EVENT_TYPE_LEGEND,
+  resolveEventCategoryStyle,
+} from "@/lib/calendarEventStyle";
+import {
   buildGoogleCalendarDayUrl,
   buildGoogleCalendarEventUrl,
   openGoogleCalendarPopup,
@@ -2454,8 +2458,9 @@ export default function CalendarioClient({
   const renderSideOccupantBtn = (occ: CalendarEvent, badgeText: string) => {
     const isVP = occ.location === "villa_pagodina" || occ.sala === "villa_pagodina";
     const isPending = Boolean(occ.isPending || occ.status === "opzione" || occ.isVerbalOption);
+    const eventCat = resolveEventCategoryStyle(occ);
     let bg = TDA_CONFIRMED_BG;
-    let border = `1px solid ${TDA_CONFIRMED_BORDER}`;
+    let border = `2px solid ${eventCat.borderColor}`;
     let color = TDA_CONFIRMED_TEXT;
     if (isPending) {
       bg = OPTION_LIGHT_BG;
@@ -2463,7 +2468,7 @@ export default function CalendarioClient({
       color = OPTION_LIGHT_TEXT;
     } else if (isVP) {
       bg = PAGODINA_BG;
-      border = `1px solid ${PAGODINA_BORDER}`;
+      border = `2px solid ${eventCat.borderColor}`;
       color = PAGODINA_TEXT;
     }
     return (
@@ -2471,6 +2476,7 @@ export default function CalendarioClient({
         key={occ.id}
         type="button"
         onClick={() => handleOpenEdit(occ)}
+        data-event-category={eventCat.key}
         style={{
           display: "flex",
           flexDirection: "column",
@@ -2481,6 +2487,7 @@ export default function CalendarioClient({
           borderRadius: "9px",
           background: bg,
           border,
+          borderLeft: `5px solid ${eventCat.borderColor}`,
           color,
           cursor: "pointer",
           textAlign: "left",
@@ -2488,7 +2495,7 @@ export default function CalendarioClient({
         }}
       >
         <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.92 }}>
-          {badgeText}{occ.ora && occ.ora !== "Intera giornata" ? ` · Ore ${occ.ora}` : ""}
+          {badgeText} · {eventCat.icon} {eventCat.label}{occ.ora && occ.ora !== "Intera giornata" ? ` · Ore ${occ.ora}` : ""}
         </span>
         <span style={{ fontSize: "0.8rem", fontWeight: 800, lineHeight: 1.25 }}>
           {occ.isAmici ? "🏷️ " : ""}{occ.clientName}
@@ -3357,6 +3364,7 @@ export default function CalendarioClient({
                             const isGarden = isGardenOnlyEvent(evt);
                             const isAmici = Boolean(evt.isAmici);
                             const turnoKey = getEventTurnoKey(evt);
+                            const eventCat = !isInternal && !isVisita ? resolveEventCategoryStyle(evt) : null;
 
                             let pillStyle: CSSProperties = {
                               display: "block",
@@ -3372,7 +3380,8 @@ export default function CalendarioClient({
                               whiteSpace: "nowrap",
                               overflow: "hidden",
                               textOverflow: "ellipsis",
-                              border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                              border: eventCat ? `2px solid ${eventCat.borderColor}` : `1px solid ${TDA_CONFIRMED_BORDER}`,
+                              borderLeft: eventCat ? `5px solid ${eventCat.borderColor}` : undefined,
                               background: TDA_CONFIRMED_BG,
                               color: TDA_CONFIRMED_TEXT,
                             };
@@ -3390,15 +3399,45 @@ export default function CalendarioClient({
                                 gap: "4px",
                               };
                             } else if (isVP && isPending) {
-                              pillStyle = { ...pillStyle, background: OPTION_LIGHT_BG, border: `1.5px dashed ${PAGODINA_BORDER}`, color: PAGODINA_SOFT_TEXT };
+                              pillStyle = {
+                                ...pillStyle,
+                                background: OPTION_LIGHT_BG,
+                                border: `1.5px dashed ${PAGODINA_BORDER}`,
+                                borderLeft: `5px solid ${eventCat?.borderColor || PAGODINA_BORDER}`,
+                                color: PAGODINA_SOFT_TEXT,
+                              };
                             } else if (isVP) {
-                              pillStyle = { ...pillStyle, background: PAGODINA_BG, border: `1px solid ${PAGODINA_BORDER}`, color: PAGODINA_TEXT };
+                              pillStyle = {
+                                ...pillStyle,
+                                background: PAGODINA_BG,
+                                border: `2px solid ${eventCat?.borderColor || PAGODINA_BORDER}`,
+                                borderLeft: `5px solid ${eventCat?.borderColor || PAGODINA_BORDER}`,
+                                color: PAGODINA_TEXT,
+                              };
                             } else if (isPending) {
-                              pillStyle = { ...pillStyle, background: OPTION_LIGHT_BG, border: `1.5px dashed ${OPTION_LIGHT_BORDER}`, color: OPTION_LIGHT_TEXT };
+                              pillStyle = {
+                                ...pillStyle,
+                                background: OPTION_LIGHT_BG,
+                                border: `1.5px dashed ${OPTION_LIGHT_BORDER}`,
+                                borderLeft: `5px solid ${eventCat?.borderColor || OPTION_LIGHT_BORDER}`,
+                                color: OPTION_LIGHT_TEXT,
+                              };
                             } else if (isGarden) {
-                              pillStyle = { ...pillStyle, background: "#d17a22", border: "1px solid #b45f0c", color: "#ffffff" };
+                              pillStyle = {
+                                ...pillStyle,
+                                background: "#d17a22",
+                                border: `2px solid ${eventCat?.borderColor || "#b45f0c"}`,
+                                borderLeft: `5px solid ${eventCat?.borderColor || "#b45f0c"}`,
+                                color: "#ffffff",
+                              };
                             } else if (isAmici) {
-                              pillStyle = { ...pillStyle, background: "#e58c2c", border: "1px dashed #9a4f0a", color: "#ffffff" };
+                              pillStyle = {
+                                ...pillStyle,
+                                background: "#e58c2c",
+                                border: `1.5px dashed ${eventCat?.borderColor || "#9a4f0a"}`,
+                                borderLeft: `5px solid ${eventCat?.borderColor || "#9a4f0a"}`,
+                                color: "#ffffff",
+                              };
                             }
 
                             const turnoGlyph =
@@ -3426,12 +3465,13 @@ export default function CalendarioClient({
                               <button
                                 key={evt.id}
                                 type="button"
+                                data-event-category={eventCat?.key}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSelectedDayIso(plan.iso);
                                   handleOpenEdit(evt);
                                 }}
-                                title={`${evt.title}${evt.ora ? ` (${evt.ora})` : ""}${isVisita ? ` · ${isVP ? "Villa Pagodina" : "La Terra degli Aranci"}` : ""}`}
+                                title={`${evt.title}${eventCat ? ` · ${eventCat.label}` : ""}${evt.ora ? ` (${evt.ora})` : ""}${isVisita ? ` · ${isVP ? "Villa Pagodina" : "La Terra degli Aranci"}` : ""}`}
                                 style={pillStyle}
                               >
                                 {isVisita && (
@@ -4122,6 +4162,56 @@ export default function CalendarioClient({
           </section>
         );
       })()}
+
+      {/* LEGENDA EVENTI E BORDI CROMATICI SOTTO IL CALENDARIO */}
+      <section
+        aria-label="Legenda Eventi"
+        style={{
+          marginTop: "1rem",
+          background: "#ffffff",
+          borderRadius: "18px",
+          border: "1px solid #e5ddd1",
+          padding: "0.95rem 1.15rem",
+          boxShadow: "0 6px 20px rgba(0,0,0,0.025)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "0.7rem",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.45rem" }}>
+          <h2 style={{ margin: 0, fontSize: "0.96rem", fontFamily: "Georgia, serif", color: "#1e1b18", fontWeight: 700 }}>
+            🎨 Legenda Eventi
+          </h2>
+          <span style={{ fontSize: "0.74rem", color: "#64748b", fontWeight: 600 }}>
+            Lo sfondo distingue la location (La Terra degli Aranci vs Villa Pagodina); il bordo colorato distingue il tipo di evento.
+          </span>
+        </div>
+
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+          {EVENT_TYPE_LEGEND.map((cat) => (
+            <div
+              key={cat.key}
+              data-legend-category={cat.key}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.45rem",
+                padding: "0.38rem 0.72rem",
+                borderRadius: "8px",
+                background: "#faf7f2",
+                border: `2px solid ${cat.borderColor}`,
+                borderLeft: `6px solid ${cat.borderColor}`,
+                color: "#1e1b18",
+                fontSize: "0.76rem",
+                fontWeight: 800,
+              }}
+            >
+              <span aria-hidden="true">{cat.icon}</span>
+              <span>{cat.label}</span>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* MODALE DETTAGLIO & MODIFICA */}
       {selectedEvent && editForm && (() => {
