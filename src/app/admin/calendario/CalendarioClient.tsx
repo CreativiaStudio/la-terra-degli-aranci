@@ -146,15 +146,38 @@ const OPTION_STATUSES = ["opzione", "opzionato", "convertito"];
 const GREEN_BG = "#dcfce7";
 const GREEN_BORDER = "#86efac";
 const GREEN_TEXT = "#166534";
-const AMBER_BG = "#fef3c7";
-const AMBER_BORDER = "#fcd34d";
-const AMBER_TEXT = "#92400e";
+const AMBER_BG = "#fef9c3";
+const AMBER_BORDER = "#eab308";
+const AMBER_TEXT = "#854d0e";
 const RED_BG = "#fee2e2";
 const RED_BORDER = "#fca5a5";
 const RED_TEXT = "#991b1b";
 const GOLD_BG = "#fff7ed";
 const GOLD_BORDER = "#c9a24b";
 const GOLD_TEXT = "#7c3f08";
+
+// Palette netta "colpo d'occhio" richiesta da Mario (per griglia e pannello giorno)
+const TDA_CONFIRMED_BG = "#c2410c"; // arancione scuro brand TDA
+const TDA_CONFIRMED_BORDER = "#9a3412";
+const TDA_CONFIRMED_TEXT = "#ffffff";
+const TDA_SOFT_BG = "#ffedd5";
+const TDA_SOFT_TEXT = "#7c2d12";
+
+const PAGODINA_BG = "#15803d"; // verde scuro Villa Pagodina
+const PAGODINA_BORDER = "#166534";
+const PAGODINA_TEXT = "#ffffff";
+const PAGODINA_SOFT_BG = "#dcfce7";
+const PAGODINA_SOFT_TEXT = "#14532d";
+
+const OPTION_LIGHT_BG = "#fef9c3"; // giallo chiaro Opzioni
+const OPTION_LIGHT_BORDER = "#ca8a04";
+const OPTION_LIGHT_TEXT = "#854d0e";
+
+const VISIT_BG = "#dbeafe"; // blu Visite / Appuntamenti
+const VISIT_BORDER = "#3b82f6";
+const VISIT_TEXT = "#1e40af";
+
+const ADMIN_MEMO_NOISE_RE = /^(?:fare\s+fattur|chiamare\s+|manutenzion|ii\s*acconto|acc\.?\s|def\.?\s+matr|\S+\s+def\.?$)/i;
 
 /* ------------------------------------------------------------------ */
 /* Tipi di supporto per il "colpo d'occhio"                            */
@@ -164,6 +187,7 @@ type MacroSpace = "bianca" | "tufo";
 type OccupantTone = "free" | "option" | "signed";
 type TurnoKey = "pranzo" | "cena";
 type DayState = "libero" | "parziale" | "opzione" | "saturo";
+type LocationDayState = "libera" | "parziale" | "opzione" | "piena";
 type AvailLevel = "libera" | "opzione" | "parziale" | "occupata";
 type TurnoFilter = "qualsiasi" | TurnoKey;
 
@@ -175,8 +199,10 @@ interface SpaceSlot {
 interface TurnoPlan {
   bianca: SpaceSlot;
   tufo: SpaceSlot;
-  /** Evento in esclusiva che riserva l'intera tenuta SOLO per questo turno. */
+  /** Evento in esclusiva che riserva l'intera tenuta in questo turno. */
   exclusive: CalendarEvent | null;
+  /** Eventuali ulteriori eventi reali nello stesso turno oltre al principale (es. storici eccezionali). */
+  extraEvents: CalendarEvent[];
 }
 
 interface DayPlan {
@@ -184,31 +210,40 @@ interface DayPlan {
   isWeekend: boolean;
   pranzo: TurnoPlan;
   cena: TurnoPlan;
-  /** Eventi "di contorno" (visits, turni mattina/pomeriggio). */
+  /** Eventi "di contorno" (solo visite clienti reali, escluse note interne). */
   visits: CalendarEvent[];
+  /** Promemoria interni di segreteria (non bloccano sale e non sono visite). */
+  internalMemos: CalendarEvent[];
   /** Eventi in giardino non esclusivi (fino a 3 contemporanei nei 3 giardini). */
   gardenEvents: CalendarEvent[];
   /** Eventi nella sede satellite Villa Pagodina (non bloccano le sale TDA). */
   pagodinaEvents: CalendarEvent[];
   /** True se la giornata contiene almeno una prenotazione (opzione o firmata). */
   hasAnyBooking: boolean;
-  /** Semaforo della giornata. */
+  /** Semaforo della giornata per La Terra degli Aranci. */
   state: DayState;
-  /** Numero di slot liberi sui 4 totali (2 turni x 2 sale). */
+  /** Testo stato La Terra degli Aranci (es. "Esclusiva intera location", "2/4 slot liberi"). */
+  tdaSummary: string;
+  /** Vero se TDA ha una conferma in esclusiva intera location (anche 13:00-18:00 o matrimonio). */
+  tdaFullDayExclusive: boolean;
+  /** Stato indipendente di Villa Pagodina (1 struttura x 2 turni Pranzo/Cena). */
+  pagodinaState: LocationDayState;
+  pagodinaSummary: string;
+  /** Numero di slot liberi sui 4 totali TDA (2 turni x 2 sale). */
   freeSlots: number;
   hasOption: boolean;
 }
 
 const EMPTY_SLOT: SpaceSlot = { occupant: null, tone: "free" };
-const EMPTY_TURNO: TurnoPlan = { bianca: EMPTY_SLOT, tufo: EMPTY_SLOT, exclusive: null };
+const EMPTY_TURNO: TurnoPlan = { bianca: EMPTY_SLOT, tufo: EMPTY_SLOT, exclusive: null, extraEvents: [] };
 
 const TURNO_LABEL: Record<TurnoKey, string> = { pranzo: "☀️ Pranzo", cena: "🌙 Cena" };
 
 const LEVEL_STYLE: Record<AvailLevel, { bg: string; border: string; text: string; label: string }> = {
   libera: { bg: GREEN_BG, border: GREEN_BORDER, text: GREEN_TEXT, label: "🟢 Libera 100%" },
-  opzione: { bg: AMBER_BG, border: AMBER_BORDER, text: AMBER_TEXT, label: "🟡 Revoca Contratto (7gg)" },
-  parziale: { bg: "#ffedd5", border: "#fdba74", text: "#9a3412", label: "🟠 Parzialmente libera" },
-  occupata: { bg: RED_BG, border: RED_BORDER, text: RED_TEXT, label: "🔴 Occupata" },
+  opzione: { bg: AMBER_BG, border: AMBER_BORDER, text: AMBER_TEXT, label: "🟡 Opzione (7gg)" },
+  parziale: { bg: "#ffedd5", border: "#fb923c", text: "#9a3412", label: "🟠 Parzialmente libera" },
+  occupata: { bg: RED_BG, border: RED_BORDER, text: RED_TEXT, label: "🔴 Piena / Occupata" },
 };
 
 const SEARCH_BTN: CSSProperties = {
@@ -245,12 +280,12 @@ const DAY_STATE_STYLE: Record<
     label: "🟠 Parziale",
   },
   opzione: {
-    bg: "#fffbeb",
+    bg: "#fefce8",
     border: `2px solid ${AMBER_BORDER}`,
     chipBg: AMBER_BG,
     chipText: AMBER_TEXT,
     chipBorder: AMBER_BORDER,
-    label: "🟡 Revoca Contratto",
+    label: "🟡 Opzione",
   },
   saturo: {
     bg: "#fef2f2",
@@ -423,12 +458,13 @@ const MATRIX_OCC_BTN: CSSProperties = {
 };
 
 const LEGEND_ITEMS: Array<{ dot: string; label: string }> = [
-  { dot: GREEN_BG, label: "🟢 Libero = tutta la giornata prenotabile" },
-  { dot: "#fdba74", label: "🟠 Parziale = c'è ancora un turno o una sala libera" },
-  { dot: AMBER_BG, label: "🟡 Opzione 7gg in attesa di firma" },
-  { dot: RED_BG, label: "🔴 Pieno = contratti firmati su tutti i turni" },
-  { dot: "#e6c976", label: "👑 Esclusiva = villa riservata solo in quel turno" },
-  { dot: "#6366f1", label: "🟣 Evento Amici = preventivo-promemoria, no contratto" },
+  { dot: TDA_CONFIRMED_BG, label: "🟠 Arancione scuro = Conferme La Terra degli Aranci" },
+  { dot: PAGODINA_BG, label: "🟢 Verde scuro = Conferme Villa Pagodina" },
+  { dot: OPTION_LIGHT_BG, label: "🟡 Giallo chiaro = Opzioni (?) in attesa" },
+  { dot: VISIT_BG, label: "🔵 Blu = Visite & Appuntamenti in agenda" },
+  { dot: GREEN_BG, label: "🟢 Bordo Verde = Giornata libera TDA" },
+  { dot: "#fdba74", label: "🟠 Bordo Arancio = Parziale (almeno 1 turno o sala libera)" },
+  { dot: RED_BG, label: "🔴 Bordo Rosso = TDA Piena (esclusiva o 4/4 slot)" },
 ];
 
 /** "Sposo & Sposa" per i matrimoni, solo il cliente per gli eventi. */
@@ -462,9 +498,9 @@ function resolveSala(
 
 /** Etichetta "colpo d'occhio" di un'opzione attiva con countdown. */
 function optionStatusLabel(evt: CalendarEvent): string {
-  if (evt.scaduta) return "⚠️ CONTRATTO REVOCATO (SCADUTO)";
+  if (evt.scaduta) return "⚠️ OPZIONE 7GG SCADUTA";
   const giorni = Math.max(0, Number(evt.giorniRimanenti ?? 0));
-  return `🟡 REVOCA CONTRATTO (mancano ${giorni} gg)`;
+  return `🟡 OPZIONE 7GG (mancano ${giorni} gg)`;
 }
 
 const OPTION_FORMULA_LABEL: Record<OptionFormula, string> = {
@@ -486,7 +522,7 @@ function quickOptionToEvent(o: QuickCalendarOptionLocal): CalendarEvent {
           : "esclusiva";
   return {
     id: `quick-${o.quoteId}`,
-    title: `Revoca Contratto 7gg · ${o.nome}`,
+    title: `Opzione 7gg · ${o.nome}`,
     clientName: o.nome,
     tipo: formula === "evento_in_giardino" ? "privato" : "wedding",
     status: "opzione",
@@ -998,6 +1034,23 @@ function buildEvents(
         q.is_gcal_projected
     );
 
+    const rawSummaryText = String(matchedGcal?.summary || q.gcal_raw_summary || "").trim();
+    const isOptDeadlineQuote = Boolean(
+      q.is_option_deadline || /\bscad(?:enza|\.)?\s+op[zt]ion/i.test(rawSummaryText)
+    );
+    const isInternalQuote =
+      q.event_kind === "interno" ||
+      (!q.contract_code && ADMIN_MEMO_NOISE_RE.test(rawSummaryText));
+    const quoteLoc = (q.location || matchedGcal?.location || "laterradegliaranci") as CalendarEvent["location"];
+    const startSource = String(q.start_at || matchedGcal?.start || "");
+    const quoteOra = startSource.includes("T")
+      ? startSource.slice(11, 16)
+      : turno === "cena"
+        ? "19:00"
+        : turno === "intera_giornata"
+          ? "Intera giornata"
+          : "12:00";
+
     events.push({
       id: String(q.id),
       quoteId: String(q.id),
@@ -1008,21 +1061,28 @@ function buildEvents(
       gcalId: matchedGcal?.gcal_id || q.gcal_id,
       gcalCalendarId: matchedGcal?.calendar_id || q.calendar_id,
       gcalRawSummary: matchedGcal?.summary || q.gcal_raw_summary,
-      title: isVisita
-        ? `Visita Accoglienza ${clientName}`
-        : `${isWedding ? "Matrimonio" : "Evento Privato"} ${clientName}`,
+      title: isInternalQuote
+        ? rawSummaryText || `Nota interna · ${clientName}`
+        : isOptDeadlineQuote
+          ? `Scad. Opzione · ${clientName}`
+          : isVisita
+            ? `Visita Accoglienza ${clientName}`
+            : `${isWedding ? "Matrimonio" : "Evento Privato"} ${clientName}`,
       clientName,
-      tipo: isVisita ? "visita" : isWedding ? "wedding" : "privato",
+      tipo: isVisita || isInternalQuote ? "visita" : quoteLoc === "villa_pagodina" ? "villa_pagodina" : isWedding ? "wedding" : "privato",
       status: isSigned ? "firmato" : isOption ? "opzione" : "visita",
       data: String(q.data_evento).slice(0, 10),
-      ora: turno === "cena" ? "19:00" : "12:00",
+      ora: quoteOra,
       turno,
       invitati: Number(q.numero_ospiti || 0),
       importo: Number(q.totale_calcolato ?? q.prezzo ?? q.totale ?? 0),
-      sala: resolveSala(tipoEsclusiva, spazi),
+      sala: quoteLoc === "villa_pagodina" ? "villa_pagodina" : resolveSala(tipoEsclusiva, spazi),
       note: q.note_visita_segreteria || `Preventivo ${q.status || ""}`,
       isSigned,
-      isPending: false,
+      isPending: isOption,
+      isOptionDeadline: isOptDeadlineQuote,
+      isInternalMemo: isInternalQuote,
+      location: quoteLoc,
       tipoEsclusiva,
       spaziRiservati: spazi,
       signedPdfUrl: isSigned ? matchSignedPdf(signedPdfs, q) : null,
@@ -1033,7 +1093,9 @@ function buildEvents(
   (gcalEvents || []).forEach((g) => {
     if (!g || !g.start) return;
     if (handledGCalIds.has(String(g.gcal_id || g.id).toLowerCase())) return;
-    const isInternal = g.event_kind === "interno";
+    const isInternal =
+      g.event_kind === "interno" ||
+      (!g.contract_code && ADMIN_MEMO_NOISE_RE.test(String(g.summary || "").trim()));
     const isAppointment = g.event_kind === "appuntamento";
     const isOptionDeadline = Boolean(g.is_option_deadline);
     const isVerbal = Boolean(g.is_verbal_confirmation) && !isAppointment && !isInternal;
@@ -1045,7 +1107,7 @@ function buildEvents(
     const isWedding = g.tipo_evento === "wedding" || /\b(matrimonio|sposi|nozze|wedding)\b/i.test(`${g.summary} ${g.description || ""}`);
     const turno = !hasTime
       ? "intera_giornata"
-      : !isNaN(hourNum) && hourNum >= 17
+      : !isNaN(hourNum) && hourNum >= 16
         ? "cena"
         : "pranzo";
     const cleanName = isInternal ? g.summary : (g.client_nome || "Cliente da definire");
@@ -1148,10 +1210,20 @@ function eventCoversMacro(evt: CalendarEvent, macro: MacroSpace): boolean {
  * solo se dichiarato "giornata intera" blocca entrambi i turni.
  * Turni vuoti o ignoti => pranzo.
  */
+function getEventTurnoKey(evt: CalendarEvent): "pranzo" | "cena" | "intera_giornata" {
+  const raw = String(evt.turno || "").toLowerCase().trim();
+  if (raw === "cena" || raw.includes("sera")) return "cena";
+  if (/(giornata|intera|tutto|entramb|full)/.test(raw)) return "intera_giornata";
+  if (raw === "pranzo" || raw.includes("mattina")) return "pranzo";
+  const m = /^(\d{2}):(\d{2})/.exec(String(evt.ora || ""));
+  if (m && Number(m[1]) >= 16) return "cena";
+  return "pranzo";
+}
+
 function eventTurni(evt: CalendarEvent): TurnoKey[] {
-  const raw = String(evt.turno || "pranzo").toLowerCase();
-  if (raw === "cena") return ["cena"];
-  if (/(giornata|intera|tutto|entramb|full)/.test(raw)) return ["pranzo", "cena"];
+  const key = getEventTurnoKey(evt);
+  if (key === "cena") return ["cena"];
+  if (key === "intera_giornata") return ["pranzo", "cena"];
   return ["pranzo"];
 }
 
@@ -1178,19 +1250,24 @@ function buildTurnoPlan(bookings: CalendarEvent[], turno: TurnoKey): TurnoPlan {
   const inTurno = bookings.filter((e) => eventTurni(e).includes(turno));
   if (inTurno.length === 0) return EMPTY_TURNO;
 
-  // Esclusiva: riserva tutta la tenuta, ma SOLO in questo turno.
   const exclusive = pickOccupant(inTurno.filter(isExclusiveEvent));
   if (exclusive) {
     const slot = toSlot(exclusive);
-    return { bianca: slot, tufo: slot, exclusive };
+    const extraEvents = inTurno.filter((e) => e.id !== exclusive.id);
+    return { bianca: slot, tufo: slot, exclusive, extraEvents };
   }
 
   // Semi-esclusive a incastro: una per sala (Bianca & Giardini / Tufo & Parco).
   const semi = inTurno.filter((e) => !isExclusiveEvent(e));
+  const biancaOcc = pickOccupant(semi.filter((e) => eventCoversMacro(e, "bianca")));
+  const tufoOcc = pickOccupant(semi.filter((e) => eventCoversMacro(e, "tufo")));
+  const usedIds = new Set([biancaOcc?.id, tufoOcc?.id].filter(Boolean));
+  const extraEvents = inTurno.filter((e) => !usedIds.has(e.id));
   return {
-    bianca: toSlot(pickOccupant(semi.filter((e) => eventCoversMacro(e, "bianca")))),
-    tufo: toSlot(pickOccupant(semi.filter((e) => eventCoversMacro(e, "tufo")))),
+    bianca: toSlot(biancaOcc),
+    tufo: toSlot(tufoOcc),
     exclusive: null,
+    extraEvents,
   };
 }
 
@@ -1204,30 +1281,83 @@ function buildDayPlan(day: Date, events: CalendarEvent[]): DayPlan {
     }
   });
 
-  const visits = dayEvents.filter((e) => e.tipo === "visita");
-  const gardenEvents = dayEvents.filter((e) => e.tipo !== "visita" && isGardenOnlyEvent(e));
-  const pagodinaEvents = dayEvents.filter((e) => e.tipo !== "visita" && (e.location === "villa_pagodina" || e.sala === "villa_pagodina"));
+  const internalMemos = dayEvents.filter((e) => Boolean(e.isInternalMemo));
+  const visits = dayEvents.filter((e) => e.tipo === "visita" && !e.isInternalMemo);
+  const gardenEvents = dayEvents.filter(
+    (e) => e.tipo !== "visita" && !e.isInternalMemo && !e.isOptionDeadline && isGardenOnlyEvent(e)
+  );
+  const pagodinaEvents = dayEvents.filter(
+    (e) =>
+      e.tipo !== "visita" &&
+      !e.isInternalMemo &&
+      !e.isOptionDeadline &&
+      (e.location === "villa_pagodina" || e.sala === "villa_pagodina")
+  );
   const bookingEvents = dayEvents.filter(
-    (e) => e.tipo !== "visita" && !isGardenOnlyEvent(e) && e.location !== "villa_pagodina" && e.sala !== "villa_pagodina"
+    (e) =>
+      e.tipo !== "visita" &&
+      !e.isInternalMemo &&
+      !e.isOptionDeadline &&
+      !isGardenOnlyEvent(e) &&
+      e.location !== "villa_pagodina" &&
+      e.sala !== "villa_pagodina"
   );
 
   const pranzo = buildTurnoPlan(bookingEvents, "pranzo");
   const cena = buildTurnoPlan(bookingEvents, "cena");
 
+  const tdaSignedExclusive = Boolean(
+    (pranzo.exclusive && isSignedEvent(pranzo.exclusive)) ||
+      (cena.exclusive && isSignedEvent(cena.exclusive))
+  );
+
   const slots = [pranzo.bianca, pranzo.tufo, cena.bianca, cena.tufo];
-  const freeSlots = slots.filter((s) => !s.occupant).length;
-  const hasOption =
-    slots.some((s) => s.tone === "option") ||
-    gardenEvents.some((e) => !isSignedEvent(e)) ||
-    pagodinaEvents.some((e) => !isSignedEvent(e));
-  const hasAnyRealBooking = freeSlots < 4 || gardenEvents.length > 0 || pagodinaEvents.length > 0;
+  const rawFreeSlots = slots.filter((s) => !s.occupant).length;
+  // Un'esclusiva confermata dell'intera tenuta (inclusi i pranzi esclusivi 13:00-18:00 o matrimoni)
+  // satura la tenuta TDA per tutta la giornata: 0 slot residui vendibili a La Terra degli Aranci.
+  const freeSlots = tdaSignedExclusive ? 0 : rawFreeSlots;
+
+  const tdaHasSigned = slots.some((s) => s.tone === "signed") || gardenEvents.some(isSignedEvent);
+  const tdaHasOption = slots.some((s) => s.tone === "option") || gardenEvents.some((e) => !isSignedEvent(e));
+
+  // Stato indipendente di Villa Pagodina (1 struttura unica -> 2 turni: Pranzo / Cena)
+  const pagPranzo = pagodinaEvents.filter((e) => getEventTurnoKey(e) !== "cena");
+  const pagCena = pagodinaEvents.filter((e) => getEventTurnoKey(e) !== "pranzo");
+  const pagPranzoSigned = pagPranzo.some(isSignedEvent);
+  const pagCenaSigned = pagCena.some(isSignedEvent);
+  const pagHasAnyOption = pagodinaEvents.some((e) => !isSignedEvent(e));
+
+  let pagodinaState: LocationDayState = "libera";
+  let pagodinaSummary = "Libera (Pranzo & Cena)";
+  if (pagPranzoSigned && pagCenaSigned) {
+    pagodinaState = "piena";
+    pagodinaSummary = "Piena (Pranzo & Cena)";
+  } else if (pagPranzoSigned || pagCenaSigned) {
+    pagodinaState = "parziale";
+    pagodinaSummary = pagPranzoSigned ? "Pranzo occupato · Sera libera" : "Pranzo libero · Sera occupata";
+  } else if (pagHasAnyOption) {
+    pagodinaState = "opzione";
+    pagodinaSummary = "In opzione (Pranzo/Cena)";
+  }
+
+  const hasOption = tdaHasOption || pagHasAnyOption;
+  const hasAnyRealBooking =
+    rawFreeSlots < 4 || gardenEvents.length > 0 || pagodinaEvents.length > 0;
 
   let state: DayState;
-  if (!hasAnyRealBooking) state = "libero";
-  else if (freeSlots === 0 && !slots.some((s) => s.tone === "option")) state = "saturo";
-  else if (hasOption && freeSlots === 4) state = "opzione";
-  else if (hasOption && !slots.some((s) => s.tone === "signed")) state = "opzione";
-  else state = "parziale";
+  let tdaSummary = "Libera (4/4 slot)";
+  if (!tdaHasSigned && !tdaHasOption) {
+    state = "libero";
+  } else if (tdaSignedExclusive || (freeSlots === 0 && !slots.some((s) => s.tone === "option"))) {
+    state = "saturo";
+    tdaSummary = tdaSignedExclusive ? "Piena (Esclusiva intera location)" : "Piena (4/4 slot occupati)";
+  } else if (!tdaHasSigned && tdaHasOption) {
+    state = "opzione";
+    tdaSummary = "Opzione attiva in attesa conferma";
+  } else {
+    state = "parziale";
+    tdaSummary = `Parziale (${freeSlots}/4 slot liberi)`;
+  }
 
   return {
     iso: format(day, "yyyy-MM-dd"),
@@ -1235,10 +1365,15 @@ function buildDayPlan(day: Date, events: CalendarEvent[]): DayPlan {
     pranzo,
     cena,
     visits,
+    internalMemos,
     gardenEvents,
     pagodinaEvents,
     hasAnyBooking: hasAnyRealBooking,
     state,
+    tdaSummary,
+    tdaFullDayExclusive: tdaSignedExclusive,
+    pagodinaState,
+    pagodinaSummary,
     freeSlots,
     hasOption,
   };
@@ -1272,6 +1407,7 @@ function turnoPlansFor(plan: DayPlan, filter: TurnoFilter): TurnoPlan[] {
 }
 
 function availabilityLevel(plan: DayPlan, filter: TurnoFilter): AvailLevel {
+  if (filter === "qualsiasi" && plan.tdaFullDayExclusive) return "occupata";
   const slots = turnoPlansFor(plan, filter).flatMap((t) => [t.bianca, t.tufo]);
   const free = slots.filter((s) => !s.occupant).length;
   if (free === slots.length) return "libera";
@@ -1578,6 +1714,7 @@ export default function CalendarioClient({
     return new Date();
   });
   const [viewMode, setViewMode] = useState<ViewMode>("griglia");
+  const [selectedDayIso, setSelectedDayIso] = useState<string>(() => format(new Date(), "yyyy-MM-dd"));
   const [activeFilter, setActiveFilter] = useState<string>("tutti");
   const [locationFilter, setLocationFilter] = useState<LocationKey>("tutte");
   const [eventsList, setEventsList] = useState<CalendarEvent[]>(() =>
@@ -1826,6 +1963,7 @@ export default function CalendarioClient({
     const d = parseISO(iso);
     if (Number.isNaN(d.getTime())) return;
     setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+    setSelectedDayIso(iso);
     setHighlightIso(iso);
     window.setTimeout(() => {
       document.getElementById(`cal-day-${iso}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1840,6 +1978,7 @@ export default function CalendarioClient({
       const d = parseISO(nextIso);
       if (!Number.isNaN(d.getTime())) {
         setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+        setSelectedDayIso(nextIso);
         setHighlightIso(nextIso);
       }
     } else {
@@ -1851,6 +1990,7 @@ export default function CalendarioClient({
     const now = new Date();
     setCurrentMonth(new Date(now.getFullYear(), now.getMonth(), 1));
     const todayIsoStr = format(now, "yyyy-MM-dd");
+    setSelectedDayIso(todayIsoStr);
     setHighlightIso(todayIsoStr);
     window.setTimeout(() => setHighlightIso((cur) => (cur === todayIsoStr ? "" : cur)), 2500);
   };
@@ -3066,16 +3206,16 @@ export default function CalendarioClient({
               </div>
             </div>
 
-            {/* Riga 2: Colpo d'occhio mensile istantaneo (quanti giorni liberi/parziali/opzione/pieni nel mese visibile) */}
+            {/* Riga 2: Colpo d'occhio mensile istantaneo + legenda cromatica netta */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem", borderTop: "1px solid #f0ece4", paddingTop: "0.45rem", fontSize: "0.76rem" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
                 <span style={{ fontWeight: 800, color: "#544e45", textTransform: "capitalize" }}>
                   {format(currentMonth, "MMMM yyyy", { locale: it })}:
                 </span>
                 <span style={{ background: GREEN_BG, color: GREEN_TEXT, border: `1px solid ${GREEN_BORDER}`, padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
                   🟢 {monthFreeDays} liberi
                 </span>
-                <span style={{ background: "#ffedd5", color: "#9a3412", border: "1px solid #fdba74", padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
+                <span style={{ background: "#ffedd5", color: "#9a3412", border: "1px solid #fb923c", padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
                   🟠 {monthPartialDays} parziali
                 </span>
                 <span style={{ background: AMBER_BG, color: AMBER_TEXT, border: `1px solid ${AMBER_BORDER}`, padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
@@ -3085,10 +3225,19 @@ export default function CalendarioClient({
                   🔴 {monthFullDays} pieni
                 </span>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", color: "#78716c", fontWeight: 600, fontSize: "0.72rem" }}>
-                <span>🌿 Giardino (max 3)</span>
-                <span>🏡 Villa Pagodina</span>
-                <span>🕒 Visita</span>
+              <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap", fontWeight: 800, fontSize: "0.7rem" }}>
+                <span style={{ background: TDA_CONFIRMED_BG, color: TDA_CONFIRMED_TEXT, padding: "2px 8px", borderRadius: "999px" }}>
+                  🟠 TDA Confermato
+                </span>
+                <span style={{ background: PAGODINA_BG, color: PAGODINA_TEXT, padding: "2px 8px", borderRadius: "999px" }}>
+                  🏡 Villa Pagodina
+                </span>
+                <span style={{ background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px dashed ${OPTION_LIGHT_BORDER}`, padding: "2px 8px", borderRadius: "999px" }}>
+                  🟡 Opzione (?)
+                </span>
+                <span style={{ background: VISIT_BG, color: VISIT_TEXT, border: `1px solid ${VISIT_BORDER}`, padding: "2px 8px", borderRadius: "999px" }}>
+                  🔵 Visita
+                </span>
               </div>
             </div>
           </div>
@@ -3380,284 +3529,764 @@ export default function CalendarioClient({
       </div>
       )}
 
-      {/* ============================ TAB 1: VISTA MENSILE STILE GOOGLE CALENDAR ============================ */}
-      {viewMode === "griglia" && (
-        <div style={{ background: "#ffffff", borderRadius: "18px", border: "1px solid #e5ddd1", padding: "0.85rem", boxShadow: "0 10px 28px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
-              gap: "6px",
-              width: "100%",
-              maxWidth: "100%",
-              boxSizing: "border-box",
-            }}
-          >
-            {["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"].map((dayName, idx) => (
+      {/* ============================ TAB 1: VISTA MENSILE + PANNELLO LATERALE PRANZO / CENA / VISITE ============================ */}
+      {viewMode === "griglia" && (() => {
+        const activeSelectedDay =
+          dayPlans.find((d) => d.plan.iso === selectedDayIso) ||
+          dayPlans.find((d) => d.plan.hasAnyBooking) ||
+          dayPlans[0];
+        const selPlan = activeSelectedDay?.plan || null;
+
+        const sortDayEvents = (list: CalendarEvent[]): CalendarEvent[] => {
+          const rank = (evt: CalendarEvent) => {
+            if (evt.isInternalMemo) return 4;
+            if (evt.tipo === "visita") return 3;
+            const tk = getEventTurnoKey(evt);
+            if (tk === "cena") return 2;
+            if (tk === "intera_giornata") return 0;
+            return 1;
+          };
+          return [...list].sort((a, b) => {
+            const ra = rank(a);
+            const rb = rank(b);
+            if (ra !== rb) return ra - rb;
+            return String(a.ora || "").localeCompare(String(b.ora || ""));
+          });
+        };
+
+        const renderSideOccupantBtn = (occ: CalendarEvent, badgeText: string) => {
+          const isVP = occ.location === "villa_pagodina" || occ.sala === "villa_pagodina";
+          const isPending = Boolean(occ.isPending || occ.status === "opzione" || occ.isVerbalOption);
+          let bg = TDA_CONFIRMED_BG;
+          let border = `1px solid ${TDA_CONFIRMED_BORDER}`;
+          let color = TDA_CONFIRMED_TEXT;
+          if (isPending) {
+            bg = OPTION_LIGHT_BG;
+            border = `1.5px dashed ${isVP ? PAGODINA_BORDER : OPTION_LIGHT_BORDER}`;
+            color = OPTION_LIGHT_TEXT;
+          } else if (isVP) {
+            bg = PAGODINA_BG;
+            border = `1px solid ${PAGODINA_BORDER}`;
+            color = PAGODINA_TEXT;
+          }
+          return (
+            <button
+              key={occ.id}
+              type="button"
+              onClick={() => handleOpenEdit(occ)}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+                gap: "2px",
+                width: "100%",
+                padding: "0.45rem 0.6rem",
+                borderRadius: "9px",
+                background: bg,
+                border,
+                color,
+                cursor: "pointer",
+                textAlign: "left",
+                fontFamily: "inherit",
+              }}
+            >
+              <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.92 }}>
+                {badgeText}{occ.ora && occ.ora !== "Intera giornata" ? ` · Ore ${occ.ora}` : ""}
+              </span>
+              <span style={{ fontSize: "0.8rem", fontWeight: 800, lineHeight: 1.25 }}>
+                {occ.isAmici ? "🏷️ " : ""}{occ.clientName}
+              </span>
+            </button>
+          );
+        };
+
+        const renderSideTurnoSection = (
+          plan: DayPlan,
+          turno: TurnoKey,
+          heading: string,
+          tp: TurnoPlan
+        ) => {
+          const pagInTurno = plan.pagodinaEvents.filter((e) => {
+            const k = getEventTurnoKey(e);
+            return k === turno || k === "intera_giornata";
+          });
+          const gardenInTurno = plan.gardenEvents.filter((e) => {
+            const k = getEventTurnoKey(e);
+            return k === turno || k === "intera_giornata";
+          });
+          const lockedByOtherTurnoExclusive =
+            !tp.exclusive &&
+            plan.tdaFullDayExclusive &&
+            !tp.bianca.occupant &&
+            !tp.tufo.occupant;
+
+          const renderSpaceCard = (macroLabel: string, slot: SpaceSlot) => {
+            if (!slot.occupant) {
+              return (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.4rem",
+                    padding: "0.38rem 0.55rem",
+                    borderRadius: "8px",
+                    background: GREEN_BG,
+                    border: `1px solid ${GREEN_BORDER}`,
+                  }}
+                >
+                  <span style={{ fontSize: "0.75rem", fontWeight: 800, color: "#1e1b18" }}>
+                    {macroLabel}
+                  </span>
+                  <span style={{ fontSize: "0.72rem", fontWeight: 800, color: GREEN_TEXT }}>
+                    ✓ Libera
+                  </span>
+                </div>
+              );
+            }
+            const isOpt = slot.tone === "option";
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                <span style={{ fontSize: "0.66rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                  {macroLabel}
+                </span>
+                {renderSideOccupantBtn(
+                  slot.occupant,
+                  isOpt ? `🟡 Opzione · ${macroLabel}` : `🟠 ${macroLabel}`
+                )}
+              </div>
+            );
+          };
+
+          return (
+            <div
+              style={{
+                padding: "0.65rem 0.7rem",
+                borderRadius: "12px",
+                background: "#fbfaf7",
+                border: "1px solid #e6dfd5",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.45rem",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <span style={{ fontSize: "0.78rem", fontWeight: 800, color: "#1e1b18", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  {heading}
+                </span>
+                <span style={{ fontSize: "0.68rem", fontWeight: 700, color: "#78716c" }}>
+                  {tp.exclusive
+                    ? "Esclusiva TDA"
+                    : lockedByOtherTurnoExclusive
+                      ? "Esclusiva di giornata"
+                      : [tp.bianca.occupant, tp.tufo.occupant].filter(Boolean).length === 2
+                        ? "2/2 sale piene"
+                        : [tp.bianca.occupant, tp.tufo.occupant].filter(Boolean).length === 1
+                          ? "1 sala libera"
+                          : "Sale TDA libere"}
+                </span>
+              </div>
+
+              {tp.exclusive ? (
+                renderSideOccupantBtn(
+                  tp.exclusive,
+                  tp.bianca.tone === "option"
+                    ? "🟡 Opzione Esclusiva Intera Location"
+                    : "👑 Esclusiva Intera Location (TDA)"
+                )
+              ) : lockedByOtherTurnoExclusive ? (
+                <div
+                  style={{
+                    padding: "0.42rem 0.6rem",
+                    borderRadius: "8px",
+                    background: TDA_SOFT_BG,
+                    border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                    color: TDA_SOFT_TEXT,
+                    fontSize: "0.73rem",
+                    fontWeight: 700,
+                  }}
+                >
+                  🔒 Location impegnata dall&apos;esclusiva di giornata (TDA non riapribile)
+                </div>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+                  {renderSpaceCard("Sala Bianca & Giardini", tp.bianca)}
+                  {renderSpaceCard("Sala Tufo & Parco", tp.tufo)}
+                </div>
+              )}
+
+              {tp.extraEvents.map((ext) =>
+                renderSideOccupantBtn(ext, `🟠 Extra turno · ${ext.sottoTipo || "Evento"}`)
+              )}
+
+              {pagInTurno.map((vp) => {
+                const isOpt = Boolean(vp.isPending || vp.status === "opzione" || vp.isVerbalOption);
+                return renderSideOccupantBtn(
+                  vp,
+                  isOpt ? "🟡 Opzione · 🏡 Villa Pagodina" : "🏡 Villa Pagodina"
+                );
+              })}
+
+              {gardenInTurno.map((ge) =>
+                renderSideOccupantBtn(ge, "🌿 Evento in Giardino (TDA)")
+              )}
+            </div>
+          );
+        };
+
+        return (
+          <div className="tda-cal-split">
+            <style>{`
+              .tda-cal-split {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) 325px;
+                gap: 0.9rem;
+                align-items: start;
+                width: 100%;
+                max-width: 100%;
+                box-sizing: border-box;
+              }
+              @media (max-width: 1200px) {
+                .tda-cal-split {
+                  grid-template-columns: minmax(0, 1fr);
+                }
+              }
+            `}</style>
+
+            <div style={{ background: "#ffffff", borderRadius: "18px", border: "1px solid #e5ddd1", padding: "0.85rem", boxShadow: "0 10px 28px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
               <div
-                key={dayName}
                 style={{
-                  padding: "0.35rem 0.2rem",
-                  fontWeight: 800,
-                  color: idx >= 5 ? "#c2410c" : "#8c857b",
-                  fontSize: "0.76rem",
-                  textTransform: "uppercase",
-                  letterSpacing: "1px",
-                  textAlign: "center",
+                  display: "grid",
+                  gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+                  gap: "6px",
+                  width: "100%",
+                  maxWidth: "100%",
+                  boxSizing: "border-box",
+                }}
+              >
+                {["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"].map((dayName, idx) => (
+                  <div
+                    key={dayName}
+                    style={{
+                      padding: "0.35rem 0.2rem",
+                      fontWeight: 800,
+                      color: idx >= 5 ? "#c2410c" : "#8c857b",
+                      fontSize: "0.76rem",
+                      textTransform: "uppercase",
+                      letterSpacing: "1px",
+                      textAlign: "center",
+                      minWidth: 0,
+                    }}
+                  >
+                    {dayName}
+                  </div>
+                ))}
+
+                {/* Celle vuote iniziali: il 1° del mese cade sul giorno della settimana corretto */}
+                {Array.from({ length: leadingBlanks }, (_, i) => (
+                  <div key={`blank-${i}`} aria-hidden style={{ minWidth: 0, background: "#faf8f5", borderRadius: "12px", opacity: 0.45 }} />
+                ))}
+
+                {dayPlans.map(({ day, plan }) => {
+                  const st = DAY_STATE_STYLE[plan.state];
+                  const isToday = isSameDay(day, new Date());
+                  const isHighlighted = highlightIso === plan.iso;
+                  const isSelected = activeSelectedDay?.plan.iso === plan.iso;
+                  const dayEventsFiltered = sortDayEvents(getEventsForDay(day));
+                  const hints = plan.state === "parziale" ? getFreeHints(plan).slice(0, 1) : [];
+
+                  return (
+                    <div
+                      id={`cal-day-${plan.iso}`}
+                      key={plan.iso}
+                      onClick={() => setSelectedDayIso(plan.iso)}
+                      style={{
+                        minWidth: 0,
+                        maxWidth: "100%",
+                        boxSizing: "border-box",
+                        minHeight: "132px",
+                        background: st.bg,
+                        borderRadius: "12px",
+                        border: isSelected ? "2.5px solid #1e1b18" : isToday ? "2px solid #9a3412" : st.border,
+                        padding: "0.45rem",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.3rem",
+                        overflow: "hidden",
+                        cursor: "pointer",
+                        boxShadow: isHighlighted
+                          ? "0 0 0 3px #e58c2c, 0 8px 22px rgba(229,140,44,0.35)"
+                          : isSelected
+                            ? "0 6px 18px rgba(30,27,24,0.12)"
+                            : "none",
+                        transition: "box-shadow 0.15s ease-out, border-color 0.15s ease-out",
+                      }}
+                    >
+                      {/* Riga superiore stile Google Calendar: numero giorno + stato colpo d'occhio + tasto rapido ＋ */}
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.2rem", minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", minWidth: 0, flexWrap: "wrap" }}>
+                          <span
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              width: isToday ? "24px" : "auto",
+                              height: isToday ? "24px" : "auto",
+                              borderRadius: isToday ? "999px" : 0,
+                              background: isToday ? "#1e1b18" : "transparent",
+                              color: isToday ? "#ffffff" : plan.isWeekend ? "#b45f0c" : "#1e1b18",
+                              fontWeight: 800,
+                              fontSize: "0.92rem",
+                              fontFamily: "Georgia, serif",
+                              flexShrink: 0,
+                            }}
+                          >
+                            {format(day, "d")}
+                          </span>
+                          <span
+                            title={`Terra degli Aranci: ${plan.tdaSummary}`}
+                            style={{
+                              fontSize: "0.56rem",
+                              fontWeight: 800,
+                              color: st.chipText,
+                              background: st.chipBg,
+                              border: `1px solid ${st.chipBorder}`,
+                              borderRadius: "999px",
+                              padding: "1px 5px",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {plan.state === "libero"
+                              ? "Libero"
+                              : plan.state === "saturo"
+                                ? "Pieno"
+                                : plan.state === "opzione"
+                                  ? "Opzione"
+                                  : "Parziale"}
+                          </span>
+                          {plan.pagodinaEvents.length > 0 && (
+                            <span
+                              title={`Villa Pagodina: ${plan.pagodinaSummary}`}
+                              style={{
+                                fontSize: "0.54rem",
+                                fontWeight: 800,
+                                color: "#ffffff",
+                                background: PAGODINA_BG,
+                                borderRadius: "999px",
+                                padding: "1px 5px",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {plan.pagodinaState === "piena" ? "VP Piena" : "VP"}
+                            </span>
+                          )}
+                        </div>
+
+                        {!gcalWriteEnabled ? (
+                          <a
+                            href={buildGoogleCalendarDayUrl({
+                              date: plan.iso,
+                              accountEmail: gcalAccountEmail,
+                            })}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Blocca data o fissa opzione su Google Calendar per il ${format(day, "dd/MM/yyyy")}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              e.preventDefault();
+                              handleOpenGoogleCalendar(
+                                buildGoogleCalendarDayUrl({
+                                  date: plan.iso,
+                                  accountEmail: gcalAccountEmail,
+                                }),
+                                `📅 Aperto il ${format(day, "dd/MM/yyyy")} su Google Calendar: blocca data o fissa opzione (?) direttamente lì.`
+                              );
+                            }}
+                            style={{
+                              width: "21px",
+                              height: "21px",
+                              borderRadius: "6px",
+                              border: "1px solid #bfdbfe",
+                              background: "#eff6ff",
+                              color: "#1d4ed8",
+                              fontSize: "0.75rem",
+                              fontWeight: 800,
+                              cursor: "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              flexShrink: 0,
+                              textDecoration: "none",
+                            }}
+                          >
+                            ＋
+                          </a>
+                        ) : (
+                          <button
+                            type="button"
+                            title={`Blocca data o fissa opzione per il ${format(day, "dd/MM/yyyy")}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleChooseSlot({ iso: plan.iso, formula: "esclusiva" });
+                            }}
+                            style={{
+                              width: "21px",
+                              height: "21px",
+                              borderRadius: "6px",
+                              border: "1px solid rgba(0,0,0,0.1)",
+                              background: "rgba(255,255,255,0.85)",
+                              color: "#544e45",
+                              fontSize: "0.75rem",
+                              fontWeight: 800,
+                              cursor: "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              flexShrink: 0,
+                            }}
+                          >
+                            ＋
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Giorno totalmente vuoto: colpo d'occhio pulito */}
+                      {dayEventsFiltered.length === 0 ? (
+                        <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "0.72rem", fontWeight: 700, color: GREEN_TEXT, opacity: 0.72 }}>
+                          {plan.state === "libero" ? "Tutto libero" : "—"}
+                        </div>
+                      ) : (
+                        /* Tutti gli eventi del giorno visibili e cliccabili (zero troncamenti '+ altri') */
+                        <div style={{ display: "flex", flexDirection: "column", gap: "3px", minWidth: 0 }}>
+                          {dayEventsFiltered.map((evt) => {
+                            const isInternal = Boolean(evt.isInternalMemo);
+                            const isVisita = evt.tipo === "visita" && !isInternal;
+                            const isPending = Boolean(evt.isPending || evt.status === "opzione" || evt.isVerbalOption);
+                            const isVP = evt.location === "villa_pagodina" || evt.sala === "villa_pagodina";
+                            const isGarden = isGardenOnlyEvent(evt);
+                            const isAmici = Boolean(evt.isAmici);
+                            const turnoKey = getEventTurnoKey(evt);
+
+                            let pillStyle: CSSProperties = {
+                              display: "block",
+                              width: "100%",
+                              boxSizing: "border-box",
+                              textAlign: "left",
+                              fontFamily: "inherit",
+                              fontSize: "0.67rem",
+                              fontWeight: 700,
+                              padding: "3px 6px",
+                              borderRadius: "6px",
+                              cursor: "pointer",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                              background: TDA_CONFIRMED_BG,
+                              color: TDA_CONFIRMED_TEXT,
+                            };
+
+                            if (isInternal) {
+                              pillStyle = { ...pillStyle, background: "#f3f4f6", border: "1px solid #cbd5e1", color: "#475569", fontWeight: 600 };
+                            } else if (isVisita) {
+                              pillStyle = { ...pillStyle, background: VISIT_BG, border: `1px solid ${VISIT_BORDER}`, color: VISIT_TEXT };
+                            } else if (isVP && isPending) {
+                              pillStyle = { ...pillStyle, background: OPTION_LIGHT_BG, border: `1.5px dashed ${PAGODINA_BORDER}`, color: PAGODINA_SOFT_TEXT };
+                            } else if (isVP) {
+                              pillStyle = { ...pillStyle, background: PAGODINA_BG, border: `1px solid ${PAGODINA_BORDER}`, color: PAGODINA_TEXT };
+                            } else if (isPending) {
+                              pillStyle = { ...pillStyle, background: OPTION_LIGHT_BG, border: `1.5px dashed ${OPTION_LIGHT_BORDER}`, color: OPTION_LIGHT_TEXT };
+                            } else if (isGarden) {
+                              pillStyle = { ...pillStyle, background: "#9a3412", border: "1px solid #7c2d12", color: "#ffffff" };
+                            } else if (isAmici) {
+                              pillStyle = { ...pillStyle, background: "#ea580c", border: "1px dashed #7c2d12", color: "#ffffff" };
+                            }
+
+                            const turnoGlyph =
+                              turnoKey === "cena"
+                                ? "🌙 "
+                                : turnoKey === "intera_giornata"
+                                  ? "👑 "
+                                  : "☀️ ";
+
+                            const prefix = isInternal
+                              ? "📝 "
+                              : isVisita
+                                ? `🕒 ${evt.ora !== "Intera giornata" ? evt.ora + " " : ""}`
+                                : isVP
+                                  ? `${isPending ? "❓ " : turnoGlyph}VP · `
+                                  : isGarden
+                                    ? `${turnoGlyph}🌿 `
+                                    : isAmici
+                                      ? `${turnoGlyph}🏷️ `
+                                      : isPending
+                                        ? `${turnoGlyph}❓ `
+                                        : turnoGlyph;
+
+                            return (
+                              <button
+                                key={evt.id}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedDayIso(plan.iso);
+                                  handleOpenEdit(evt);
+                                }}
+                                title={`${evt.title}${evt.ora ? ` (${evt.ora})` : ""}`}
+                                style={pillStyle}
+                              >
+                                {prefix}{evt.clientName}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Suggerimento compatto slot ancora libero nei giorni parziali */}
+                      {hints.length > 0 && (
+                        <div style={{ marginTop: "auto", fontSize: "0.61rem", fontWeight: 800, color: GREEN_TEXT, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {hints[0]}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* PANNELLO LATERALE DESTRO: COLPO D'OCCHIO GIORNO DIVISO PER PRANZO / CENA / VISITE */}
+            {selPlan && activeSelectedDay && (
+              <aside
+                aria-label="Dettaglio giornata per turno"
+                style={{
+                  background: "#ffffff",
+                  borderRadius: "18px",
+                  border: "1px solid #e5ddd1",
+                  padding: "0.95rem",
+                  boxShadow: "0 10px 28px rgba(0,0,0,0.04)",
+                  position: "sticky",
+                  top: "5.2rem",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.7rem",
+                  boxSizing: "border-box",
                   minWidth: 0,
                 }}
               >
-                {dayName}
-              </div>
-            ))}
-
-            {/* Celle vuote iniziali: il 1° del mese cade sul giorno della settimana corretto */}
-            {Array.from({ length: leadingBlanks }, (_, i) => (
-              <div key={`blank-${i}`} aria-hidden style={{ minWidth: 0, background: "#faf8f5", borderRadius: "12px", opacity: 0.45 }} />
-            ))}
-
-            {dayPlans.map(({ day, plan }) => {
-              const st = DAY_STATE_STYLE[plan.state];
-              const isToday = isSameDay(day, new Date());
-              const isHighlighted = highlightIso === plan.iso;
-              const dayEventsFiltered = getEventsForDay(day);
-              const hints = plan.state === "parziale" ? getFreeHints(plan).slice(0, 1) : [];
-
-              return (
-                <div
-                  id={`cal-day-${plan.iso}`}
-                  key={plan.iso}
-                  onClick={() => handleChooseSlot({ iso: plan.iso, formula: "esclusiva" })}
-                  style={{
-                    minWidth: 0,
-                    maxWidth: "100%",
-                    boxSizing: "border-box",
-                    minHeight: "128px",
-                    background: st.bg,
-                    borderRadius: "12px",
-                    border: isToday ? "2px solid #1e1b18" : st.border,
-                    padding: "0.45rem",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "0.3rem",
-                    overflow: "hidden",
-                    cursor: "pointer",
-                    boxShadow: isHighlighted ? "0 0 0 3px #e58c2c, 0 8px 22px rgba(229,140,44,0.35)" : "none",
-                    transition: "box-shadow 0.15s ease-out",
-                  }}
-                >
-                  {/* Riga superiore stile Google Calendar: numero giorno + stato colpo d'occhio + tasto rapido ＋ */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.25rem", minWidth: 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", minWidth: 0 }}>
-                      <span
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          width: isToday ? "26px" : "auto",
-                          height: isToday ? "26px" : "auto",
-                          borderRadius: isToday ? "999px" : 0,
-                          background: isToday ? "#1e1b18" : "transparent",
-                          color: isToday ? "#ffffff" : plan.isWeekend ? "#b45f0c" : "#1e1b18",
-                          fontWeight: 800,
-                          fontSize: "0.95rem",
-                          fontFamily: "Georgia, serif",
-                          flexShrink: 0,
-                        }}
-                      >
-                        {format(day, "d")}
-                      </span>
-                      <span
-                        title={`Stato giornata: ${st.label}`}
-                        style={{
-                          fontSize: "0.58rem",
-                          fontWeight: 800,
-                          color: st.chipText,
-                          background: st.chipBg,
-                          border: `1px solid ${st.chipBorder}`,
-                          borderRadius: "999px",
-                          padding: "1px 6px",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
-                        {plan.state === "libero"
-                          ? "Libero"
-                          : plan.state === "saturo"
-                            ? "Pieno"
-                            : plan.state === "opzione"
-                              ? "Opzione"
-                              : "Parziale"}
-                      </span>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem" }}>
+                  <div>
+                    <div style={{ fontSize: "0.66rem", fontWeight: 800, color: "#8c857b", textTransform: "uppercase", letterSpacing: "0.8px" }}>
+                      Colpo d&apos;Occhio Giorno
                     </div>
-
-                    {!gcalWriteEnabled ? (
-                      <a
-                        href={buildGoogleCalendarDayUrl({
-                          date: plan.iso,
-                          accountEmail: gcalAccountEmail,
-                        })}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title={`Blocca data o fissa opzione su Google Calendar per il ${format(day, "dd/MM/yyyy")}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          handleOpenGoogleCalendar(
-                            buildGoogleCalendarDayUrl({
-                              date: plan.iso,
-                              accountEmail: gcalAccountEmail,
-                            }),
-                            `📅 Aperto il ${format(day, "dd/MM/yyyy")} su Google Calendar: blocca data o fissa opzione (?) direttamente lì.`
-                          );
-                        }}
-                        style={{
-                          width: "22px",
-                          height: "22px",
-                          borderRadius: "6px",
-                          border: "1px solid #bfdbfe",
-                          background: "#eff6ff",
-                          color: "#1d4ed8",
-                          fontSize: "0.78rem",
-                          fontWeight: 800,
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          flexShrink: 0,
-                          textDecoration: "none",
-                        }}
-                      >
-                        ＋
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        title={`Blocca data o fissa opzione per il ${format(day, "dd/MM/yyyy")}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleChooseSlot({ iso: plan.iso, formula: "esclusiva" });
-                        }}
-                        style={{
-                          width: "22px",
-                          height: "22px",
-                          borderRadius: "6px",
-                          border: "1px solid rgba(0,0,0,0.1)",
-                          background: "rgba(255,255,255,0.85)",
-                          color: "#544e45",
-                          fontSize: "0.78rem",
-                          fontWeight: 800,
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          flexShrink: 0,
-                        }}
-                      >
-                        ＋
-                      </button>
-                    )}
+                    <h2 style={{ margin: "0.1rem 0 0", fontSize: "1.1rem", fontFamily: "Georgia, serif", color: "#1e1b18", textTransform: "capitalize" }}>
+                      {format(activeSelectedDay.day, "EEEE d MMMM yyyy", { locale: it })}
+                    </h2>
                   </div>
-
-                  {/* Giorno totalmente vuoto: colpo d'occhio pulito */}
-                  {dayEventsFiltered.length === 0 ? (
-                    <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", fontSize: "0.72rem", fontWeight: 700, color: GREEN_TEXT, opacity: 0.72 }}>
-                      {plan.state === "libero" ? "Tutto libero" : "—"}
-                    </div>
-                  ) : (
-                    /* Chip eventi stile Google Calendar (cliccabili direttamente) */
-                    <div style={{ display: "flex", flexDirection: "column", gap: "3px", minWidth: 0 }}>
-                      {dayEventsFiltered.slice(0, 4).map((evt) => {
-                        const isVisita = evt.tipo === "visita";
-                        const isPending = Boolean(evt.isPending || evt.status === "opzione" || evt.isVerbalOption);
-                        const isVP = evt.location === "villa_pagodina" || evt.sala === "villa_pagodina";
-                        const isGarden = isGardenOnlyEvent(evt);
-                        const isAmici = Boolean(evt.isAmici);
-
-                        let pillStyle: CSSProperties = {
-                          display: "block",
-                          width: "100%",
-                          boxSizing: "border-box",
-                          textAlign: "left",
-                          fontFamily: "inherit",
-                          fontSize: "0.68rem",
-                          fontWeight: 700,
-                          padding: "3px 6px",
-                          borderRadius: "6px",
-                          cursor: "pointer",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          border: `1px solid ${RED_BORDER}`,
-                          background: RED_BG,
-                          color: RED_TEXT,
-                        };
-
-                        if (isVisita) {
-                          pillStyle = { ...pillStyle, background: "#e0f2fe", border: "1px solid #7dd3fc", color: "#0369a1" };
-                        } else if (isVP) {
-                          pillStyle = { ...pillStyle, background: "#f5f3ff", border: "1px solid #c4b5fd", color: "#6b21a8" };
-                        } else if (isGarden) {
-                          pillStyle = { ...pillStyle, background: "#ecfdf5", border: "1px solid #6ee7b7", color: "#065f46" };
-                        } else if (isAmici) {
-                          pillStyle = { ...pillStyle, background: "#eef2ff", border: "1px solid #818cf8", color: "#3730a3" };
-                        } else if (isPending) {
-                          pillStyle = { ...pillStyle, background: AMBER_BG, border: `1px dashed ${COLOR_PENDING_DARK}`, color: AMBER_TEXT };
-                        }
-
-                        const prefix = isVisita
-                          ? `🕒 ${evt.ora !== "Intera giornata" ? evt.ora + " " : ""}`
-                          : isVP
-                            ? "🏡 VP · "
-                            : isGarden
-                              ? "🌿 Giardino · "
-                              : isAmici
-                                ? "🏷️ "
-                                : isPending
-                                  ? "❓ "
-                                  : evt.turno === "cena"
-                                    ? "🌙 "
-                                    : evt.turno === "intera_giornata"
-                                      ? "👑 "
-                                      : "☀️ ";
-
-                        return (
-                          <button
-                            key={evt.id}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenEdit(evt);
-                            }}
-                            title={`${evt.title}${evt.ora ? ` (${evt.ora})` : ""}`}
-                            style={pillStyle}
-                          >
-                            {prefix}{evt.clientName}
-                          </button>
-                        );
+                  {!gcalWriteEnabled ? (
+                    <a
+                      href={buildGoogleCalendarDayUrl({
+                        date: selPlan.iso,
+                        accountEmail: gcalAccountEmail,
                       })}
-
-                      {dayEventsFiltered.length > 4 && (
-                        <span style={{ fontSize: "0.64rem", fontWeight: 800, color: "#544e45", paddingLeft: "4px" }}>
-                          + altri {dayEventsFiltered.length - 4} eventi
-                        </span>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Suggerimento compatto slot ancora libero nei giorni parziali */}
-                  {hints.length > 0 && (
-                    <div style={{ marginTop: "auto", fontSize: "0.62rem", fontWeight: 800, color: GREEN_TEXT, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                      {hints[0]}
-                    </div>
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleOpenGoogleCalendar(
+                          buildGoogleCalendarDayUrl({
+                            date: selPlan.iso,
+                            accountEmail: gcalAccountEmail,
+                          }),
+                          `📅 Aperto il ${format(activeSelectedDay.day, "dd/MM/yyyy")} su Google Calendar.`
+                        );
+                      }}
+                      style={{
+                        padding: "0.35rem 0.65rem",
+                        borderRadius: "8px",
+                        background: "#eff6ff",
+                        border: "1px solid #bfdbfe",
+                        color: "#1d4ed8",
+                        fontSize: "0.72rem",
+                        fontWeight: 800,
+                        textDecoration: "none",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      📅 GCal
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleChooseSlot({ iso: selPlan.iso, formula: "esclusiva" })}
+                      style={{
+                        padding: "0.35rem 0.65rem",
+                        borderRadius: "8px",
+                        background: "#fff7ed",
+                        border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                        color: TDA_SOFT_TEXT,
+                        fontSize: "0.72rem",
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      ＋ Blocca
+                    </button>
                   )}
                 </div>
-              );
-            })}
+
+                {/* Stato separato delle due location (La Terra degli Aranci vs Villa Pagodina) */}
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.45rem" }}>
+                  <div
+                    style={{
+                      padding: "0.45rem 0.55rem",
+                      borderRadius: "10px",
+                      background: selPlan.state === "saturo" ? TDA_SOFT_BG : DAY_STATE_STYLE[selPlan.state].chipBg,
+                      border: `1px solid ${selPlan.state === "saturo" ? TDA_CONFIRMED_BORDER : DAY_STATE_STYLE[selPlan.state].chipBorder}`,
+                    }}
+                  >
+                    <div style={{ fontSize: "0.62rem", fontWeight: 800, color: "#7c2d12", textTransform: "uppercase" }}>
+                      🍊 Terra degli Aranci
+                    </div>
+                    <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#1e1b18", marginTop: "1px" }}>
+                      {selPlan.tdaSummary}
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      padding: "0.45rem 0.55rem",
+                      borderRadius: "10px",
+                      background: selPlan.pagodinaState === "piena" || selPlan.pagodinaState === "parziale"
+                        ? PAGODINA_SOFT_BG
+                        : selPlan.pagodinaState === "opzione"
+                          ? OPTION_LIGHT_BG
+                          : "#f8fafc",
+                      border: `1px solid ${selPlan.pagodinaState === "libera" ? "#cbd5e1" : PAGODINA_BORDER}`,
+                    }}
+                  >
+                    <div style={{ fontSize: "0.62rem", fontWeight: 800, color: PAGODINA_SOFT_TEXT, textTransform: "uppercase" }}>
+                      🏡 Villa Pagodina
+                    </div>
+                    <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#1e1b18", marginTop: "1px" }}>
+                      {selPlan.pagodinaSummary}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 1. BLOCCO PRANZO */}
+                {renderSideTurnoSection(selPlan, "pranzo", "☀️ Pranzo", selPlan.pranzo)}
+
+                {/* 2. BLOCCO CENA */}
+                {renderSideTurnoSection(selPlan, "cena", "🌙 Cena", selPlan.cena)}
+
+                {/* 3. BLOCCO VISITE & APPUNTAMENTI */}
+                <div
+                  style={{
+                    padding: "0.65rem 0.7rem",
+                    borderRadius: "12px",
+                    background: "#f8fbff",
+                    border: `1px solid ${VISIT_BORDER}`,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "0.4rem",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                    <span style={{ fontSize: "0.78rem", fontWeight: 800, color: VISIT_TEXT, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                      🔵 Visite &amp; Appuntamenti
+                    </span>
+                    <span style={{ fontSize: "0.68rem", fontWeight: 800, color: VISIT_TEXT }}>
+                      {selPlan.visits.length}
+                    </span>
+                  </div>
+                  {selPlan.visits.length === 0 ? (
+                    <div style={{ fontSize: "0.74rem", color: "#64748b", fontStyle: "italic" }}>
+                      Nessuna visita fissata per questo giorno.
+                    </div>
+                  ) : (
+                    [...selPlan.visits]
+                      .sort((a, b) => String(a.ora || "").localeCompare(String(b.ora || "")))
+                      .map((v) => {
+                        const isVP = v.location === "villa_pagodina" || v.sala === "villa_pagodina";
+                        return (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => handleOpenEdit(v)}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: "0.45rem",
+                              width: "100%",
+                              padding: "0.4rem 0.55rem",
+                              borderRadius: "8px",
+                              background: VISIT_BG,
+                              border: `1px solid ${VISIT_BORDER}`,
+                              color: VISIT_TEXT,
+                              cursor: "pointer",
+                              textAlign: "left",
+                              fontFamily: "inherit",
+                            }}
+                          >
+                            <span style={{ fontSize: "0.74rem", fontWeight: 800, whiteSpace: "nowrap" }}>
+                              🕒 {v.ora !== "Intera giornata" ? v.ora : "Visita"}
+                            </span>
+                            <span style={{ fontSize: "0.75rem", fontWeight: 700, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              {isVP ? "🏡 VP · " : ""}{v.clientName}
+                            </span>
+                          </button>
+                        );
+                      })
+                  )}
+                </div>
+
+                {selPlan.internalMemos.length > 0 && (
+                  <div
+                    style={{
+                      padding: "0.5rem 0.65rem",
+                      borderRadius: "10px",
+                      background: "#f3f4f6",
+                      border: "1px solid #cbd5e1",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "0.3rem",
+                    }}
+                  >
+                    <span style={{ fontSize: "0.68rem", fontWeight: 800, color: "#475569", textTransform: "uppercase" }}>
+                      📝 Note interne ({selPlan.internalMemos.length})
+                    </span>
+                    {selPlan.internalMemos.map((memo) => (
+                      <button
+                        key={memo.id}
+                        type="button"
+                        onClick={() => handleOpenEdit(memo)}
+                        style={{
+                          background: "#ffffff",
+                          border: "1px solid #e2e8f0",
+                          borderRadius: "6px",
+                          padding: "0.28rem 0.45rem",
+                          fontSize: "0.72rem",
+                          fontWeight: 600,
+                          color: "#334155",
+                          textAlign: "left",
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        {memo.ora && memo.ora !== "Intera giornata" ? `${memo.ora} · ` : ""}{memo.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </aside>
+            )}
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ==================== TAB 2: MATRICE SPAZI & TURNI (COLPO D'OCCHIO) ==================== */}
       {viewMode === "matrice" && (
@@ -3838,14 +4467,14 @@ export default function CalendarioClient({
             {/* Blocco Evento Google Calendar Ibrido */}
             {selectedEvent.isGCal && (
               <div style={{
-                background: selectedEvent.location === "villa_pagodina" ? "#faf5ff" : "#fffbeb",
-                border: selectedEvent.location === "villa_pagodina" ? "1.5px solid #c084fc" : `1.5px dashed ${COLOR_PENDING}`,
+                background: selectedEvent.location === "villa_pagodina" ? PAGODINA_SOFT_BG : "#fff7ed",
+                border: selectedEvent.location === "villa_pagodina" ? `1.5px solid ${PAGODINA_BORDER}` : `1.5px dashed ${TDA_CONFIRMED_BORDER}`,
                 borderRadius: "14px",
                 padding: "1rem 1.1rem",
                 marginBottom: "1.4rem"
               }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem", flexWrap: "wrap", gap: "0.4rem" }}>
-                  <span style={{ fontWeight: 800, color: selectedEvent.location === "villa_pagodina" ? "#7e22ce" : "#b45f0c" }}>
+                  <span style={{ fontWeight: 800, color: selectedEvent.location === "villa_pagodina" ? PAGODINA_SOFT_TEXT : TDA_SOFT_TEXT }}>
                     {selectedEvent.location === "villa_pagodina" ? "🏡 VILLA PAGODINA (GCal)" : "📅 SINCRONIZZATO DA GOOGLE CALENDAR"}
                   </span>
                   {selectedEvent.isVerbalOption && (
@@ -4067,12 +4696,12 @@ export default function CalendarioClient({
                 </div>
                 <div style={{ fontSize: "0.9rem", color: "#2c2a27", marginBottom: "0.75rem" }}>
                   {selectedEvent.scadenza && (
-                    <>Limite revoca contratto (7gg): <strong>{formatDateOnly(selectedEvent.scadenza)}</strong> · </>
+                    <>Scadenza opzione (7gg): <strong>{formatDateOnly(selectedEvent.scadenza)}</strong> · </>
                   )}
                   {typeof selectedEvent.giorniRimanenti === "number" && (
                     selectedEvent.scaduta
-                      ? <strong style={{ color: "#b91c1c" }}>REVOCATO AUTOMATICAMENTE</strong>
-                      : <>Mancano <strong>{selectedEvent.giorniRimanenti} giorni</strong> alla revoca automatica</>
+                      ? <strong style={{ color: "#b91c1c" }}>OPZIONE SCADUTA</strong>
+                      : <>Mancano <strong>{selectedEvent.giorniRimanenti} giorni</strong> alla scadenza</>
                   )}
                 </div>
 

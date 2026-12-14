@@ -229,3 +229,30 @@ test("Maria Antonietta Ferraioli Scad opzione variants stay timeline_only + Admi
   assert.match(layoutSrc, /navigatingHref/);
   assert.match(layoutSrc, /pendingNavItem/);
 });
+
+test("CalendarioClient shows all events without + altri truncation, split Pranzo/Cena/Visite panel, distinct colors & saturation rules", () => {
+  const calSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/calendario/CalendarioClient.tsx"),
+    "utf8"
+  );
+  // Colori netti richiesti
+  assert.match(calSrc, /TDA_CONFIRMED_BG\s*=\s*"#c2410c"/);
+  assert.match(calSrc, /PAGODINA_BG\s*=\s*"#15803d"/);
+  assert.match(calSrc, /OPTION_LIGHT_BG\s*=\s*"#fef9c3"/);
+  assert.match(calSrc, /VISIT_BG\s*=\s*"#dbeafe"/);
+  // Nessun troncamento "+ altri N eventi"
+  assert.doesNotMatch(calSrc, /dayEventsFiltered\.slice\(/);
+  assert.doesNotMatch(calSrc, /\+ altri \{dayEventsFiltered\.length/);
+  // Pannello laterale giorno diviso per Pranzo / Cena / Visite con stato separato TDA & Pagodina
+  assert.match(calSrc, /aria-label="Dettaglio giornata per turno"/);
+  assert.match(calSrc, /☀️ Pranzo/);
+  assert.match(calSrc, /🌙 Cena/);
+  assert.match(calSrc, /🔵 Visite &amp; Appuntamenti/);
+  assert.match(calSrc, /pagodinaSummary/);
+  assert.match(calSrc, /tdaFullDayExclusive/);
+  // Soglia 16:00 per turno Cena + esclusione promemoria amministrativi
+  assert.match(calSrc, /hourNum >= 16/);
+  assert.match(calSrc, /ADMIN_MEMO_NOISE_RE/);
+  // Zero violazioni Brand Vault
+  assert.doesNotMatch(calSrc, /Revoca opzione|Revoca Contratto|Banquetting|celiachia/i);
+});
