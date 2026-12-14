@@ -15,7 +15,12 @@ import {
   startOfDay,
 } from "date-fns";
 import { it } from "date-fns/locale";
-import type { PendingContractLocal, QuickCalendarOptionLocal, GoogleCalendarEvent } from "@/lib/localDb";
+import type {
+  Appointment,
+  PendingContractLocal,
+  QuickCalendarOptionLocal,
+  GoogleCalendarEvent,
+} from "@/lib/localDb";
 import { normalizeTipoEsclusiva, isTufoSide, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
 import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
 import {
@@ -75,6 +80,9 @@ interface CalendarioClientProps {
   }>;
   gcalWriteEnabled?: boolean;
   initialBannerMessage?: string;
+  initialView?: ViewMode;
+  initialDate?: string;
+  localAppointments?: Appointment[];
   registeredClients?: RegisteredClientOption[];
 }
 
@@ -182,7 +190,7 @@ const ADMIN_MEMO_NOISE_RE = /^(?:fare\s+fattur|chiamare\s+|manutenzion|ii\s*acco
 /* ------------------------------------------------------------------ */
 /* Tipi di supporto per il "colpo d'occhio"                            */
 /* ------------------------------------------------------------------ */
-type ViewMode = "griglia" | "matrice";
+type ViewMode = "griglia" | "matrice" | "giorno";
 type MacroSpace = "bianca" | "tufo";
 type OccupantTone = "free" | "option" | "signed";
 type TurnoKey = "pranzo" | "cena";
@@ -916,7 +924,8 @@ function buildEvents(
   pendingContracts: PendingContractLocal[],
   reference: Date,
   quickOptions: QuickCalendarOptionLocal[] = [],
-  gcalEvents: GoogleCalendarEvent[] = []
+  gcalEvents: GoogleCalendarEvent[] = [],
+  localAppointments: Appointment[] = []
 ): CalendarEvent[] {
   const events: CalendarEvent[] = [];
   const handledQuoteIds = new Set<string>();
@@ -1154,6 +1163,88 @@ function buildEvents(
       location: loc,
       telefono: g.client_telefono,
       email: g.client_email,
+    });
+  });
+
+  // --- Appuntamenti visita locali non annullati (store.appointments) ---
+  const normPhoneTail = (v?: string) => {
+    const digits = String(v || "").replace(/\D/g, "");
+    return digits.length >= 8 ? digits.slice(-9) : digits;
+  };
+  (localAppointments || []).forEach((a) => {
+    if (!a || !a.id || a.stato === "annullato" || !a.dataAppuntamento) return;
+    const apptDate = String(a.dataAppuntamento).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(apptDate)) return;
+
+    const fullApptId = `appt-${a.id}`.toLowerCase();
+    const rawApptId = String(a.id).toLowerCase();
+    const nome = [a.nome, a.cognome].filter(Boolean).join(" ").trim();
+    const partner = [a.partnerNome, a.partnerCognome].filter(Boolean).join(" ").trim();
+    const clientName = partner ? `${nome || "Cliente"} & ${partner}` : nome || "Appuntamento in Sede";
+    const clientKey = clientName.toLowerCase();
+    const phoneTail = normPhoneTail(a.telefono);
+    const apptOra = String(
+      a.orarioAppuntamento || (a.dataOra?.includes("T") ? a.dataOra.slice(11, 16) : "") || "11:00"
+    ).slice(0, 5);
+
+    const alreadyInEvents = events.some((ev) => {
+      const evId = String(ev.id || "").toLowerCase();
+      if (evId === fullApptId || evId === rawApptId) return true;
+      if (ev.data !== apptDate) return false;
+      const evPhoneTail = normPhoneTail(ev.telefono);
+      if (phoneTail && evPhoneTail && phoneTail === evPhoneTail && ev.tipo === "visita") return true;
+      const evNameKey = String(ev.clientName || "").trim().toLowerCase();
+      if (evNameKey && evNameKey === clientKey && String(ev.ora || "").slice(0, 5) === apptOra) return true;
+      return false;
+    });
+    if (alreadyInEvents) return;
+
+    const loc: CalendarEvent["location"] = /pagodin/i.test(
+      `${a.note || ""} ${a.sotto_tipo_evento || ""}`
+    )
+      ? "villa_pagodina"
+      : "laterradegliaranci";
+    const hourNum = Number(apptOra.slice(0, 2));
+    const turno: CalendarEvent["turno"] = !Number.isNaN(hourNum) && hourNum >= 16 ? "cena" : "pranzo";
+    const statoLabel =
+      a.stato === "confermato"
+        ? "Confermato"
+        : a.stato === "effettuato"
+          ? "Effettuato"
+          : "Da confermare";
+
+    events.push({
+      id: `appt-${a.id}`,
+      clientId: a.client_id ? String(a.client_id) : undefined,
+      sottoTipo: a.sotto_tipo_evento || (a.tipo === "wedding" ? "Visita Matrimonio" : "Visita Evento Privato"),
+      isGCal: false,
+      title: `Visita Accoglienza ${clientName}`,
+      clientName,
+      tipo: "visita",
+      status: "visita",
+      data: apptDate,
+      ora: apptOra,
+      turno,
+      invitati: Number(a.ospitiPrevisti || 0),
+      importo: 0,
+      sala:
+        loc === "villa_pagodina"
+          ? "villa_pagodina"
+          : a.interesse === "sala_bianca"
+            ? "sala_bianca"
+            : a.interesse === "sala_tufo"
+              ? "sala_tufo"
+              : "esclusiva_villa",
+      note: [
+        `Appuntamento in sede (${statoLabel}${a.canale ? ` · ${a.canale}` : ""})`,
+        a.dataEventoPresunta ? `Periodo evento: ${a.dataEventoPresunta}` : "",
+        a.note ? String(a.note).trim() : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      location: loc,
+      telefono: a.telefono,
+      email: a.email,
     });
   });
 
@@ -1702,6 +1793,9 @@ export default function CalendarioClient({
   gcalAnomalies = [],
   gcalWriteEnabled = false,
   initialBannerMessage,
+  initialView,
+  initialDate,
+  localAppointments = [],
   registeredClients = [],
 }: CalendarioClientProps) {
   const router = useRouter();
@@ -1711,31 +1805,31 @@ export default function CalendarioClient({
       const [y, m] = initialMonth.split("-").map(Number);
       return new Date(y, m - 1, 1);
     }
+    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) {
+      const [y, m] = initialDate.split("-").map(Number);
+      return new Date(y, m - 1, 1);
+    }
     return new Date();
   });
-  const [viewMode, setViewMode] = useState<ViewMode>("griglia");
-  const [selectedDayIso, setSelectedDayIso] = useState<string>(() => format(new Date(), "yyyy-MM-dd"));
-  const [dayDrawerOpen, setDayDrawerOpen] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<ViewMode>(initialView || "griglia");
+  const [selectedDayIso, setSelectedDayIso] = useState<string>(() =>
+    initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)
+      ? initialDate
+      : format(new Date(), "yyyy-MM-dd")
+  );
   const [activeFilter, setActiveFilter] = useState<string>("tutti");
   const [locationFilter, setLocationFilter] = useState<LocationKey>("tutte");
   const [eventsList, setEventsList] = useState<CalendarEvent[]>(() =>
-    buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents)
+    buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents, localAppointments)
   );
   useEffect(() => {
-    setEventsList(buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents));
-  }, [quotes, signedPdfs, pendingContracts, quickOptions, gcalEvents]);
+    setEventsList(
+      buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents, localAppointments)
+    );
+  }, [quotes, signedPdfs, pendingContracts, quickOptions, gcalEvents, localAppointments]);
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [editForm, setEditForm] = useState<CalendarEvent | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!dayDrawerOpen || selectedEvent) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDayDrawerOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dayDrawerOpen, selectedEvent]);
 
   // Modale Associazione CRM per eventi Google Calendar
   const [associateModalOpen, setAssociateModalOpen] = useState(false);
@@ -1838,7 +1932,6 @@ export default function CalendarioClient({
   const [gcalPanelOpen, setGcalPanelOpen] = useState<boolean>(
     () => !gcalAuth?.connected || gcalAnomalies.length > 0 || Boolean(initialBannerMessage)
   );
-  const [searchPanelOpen, setSearchPanelOpen] = useState<boolean>(false);
   const [kpiPanelOpen, setKpiPanelOpen] = useState<boolean>(false);
 
   // Conferma esplicita annullamento evento
@@ -1964,55 +2057,32 @@ export default function CalendarioClient({
     return format(parsed, "dd/MM/yyyy 'alle' HH:mm", { locale: it });
   };
 
-  // Verifica rapida disponibilità data per gli sposi
-  const [searchDate, setSearchDate] = useState("");
-  const [searchTurno, setSearchTurno] = useState<TurnoFilter>("qualsiasi");
   const [highlightIso, setHighlightIso] = useState("");
 
-  const jumpToDate = (iso: string) => {
-    const d = parseISO(iso);
+  const selectSpecificDay = (nextIso: string, openDayView = false) => {
+    if (!nextIso || !/^\d{4}-\d{2}-\d{2}$/.test(nextIso)) return;
+    const d = parseISO(nextIso);
     if (Number.isNaN(d.getTime())) return;
-    setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
-    setSelectedDayIso(iso);
-    setDayDrawerOpen(true);
-    setHighlightIso(iso);
-    window.setTimeout(() => {
-      document.getElementById(`cal-day-${iso}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 150);
-    window.setTimeout(() => setHighlightIso((cur) => (cur === iso ? "" : cur)), 4500);
+    setSelectedDayIso(nextIso);
+    if (d.getMonth() !== currentMonth.getMonth() || d.getFullYear() !== currentMonth.getFullYear()) {
+      setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
+    }
+    if (openDayView) {
+      setViewMode("giorno");
+    }
   };
 
   const stepSelectedDay = (deltaDays: number, currentIso: string) => {
     const d = parseISO(currentIso);
     if (Number.isNaN(d.getTime())) return;
     const next = addDays(d, deltaDays);
-    const nextIso = format(next, "yyyy-MM-dd");
-    setSelectedDayIso(nextIso);
-    if (next.getMonth() !== currentMonth.getMonth() || next.getFullYear() !== currentMonth.getFullYear()) {
-      setCurrentMonth(new Date(next.getFullYear(), next.getMonth(), 1));
-    }
-  };
-
-  /** Aggiorna `searchDate` e sposta IMMEDIATAMENTE il mese visualizzato sulla data scelta (fix segnalazione Roberto 10/12). */
-  const handleSearchDateChange = (nextIso: string) => {
-    setSearchDate(nextIso);
-    if (nextIso && /^\d{4}-\d{2}-\d{2}$/.test(nextIso)) {
-      const d = parseISO(nextIso);
-      if (!Number.isNaN(d.getTime())) {
-        setCurrentMonth(new Date(d.getFullYear(), d.getMonth(), 1));
-        setSelectedDayIso(nextIso);
-        setHighlightIso(nextIso);
-      }
-    } else {
-      setHighlightIso("");
-    }
+    selectSpecificDay(format(next, "yyyy-MM-dd"));
   };
 
   const handleGoToday = () => {
     const now = new Date();
-    setCurrentMonth(new Date(now.getFullYear(), now.getMonth(), 1));
     const todayIsoStr = format(now, "yyyy-MM-dd");
-    setSelectedDayIso(todayIsoStr);
+    selectSpecificDay(todayIsoStr);
     setHighlightIso(todayIsoStr);
     window.setTimeout(() => setHighlightIso((cur) => (cur === todayIsoStr ? "" : cur)), 2500);
   };
@@ -2177,26 +2247,6 @@ export default function CalendarioClient({
   const dayPlans = days.map((day) => ({ day, plan: buildDayPlan(day, eventsList) }));
   // Il 1° del mese deve cadere sulla colonna giusta (settimana da Lunedì).
   const leadingBlanks = days.length ? (days[0].getDay() + 6) % 7 : 0;
-
-  // --- Verifica rapida disponibilità data ---
-  const searchDay = searchDate ? parseISO(searchDate) : null;
-  const searchPlan = searchDay && !Number.isNaN(searchDay.getTime()) ? buildDayPlan(searchDay, eventsList) : null;
-  const searchLevel: AvailLevel | null = searchPlan ? availabilityLevel(searchPlan, searchTurno) : null;
-  const searchAlternatives: DateSuggestion[] =
-    searchPlan && searchLevel !== "libera" ? findAlternatives(searchPlan.iso, searchTurno, eventsList) : [];
-  const searchFreeTurno: TurnoKey | null = searchPlan
-    ? searchTurno !== "qualsiasi"
-      ? searchTurno
-      : isTurnoFullyFree(searchPlan.pranzo)
-        ? "pranzo"
-        : isTurnoFullyFree(searchPlan.cena)
-          ? "cena"
-          : !searchPlan.pranzo.bianca.occupant || !searchPlan.pranzo.tufo.occupant
-            ? "pranzo"
-            : !searchPlan.cena.bianca.occupant || !searchPlan.cena.tufo.occupant
-              ? "cena"
-              : null
-    : null;
 
   // --- Statistiche / KPI ---
   const totalWeddings = eventsList.filter(e => e.tipo === "wedding" && e.status === "firmato").length;
@@ -2561,6 +2611,69 @@ export default function CalendarioClient({
     );
   };
 
+  const sortDayEvents = (list: CalendarEvent[]): CalendarEvent[] => {
+    const rank = (evt: CalendarEvent) => {
+      if (evt.isInternalMemo) return 4;
+      if (evt.tipo === "visita") return 3;
+      const tk = getEventTurnoKey(evt);
+      if (tk === "cena") return 2;
+      if (tk === "intera_giornata") return 0;
+      return 1;
+    };
+    return [...list].sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      return String(a.ora || "").localeCompare(String(b.ora || ""));
+    });
+  };
+
+  const renderSideOccupantBtn = (occ: CalendarEvent, badgeText: string) => {
+    const isVP = occ.location === "villa_pagodina" || occ.sala === "villa_pagodina";
+    const isPending = Boolean(occ.isPending || occ.status === "opzione" || occ.isVerbalOption);
+    let bg = TDA_CONFIRMED_BG;
+    let border = `1px solid ${TDA_CONFIRMED_BORDER}`;
+    let color = TDA_CONFIRMED_TEXT;
+    if (isPending) {
+      bg = OPTION_LIGHT_BG;
+      border = `1.5px dashed ${isVP ? PAGODINA_BORDER : OPTION_LIGHT_BORDER}`;
+      color = OPTION_LIGHT_TEXT;
+    } else if (isVP) {
+      bg = PAGODINA_BG;
+      border = `1px solid ${PAGODINA_BORDER}`;
+      color = PAGODINA_TEXT;
+    }
+    return (
+      <button
+        key={occ.id}
+        type="button"
+        onClick={() => handleOpenEdit(occ)}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "flex-start",
+          gap: "2px",
+          width: "100%",
+          padding: "0.45rem 0.6rem",
+          borderRadius: "9px",
+          background: bg,
+          border,
+          color,
+          cursor: "pointer",
+          textAlign: "left",
+          fontFamily: "inherit",
+        }}
+      >
+        <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.92 }}>
+          {badgeText}{occ.ora && occ.ora !== "Intera giornata" ? ` · Ore ${occ.ora}` : ""}
+        </span>
+        <span style={{ fontSize: "0.8rem", fontWeight: 800, lineHeight: 1.25 }}>
+          {occ.isAmici ? "🏷️ " : ""}{occ.clientName}
+        </span>
+      </button>
+    );
+  };
+
   return (
     <div style={{ width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box", margin: "0 auto", fontFamily: "'Outfit', system-ui, sans-serif", color: "#2c2a27" }}>
 
@@ -2643,9 +2756,9 @@ export default function CalendarioClient({
             <a
               href={buildGoogleCalendarDayUrl({
                 date:
-                  searchDate ||
-                  highlightIso ||
-                  format(currentMonth, "yyyy-MM-dd"),
+                  viewMode === "giorno"
+                    ? selectedDayIso
+                    : highlightIso || format(currentMonth, "yyyy-MM-dd"),
                 accountEmail: gcalAccountEmail,
               })}
               target="_blank"
@@ -2653,9 +2766,9 @@ export default function CalendarioClient({
               onClick={(e) => {
                 e.preventDefault();
                 const targetIso =
-                  searchDate ||
-                  highlightIso ||
-                  format(currentMonth, "yyyy-MM-dd");
+                  viewMode === "giorno"
+                    ? selectedDayIso
+                    : highlightIso || format(currentMonth, "yyyy-MM-dd");
                 handleOpenGoogleCalendar(
                   buildGoogleCalendarDayUrl({
                     date: targetIso,
@@ -2686,9 +2799,9 @@ export default function CalendarioClient({
           <a
             href={buildGoogleCalendarDayUrl({
               date:
-                searchDate ||
-                highlightIso ||
-                format(currentMonth, "yyyy-MM-dd"),
+                viewMode === "giorno"
+                  ? selectedDayIso
+                  : highlightIso || format(currentMonth, "yyyy-MM-dd"),
               accountEmail: gcalAccountEmail,
             })}
             target="_blank"
@@ -2696,9 +2809,9 @@ export default function CalendarioClient({
             onClick={(e) => {
               e.preventDefault();
               const targetIso =
-                searchDate ||
-                highlightIso ||
-                format(currentMonth, "yyyy-MM-dd");
+                viewMode === "giorno"
+                  ? selectedDayIso
+                  : highlightIso || format(currentMonth, "yyyy-MM-dd");
               handleOpenGoogleCalendar(
                 buildGoogleCalendarDayUrl({
                   date: targetIso,
@@ -3153,9 +3266,11 @@ export default function CalendarioClient({
                   <option value="esclusiva">👑 Solo Esclusive</option>
                 </select>
 
-                <div style={{ display: "inline-flex", background: "#f3efe9", borderRadius: "10px", padding: "2px", gap: "2px" }}>
+                <div role="tablist" aria-label="Modalità di visualizzazione calendario" style={{ display: "inline-flex", background: "#f3efe9", borderRadius: "10px", padding: "2px", gap: "2px" }}>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={viewMode === "griglia"}
                     onClick={() => setViewMode("griglia")}
                     style={{
                       padding: "0.38rem 0.72rem",
@@ -3173,6 +3288,8 @@ export default function CalendarioClient({
                   </button>
                   <button
                     type="button"
+                    role="tab"
+                    aria-selected={viewMode === "matrice"}
                     onClick={() => setViewMode("matrice")}
                     style={{
                       padding: "0.38rem 0.72rem",
@@ -3188,43 +3305,33 @@ export default function CalendarioClient({
                   >
                     🏢 Matrice Spazi
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === "giorno"}
+                    onClick={() => {
+                      const activeMonthPrefix = format(currentMonth, "yyyy-MM");
+                      if (!selectedDayIso || selectedDayIso.slice(0, 7) !== activeMonthPrefix) {
+                        const firstBookedInMonth = dayPlans.find((d) => d.plan.hasAnyBooking)?.plan.iso;
+                        setSelectedDayIso(firstBookedInMonth || `${activeMonthPrefix}-01`);
+                      }
+                      setViewMode("giorno");
+                    }}
+                    style={{
+                      padding: "0.38rem 0.72rem",
+                      borderRadius: "8px",
+                      border: "none",
+                      background: viewMode === "giorno" ? "#1e1b18" : "transparent",
+                      color: viewMode === "giorno" ? "#ffffff" : "#544e45",
+                      fontSize: "0.78rem",
+                      fontWeight: 800,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    📆 Giorno
+                  </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => setSearchPanelOpen((v) => !v)}
-                  style={{
-                    padding: "0.42rem 0.72rem",
-                    borderRadius: "9px",
-                    border: searchPanelOpen || searchDate ? "1.5px solid #e58c2c" : "1px solid #e2d7c7",
-                    background: searchPanelOpen || searchDate ? "#fff7ed" : "#ffffff",
-                    color: searchPanelOpen || searchDate ? "#c2410c" : "#544e45",
-                    fontSize: "0.78rem",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                >
-                  🔍 Verifica Data
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setDayDrawerOpen((v) => !v)}
-                  style={{
-                    padding: "0.42rem 0.72rem",
-                    borderRadius: "9px",
-                    border: dayDrawerOpen ? `1.5px solid ${TDA_CONFIRMED_BORDER}` : "1px solid #e2d7c7",
-                    background: dayDrawerOpen ? TDA_SOFT_BG : "#ffffff",
-                    color: dayDrawerOpen ? TDA_SOFT_TEXT : "#544e45",
-                    fontSize: "0.78rem",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                    fontFamily: "inherit",
-                  }}
-                >
-                  📋 Dettaglio Giorno
-                </button>
 
                 <button
                   type="button"
@@ -3286,234 +3393,6 @@ export default function CalendarioClient({
         );
       })()}
 
-      {/* WIDGET COLLASSABILE: VERIFICA RAPIDA DISPONIBILITÀ DATA (CON AUTO-JUMP IMMEDIATO AL MESE!) */}
-      {searchPanelOpen && (
-      <section
-        aria-label="Verifica rapida disponibilità data"
-        style={{
-          width: "100%",
-          maxWidth: "100%",
-          minWidth: 0,
-          boxSizing: "border-box",
-          marginBottom: "1rem",
-          padding: "1rem 1.2rem",
-          borderRadius: "16px",
-          border: "1px solid #ecd9b5",
-          borderLeft: `5px solid ${GOLD_BORDER}`,
-          background: "linear-gradient(135deg, #fffaf0 0%, #ffffff 70%)",
-          boxShadow: "0 6px 18px rgba(201,162,75,0.09)",
-        }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.7rem" }}>
-          <h2 style={{ margin: 0, fontSize: "1rem", fontFamily: "Georgia, serif", color: "#1e1b18", fontWeight: 600 }}>
-            🔍 Verifica Rapida Disponibilità Data (salta subito al mese scelto)
-          </h2>
-          <button
-            type="button"
-            onClick={() => setSearchPanelOpen(false)}
-            style={{ background: "transparent", border: "none", color: "#78716c", fontWeight: 800, cursor: "pointer", fontSize: "0.82rem" }}
-          >
-            ✕ Chiudi
-          </button>
-        </div>
-
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: "0.8rem" }}>
-          <div style={{ flex: "0 1 210px", minWidth: "160px" }}>
-            <label htmlFor="search-date" style={MODAL_LABEL}>Data desiderata</label>
-            <input
-              id="search-date"
-              type="date"
-              value={searchDate}
-              onChange={(e) => handleSearchDateChange(e.target.value)}
-              style={MODAL_INPUT}
-            />
-          </div>
-          <div style={{ flex: "0 1 auto", minWidth: 0 }}>
-            <span style={MODAL_LABEL}>Turno</span>
-            <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-              {(["qualsiasi", "pranzo", "cena"] as TurnoFilter[]).map((t) => (
-                <div key={t} style={{ flex: "0 0 auto" }}>
-                  <ChoiceChip active={searchTurno === t} onClick={() => setSearchTurno(t)}>
-                    {t === "qualsiasi" ? "Qualsiasi" : t === "pranzo" ? "☀️ Pranzo" : "🌙 Cena"}
-                  </ChoiceChip>
-                </div>
-              ))}
-            </div>
-          </div>
-          {searchDate && (
-            <button
-              type="button"
-              onClick={() => handleSearchDateChange("")}
-              style={{ ...SEARCH_BTN, border: "1px solid #e2d7c7", background: "#ffffff", color: "#78716c" }}
-            >
-              ✕ Pulisci
-            </button>
-          )}
-        </div>
-
-        {searchPlan && searchLevel && (
-          <div style={{ marginTop: "1rem", minWidth: 0 }}>
-            <div
-              role="status"
-              style={{
-                background: LEVEL_STYLE[searchLevel].bg,
-                border: `1.5px solid ${LEVEL_STYLE[searchLevel].border}`,
-                color: LEVEL_STYLE[searchLevel].text,
-                borderRadius: "14px",
-                padding: "0.85rem 1rem",
-                minWidth: 0,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.6rem" }}>
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 800, fontSize: "1.05rem" }}>{LEVEL_STYLE[searchLevel].label}</div>
-                  <div style={{ fontSize: "0.85rem", fontWeight: 700, textTransform: "capitalize" }}>
-                    {format(parseISO(searchPlan.iso), "EEEE d MMMM yyyy", { locale: it })}
-                    {searchTurno !== "qualsiasi" && ` · ${TURNO_LABEL[searchTurno]}`}
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    onClick={() => jumpToDate(searchPlan.iso)}
-                    style={{ ...SEARCH_BTN, border: `1px solid ${LEVEL_STYLE[searchLevel].border}`, background: "#ffffff", color: LEVEL_STYLE[searchLevel].text }}
-                  >
-                    📍 Vai al giorno
-                  </button>
-                  {searchLevel !== "occupata" && searchFreeTurno && (
-                    !gcalWriteEnabled ? (
-                      <a
-                        href={buildGoogleCalendarDayUrl({
-                          date: searchPlan.iso,
-                          accountEmail: gcalAccountEmail,
-                        })}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => {
-                          e.preventDefault();
-                          handleOpenGoogleCalendar(
-                            buildGoogleCalendarDayUrl({
-                              date: searchPlan.iso,
-                              accountEmail: gcalAccountEmail,
-                            }),
-                            `📅 Aperto il ${formatDateOnly(searchPlan.iso)} su Google Calendar: inserisci lì la data o l'opzione (?).`
-                          );
-                        }}
-                        style={{ ...SEARCH_BTN, border: "none", background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)", color: "#ffffff", textDecoration: "none", display: "inline-flex", alignItems: "center" }}
-                      >
-                        📅 Blocca su Google Calendar
-                      </a>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => openOptionModal({ iso: searchPlan.iso, turno: searchFreeTurno })}
-                        style={{ ...SEARCH_BTN, border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff" }}
-                      >
-                        ⚡ Opzione rapida
-                      </button>
-                    )
-                  )}
-                </div>
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "3px", marginTop: "0.6rem" }}>
-                {(searchTurno === "qualsiasi" ? (["pranzo", "cena"] as TurnoKey[]) : [searchTurno]).map((t) => {
-                  const d = describeTurno(searchPlan[t]);
-                  return (
-                    <div key={t} style={{ fontSize: "0.82rem", fontWeight: 600, display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                      <strong>{TURNO_LABEL[t]}:</strong>
-                      <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-                        {d.tone === "free" ? "🟢" : d.tone === "partial" ? "🟠" : "🔴"} {d.text}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {searchLevel !== "libera" && (
-              <div style={{ marginTop: "0.9rem" }}>
-                <div style={{ fontSize: "0.78rem", fontWeight: 800, color: "#544e45", textTransform: "uppercase", letterSpacing: "0.6px", marginBottom: "0.5rem" }}>
-                  💡 Alternative libere nei weekend vicini (ven · sab · dom)
-                </div>
-                {searchAlternatives.length === 0 ? (
-                  <div style={{ fontSize: "0.85rem", color: "#78716c" }}>
-                    Nessun venerdì, sabato o domenica completamente libero nei prossimi due mesi attorno a questa data.
-                  </div>
-                ) : (
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "0.6rem" }}>
-                    {searchAlternatives.map((alt) => (
-                      <div
-                        key={alt.iso}
-                        style={{ background: "#f6fef9", border: `1px solid ${GREEN_BORDER}`, borderRadius: "12px", padding: "0.65rem 0.75rem", minWidth: 0, boxSizing: "border-box" }}
-                      >
-                        <div style={{ fontWeight: 800, color: "#1e1b18", fontSize: "0.92rem", textTransform: "capitalize", fontFamily: "Georgia, serif" }}>
-                          {format(alt.date, "EEE d MMM yyyy", { locale: it })}
-                        </div>
-                        <div style={{ fontSize: "0.72rem", fontWeight: 700, color: GREEN_TEXT, margin: "2px 0 0.5rem 0" }}>
-                          🟢 {searchTurno === "qualsiasi" ? "Intera giornata libera" : `${TURNO_LABEL[searchTurno]} libero`} · {formatOffset(alt.offsetDays)}
-                        </div>
-                        <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                          <button
-                            type="button"
-                            onClick={() => jumpToDate(alt.iso)}
-                            style={{ ...SEARCH_BTN, padding: "0.3rem 0.6rem", fontSize: "0.72rem", border: `1px solid ${GREEN_BORDER}`, background: "#ffffff", color: GREEN_TEXT }}
-                          >
-                            📍 Vai
-                          </button>
-                          {!gcalWriteEnabled ? (
-                            <a
-                              href={buildGoogleCalendarDayUrl({
-                                date: alt.iso,
-                                accountEmail: gcalAccountEmail,
-                              })}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => {
-                                e.preventDefault();
-                                handleOpenGoogleCalendar(
-                                  buildGoogleCalendarDayUrl({
-                                    date: alt.iso,
-                                    accountEmail: gcalAccountEmail,
-                                  }),
-                                  `📅 Aperto il ${formatDateOnly(alt.iso)} su Google Calendar: blocca lì la data o fissa l'opzione (?).`
-                                );
-                              }}
-                              style={{ ...SEARCH_BTN, padding: "0.3rem 0.6rem", fontSize: "0.72rem", border: "none", background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)", color: "#ffffff", textDecoration: "none", display: "inline-flex", alignItems: "center" }}
-                            >
-                              📅 Apri GCal
-                            </a>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openOptionModal({ iso: alt.iso, turno: searchTurno === "cena" ? "cena" : "pranzo" })
-                              }
-                              style={{ ...SEARCH_BTN, padding: "0.3rem 0.6rem", fontSize: "0.72rem", border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff" }}
-                            >
-                              ⚡ Opzione
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setSearchDate(alt.iso)}
-                            title="Verifica questa data"
-                            style={{ ...SEARCH_BTN, padding: "0.3rem 0.6rem", fontSize: "0.72rem", border: "1px solid #e2d7c7", background: "#ffffff", color: "#544e45" }}
-                          >
-                            🔍
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </section>
-      )}
-
       {/* PANNELLO KPI COLLASSABILE (APERTO SOLO SE RICHIESTO DA "📊 Totali") */}
       {kpiPanelOpen && (
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: "0.75rem", marginBottom: "1rem" }}>
@@ -3571,222 +3450,9 @@ export default function CalendarioClient({
       </div>
       )}
 
-      {/* ============================ TAB 1: VISTA MENSILE + PANNELLO LATERALE PRANZO / CENA / VISITE ============================ */}
-      {viewMode === "griglia" && (() => {
-        const activeSelectedDay =
-          dayPlans.find((d) => d.plan.iso === selectedDayIso) ||
-          dayPlans.find((d) => d.plan.hasAnyBooking) ||
-          dayPlans[0];
-        const selPlan = activeSelectedDay?.plan || null;
-
-        const sortDayEvents = (list: CalendarEvent[]): CalendarEvent[] => {
-          const rank = (evt: CalendarEvent) => {
-            if (evt.isInternalMemo) return 4;
-            if (evt.tipo === "visita") return 3;
-            const tk = getEventTurnoKey(evt);
-            if (tk === "cena") return 2;
-            if (tk === "intera_giornata") return 0;
-            return 1;
-          };
-          return [...list].sort((a, b) => {
-            const ra = rank(a);
-            const rb = rank(b);
-            if (ra !== rb) return ra - rb;
-            return String(a.ora || "").localeCompare(String(b.ora || ""));
-          });
-        };
-
-        const renderSideOccupantBtn = (occ: CalendarEvent, badgeText: string) => {
-          const isVP = occ.location === "villa_pagodina" || occ.sala === "villa_pagodina";
-          const isPending = Boolean(occ.isPending || occ.status === "opzione" || occ.isVerbalOption);
-          let bg = TDA_CONFIRMED_BG;
-          let border = `1px solid ${TDA_CONFIRMED_BORDER}`;
-          let color = TDA_CONFIRMED_TEXT;
-          if (isPending) {
-            bg = OPTION_LIGHT_BG;
-            border = `1.5px dashed ${isVP ? PAGODINA_BORDER : OPTION_LIGHT_BORDER}`;
-            color = OPTION_LIGHT_TEXT;
-          } else if (isVP) {
-            bg = PAGODINA_BG;
-            border = `1px solid ${PAGODINA_BORDER}`;
-            color = PAGODINA_TEXT;
-          }
-          return (
-            <button
-              key={occ.id}
-              type="button"
-              onClick={() => handleOpenEdit(occ)}
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "flex-start",
-                gap: "2px",
-                width: "100%",
-                padding: "0.45rem 0.6rem",
-                borderRadius: "9px",
-                background: bg,
-                border,
-                color,
-                cursor: "pointer",
-                textAlign: "left",
-                fontFamily: "inherit",
-              }}
-            >
-              <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.92 }}>
-                {badgeText}{occ.ora && occ.ora !== "Intera giornata" ? ` · Ore ${occ.ora}` : ""}
-              </span>
-              <span style={{ fontSize: "0.8rem", fontWeight: 800, lineHeight: 1.25 }}>
-                {occ.isAmici ? "🏷️ " : ""}{occ.clientName}
-              </span>
-            </button>
-          );
-        };
-
-        const renderSideTurnoSection = (
-          plan: DayPlan,
-          turno: TurnoKey,
-          heading: string,
-          tp: TurnoPlan
-        ) => {
-          const pagInTurno = plan.pagodinaEvents.filter((e) => {
-            const k = getEventTurnoKey(e);
-            return k === turno || k === "intera_giornata";
-          });
-          const gardenInTurno = plan.gardenEvents.filter((e) => {
-            const k = getEventTurnoKey(e);
-            return k === turno || k === "intera_giornata";
-          });
-          const lockedByOtherTurnoExclusive =
-            !tp.exclusive &&
-            plan.tdaFullDayExclusive &&
-            !tp.bianca.occupant &&
-            !tp.tufo.occupant;
-
-          const renderSpaceCard = (macroLabel: string, slot: SpaceSlot) => {
-            if (!slot.occupant) {
-              return (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: "0.4rem",
-                    padding: "0.38rem 0.55rem",
-                    borderRadius: "8px",
-                    background: GREEN_BG,
-                    border: `1px solid ${GREEN_BORDER}`,
-                  }}
-                >
-                  <span style={{ fontSize: "0.75rem", fontWeight: 800, color: "#1e1b18" }}>
-                    {macroLabel}
-                  </span>
-                  <span style={{ fontSize: "0.72rem", fontWeight: 800, color: GREEN_TEXT }}>
-                    ✓ Libera
-                  </span>
-                </div>
-              );
-            }
-            const isOpt = slot.tone === "option";
-            return (
-              <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-                <span style={{ fontSize: "0.66rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.4px" }}>
-                  {macroLabel}
-                </span>
-                {renderSideOccupantBtn(
-                  slot.occupant,
-                  isOpt ? `🟡 Opzione · ${macroLabel}` : `🟠 ${macroLabel}`
-                )}
-              </div>
-            );
-          };
-
-          return (
-            <div
-              style={{
-                padding: "0.65rem 0.7rem",
-                borderRadius: "12px",
-                background: "#fbfaf7",
-                border: "1px solid #e6dfd5",
-                display: "flex",
-                flexDirection: "column",
-                gap: "0.45rem",
-              }}
-            >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span style={{ fontSize: "0.78rem", fontWeight: 800, color: "#1e1b18", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                  {heading}
-                </span>
-                <span style={{ fontSize: "0.68rem", fontWeight: 700, color: "#78716c" }}>
-                  {tp.exclusive
-                    ? "Esclusiva TDA"
-                    : lockedByOtherTurnoExclusive
-                      ? "Esclusiva di giornata"
-                      : [tp.bianca.occupant, tp.tufo.occupant].filter(Boolean).length === 2
-                        ? "2/2 sale piene"
-                        : [tp.bianca.occupant, tp.tufo.occupant].filter(Boolean).length === 1
-                          ? "1 sala libera"
-                          : "Sale TDA libere"}
-                </span>
-              </div>
-
-              {tp.exclusive ? (
-                renderSideOccupantBtn(
-                  tp.exclusive,
-                  tp.bianca.tone === "option"
-                    ? "🟡 Opzione Esclusiva Intera Location"
-                    : "👑 Esclusiva Intera Location (TDA)"
-                )
-              ) : lockedByOtherTurnoExclusive ? (
-                <div
-                  style={{
-                    padding: "0.42rem 0.6rem",
-                    borderRadius: "8px",
-                    background: TDA_SOFT_BG,
-                    border: `1px solid ${TDA_CONFIRMED_BORDER}`,
-                    color: TDA_SOFT_TEXT,
-                    fontSize: "0.73rem",
-                    fontWeight: 700,
-                  }}
-                >
-                  🔒 Location impegnata dall&apos;esclusiva di giornata (TDA non riapribile)
-                </div>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
-                  {renderSpaceCard("Sala Bianca & Giardini", tp.bianca)}
-                  {renderSpaceCard("Sala Tufo & Parco", tp.tufo)}
-                </div>
-              )}
-
-              {tp.extraEvents.map((ext) => {
-                const isOptExt = Boolean(
-                  ext.isPending || ext.status === "opzione" || ext.isVerbalOption
-                );
-                return renderSideOccupantBtn(
-                  ext,
-                  isOptExt
-                    ? `🟡 Opzione · ${ext.sottoTipo || "Evento"}`
-                    : `🟠 Extra turno · ${ext.sottoTipo || "Evento"}`
-                );
-              })}
-
-              {pagInTurno.map((vp) => {
-                const isOpt = Boolean(vp.isPending || vp.status === "opzione" || vp.isVerbalOption);
-                return renderSideOccupantBtn(
-                  vp,
-                  isOpt ? "🟡 Opzione · 🏡 Villa Pagodina" : "🏡 Villa Pagodina"
-                );
-              })}
-
-              {gardenInTurno.map((ge) =>
-                renderSideOccupantBtn(ge, "🌿 Evento in Giardino (TDA)")
-              )}
-            </div>
-          );
-        };
-
-        return (
-          <>
-            <div style={{ background: "#ffffff", borderRadius: "18px", border: "1px solid #e5ddd1", padding: "0.85rem", boxShadow: "0 10px 28px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
+      {/* ==================== TAB 1: VISTA MENSILE FULL-WIDTH ==================== */}
+      {viewMode === "griglia" && (
+        <div style={{ background: "#ffffff", borderRadius: "18px", border: "1px solid #e5ddd1", padding: "0.85rem", boxShadow: "0 10px 28px rgba(0,0,0,0.03)", width: "100%", maxWidth: "100%", minWidth: 0, boxSizing: "border-box" }}>
               <div
                 style={{
                   display: "grid",
@@ -3824,7 +3490,7 @@ export default function CalendarioClient({
                   const st = DAY_STATE_STYLE[plan.state];
                   const isToday = isSameDay(day, new Date());
                   const isHighlighted = highlightIso === plan.iso;
-                  const isSelected = dayDrawerOpen && activeSelectedDay?.plan.iso === plan.iso;
+                  const isSelected = selectedDayIso === plan.iso;
                   const dayEventsFiltered = sortDayEvents(getEventsForDay(day));
                   const hints = plan.state === "parziale" ? getFreeHints(plan).slice(0, 1) : [];
 
@@ -3832,10 +3498,8 @@ export default function CalendarioClient({
                     <div
                       id={`cal-day-${plan.iso}`}
                       key={plan.iso}
-                      onClick={() => {
-                        setSelectedDayIso(plan.iso);
-                        setDayDrawerOpen(true);
-                      }}
+                      onClick={() => selectSpecificDay(plan.iso, true)}
+                      title="Clicca per aprire la vista del giorno specifico"
                       style={{
                         minWidth: 0,
                         maxWidth: "100%",
@@ -4121,326 +3785,7 @@ export default function CalendarioClient({
                 })}
               </div>
             </div>
-
-            {/* DRAWER LATERALE SCORREVOLE: COLPO D'OCCHIO GIORNO DIVISO PER PRANZO / CENA / VISITE */}
-            {dayDrawerOpen && selPlan && activeSelectedDay && (
-              <>
-                <div
-                  aria-hidden="true"
-                  onClick={() => setDayDrawerOpen(false)}
-                  style={{
-                    position: "fixed",
-                    inset: 0,
-                    zIndex: 590,
-                    background: "rgba(30,27,24,0.28)",
-                    backdropFilter: "blur(2px)",
-                  }}
-                />
-                <aside
-                  aria-label="Dettaglio giornata per turno"
-                  style={{
-                    position: "fixed",
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                    width: "min(420px, 94vw)",
-                    zIndex: 600,
-                    background: "#ffffff",
-                    borderLeft: "1px solid #e5ddd1",
-                    padding: "1.1rem 1.05rem 2rem",
-                    boxShadow: "-12px 0 36px rgba(30,27,24,0.18)",
-                    overflowY: "auto",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "0.75rem",
-                    boxSizing: "border-box",
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.5rem", borderBottom: "1px solid #f0ece4", paddingBottom: "0.65rem" }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: "0.66rem", fontWeight: 800, color: "#8c857b", textTransform: "uppercase", letterSpacing: "0.8px" }}>
-                        Colpo d&apos;Occhio Giorno
-                      </div>
-                      <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.12rem", fontFamily: "Georgia, serif", color: "#1e1b18", textTransform: "capitalize" }}>
-                        {format(activeSelectedDay.day, "EEEE d MMMM yyyy", { locale: it })}
-                      </h2>
-                    </div>
-
-                    <div style={{ display: "flex", alignItems: "center", gap: "0.3rem", flexShrink: 0 }}>
-                      <button
-                        type="button"
-                        onClick={() => stepSelectedDay(-1, selPlan.iso)}
-                        title="Giorno precedente"
-                        aria-label="Giorno precedente"
-                        style={{
-                          padding: "0.32rem 0.52rem",
-                          borderRadius: "7px",
-                          border: "1px solid #e2d9cc",
-                          background: "#faf8f5",
-                          color: "#1e1b18",
-                          fontSize: "0.85rem",
-                          fontWeight: 800,
-                          cursor: "pointer",
-                        }}
-                      >
-                        ‹
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => stepSelectedDay(1, selPlan.iso)}
-                        title="Giorno successivo"
-                        aria-label="Giorno successivo"
-                        style={{
-                          padding: "0.32rem 0.52rem",
-                          borderRadius: "7px",
-                          border: "1px solid #e2d9cc",
-                          background: "#faf8f5",
-                          color: "#1e1b18",
-                          fontSize: "0.85rem",
-                          fontWeight: 800,
-                          cursor: "pointer",
-                        }}
-                      >
-                        ›
-                      </button>
-
-                      {!gcalWriteEnabled ? (
-                        <a
-                          href={buildGoogleCalendarDayUrl({
-                            date: selPlan.iso,
-                            accountEmail: gcalAccountEmail,
-                          })}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            handleOpenGoogleCalendar(
-                              buildGoogleCalendarDayUrl({
-                                date: selPlan.iso,
-                                accountEmail: gcalAccountEmail,
-                              }),
-                              `📅 Aperto il ${format(activeSelectedDay.day, "dd/MM/yyyy")} su Google Calendar.`
-                            );
-                          }}
-                          style={{
-                            padding: "0.34rem 0.58rem",
-                            borderRadius: "7px",
-                            background: "#eff6ff",
-                            border: "1px solid #bfdbfe",
-                            color: "#1d4ed8",
-                            fontSize: "0.72rem",
-                            fontWeight: 800,
-                            textDecoration: "none",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          📅 GCal
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleChooseSlot({ iso: selPlan.iso, formula: "esclusiva" })}
-                          style={{
-                            padding: "0.34rem 0.58rem",
-                            borderRadius: "7px",
-                            background: "#fff7ed",
-                            border: `1px solid ${TDA_CONFIRMED_BORDER}`,
-                            color: TDA_SOFT_TEXT,
-                            fontSize: "0.72rem",
-                            fontWeight: 800,
-                            cursor: "pointer",
-                            fontFamily: "inherit",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          ＋ Blocca
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setDayDrawerOpen(false)}
-                        aria-label="Chiudi dettaglio giorno"
-                        style={{
-                          padding: "0.34rem 0.58rem",
-                          borderRadius: "7px",
-                          border: "1px solid #d6d3d1",
-                          background: "#1e1b18",
-                          color: "#ffffff",
-                          fontSize: "0.72rem",
-                          fontWeight: 800,
-                          cursor: "pointer",
-                          fontFamily: "inherit",
-                        }}
-                      >
-                        ✕ Chiudi
-                      </button>
-                    </div>
-                  </div>
-
-                {/* Stato separato delle due location (La Terra degli Aranci vs Villa Pagodina) */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.45rem" }}>
-                  <div
-                    style={{
-                      padding: "0.45rem 0.55rem",
-                      borderRadius: "10px",
-                      background: selPlan.state === "saturo" ? TDA_SOFT_BG : DAY_STATE_STYLE[selPlan.state].chipBg,
-                      border: `1px solid ${selPlan.state === "saturo" ? TDA_CONFIRMED_BORDER : DAY_STATE_STYLE[selPlan.state].chipBorder}`,
-                    }}
-                  >
-                    <div style={{ fontSize: "0.62rem", fontWeight: 800, color: "#7c2d12", textTransform: "uppercase" }}>
-                      🍊 Terra degli Aranci
-                    </div>
-                    <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#1e1b18", marginTop: "1px" }}>
-                      {selPlan.tdaSummary}
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      padding: "0.45rem 0.55rem",
-                      borderRadius: "10px",
-                      background: selPlan.pagodinaState === "piena" || selPlan.pagodinaState === "parziale"
-                        ? PAGODINA_SOFT_BG
-                        : selPlan.pagodinaState === "opzione"
-                          ? OPTION_LIGHT_BG
-                          : "#f8fafc",
-                      border: `1px solid ${selPlan.pagodinaState === "libera" ? "#cbd5e1" : PAGODINA_BORDER}`,
-                    }}
-                  >
-                    <div style={{ fontSize: "0.62rem", fontWeight: 800, color: PAGODINA_SOFT_TEXT, textTransform: "uppercase" }}>
-                      🏡 Villa Pagodina
-                    </div>
-                    <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#1e1b18", marginTop: "1px" }}>
-                      {selPlan.pagodinaSummary}
-                    </div>
-                  </div>
-                </div>
-
-                {/* 1. BLOCCO PRANZO */}
-                {renderSideTurnoSection(selPlan, "pranzo", "☀️ Pranzo", selPlan.pranzo)}
-
-                {/* 2. BLOCCO CENA */}
-                {renderSideTurnoSection(selPlan, "cena", "🌙 Cena", selPlan.cena)}
-
-                {/* 3. BLOCCO VISITE & APPUNTAMENTI */}
-                <div
-                  style={{
-                    padding: "0.65rem 0.7rem",
-                    borderRadius: "12px",
-                    background: "#f8fbff",
-                    border: `1px solid ${VISIT_BORDER}`,
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "0.4rem",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span style={{ fontSize: "0.78rem", fontWeight: 800, color: VISIT_TEXT, textTransform: "uppercase", letterSpacing: "0.5px" }}>
-                      🔵 Visite &amp; Appuntamenti
-                    </span>
-                    <span style={{ fontSize: "0.68rem", fontWeight: 800, color: VISIT_TEXT }}>
-                      {selPlan.visits.length}
-                    </span>
-                  </div>
-                  {selPlan.visits.length === 0 ? (
-                    <div style={{ fontSize: "0.74rem", color: "#64748b", fontStyle: "italic" }}>
-                      Nessuna visita fissata per questo giorno.
-                    </div>
-                  ) : (
-                    [...selPlan.visits]
-                      .sort((a, b) => String(a.ora || "").localeCompare(String(b.ora || "")))
-                      .map((v) => {
-                        const isVP = v.location === "villa_pagodina" || v.sala === "villa_pagodina";
-                        return (
-                          <button
-                            key={v.id}
-                            type="button"
-                            onClick={() => handleOpenEdit(v)}
-                            title={`${v.title}${isVP ? " · Villa Pagodina" : " · La Terra degli Aranci"}`}
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              justifyContent: "space-between",
-                              gap: "0.45rem",
-                              width: "100%",
-                              padding: "0.4rem 0.55rem",
-                              borderRadius: "8px",
-                              background: VISIT_BG,
-                              border: `1px solid ${VISIT_BORDER}`,
-                              color: VISIT_TEXT,
-                              cursor: "pointer",
-                              textAlign: "left",
-                              fontFamily: "inherit",
-                            }}
-                          >
-                            <span
-                              aria-hidden="true"
-                              data-visit-location={isVP ? "villa_pagodina" : "laterradegliaranci"}
-                              style={{
-                                width: "9px",
-                                height: "9px",
-                                borderRadius: "999px",
-                                flexShrink: 0,
-                                background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
-                                border: "1px solid rgba(255,255,255,0.9)",
-                              }}
-                            />
-                            <span style={{ fontSize: "0.74rem", fontWeight: 800, whiteSpace: "nowrap" }}>
-                              {v.ora !== "Intera giornata" ? v.ora : "Visita"}
-                            </span>
-                            <span style={{ fontSize: "0.75rem", fontWeight: 700, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              {isVP ? "VP · " : "TDA · "}{v.clientName}
-                            </span>
-                          </button>
-                        );
-                      })
-                  )}
-                </div>
-
-                {selPlan.internalMemos.length > 0 && (
-                  <div
-                    style={{
-                      padding: "0.5rem 0.65rem",
-                      borderRadius: "10px",
-                      background: "#f3f4f6",
-                      border: "1px solid #cbd5e1",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "0.3rem",
-                    }}
-                  >
-                    <span style={{ fontSize: "0.68rem", fontWeight: 800, color: "#475569", textTransform: "uppercase" }}>
-                      📝 Note interne ({selPlan.internalMemos.length})
-                    </span>
-                    {selPlan.internalMemos.map((memo) => (
-                      <button
-                        key={memo.id}
-                        type="button"
-                        onClick={() => handleOpenEdit(memo)}
-                        style={{
-                          background: "#ffffff",
-                          border: "1px solid #e2e8f0",
-                          borderRadius: "6px",
-                          padding: "0.28rem 0.45rem",
-                          fontSize: "0.72rem",
-                          fontWeight: 600,
-                          color: "#334155",
-                          textAlign: "left",
-                          cursor: "pointer",
-                          fontFamily: "inherit",
-                        }}
-                      >
-                        {memo.ora && memo.ora !== "Intera giornata" ? `${memo.ora} · ` : ""}{memo.title}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </aside>
-              </>
-            )}
-          </>
-        );
-      })()}
+      )}
 
       {/* ==================== TAB 2: MATRICE SPAZI & TURNI (COLPO D'OCCHIO) ==================== */}
       {viewMode === "matrice" && (
@@ -4509,6 +3854,653 @@ export default function CalendarioClient({
           </div>
         </div>
       )}
+
+      {/* ==================== TAB 3: VISTA GIORNO SPECIFICO (EVENTI E VISITE DEL GIORNO) ==================== */}
+      {viewMode === "giorno" && (() => {
+        const validDayIso = /^\d{4}-\d{2}-\d{2}$/.test(selectedDayIso)
+          ? selectedDayIso
+          : format(new Date(), "yyyy-MM-dd");
+        const parsedDay = parseISO(validDayIso);
+        const safeDayDate = Number.isNaN(parsedDay.getTime()) ? new Date() : parsedDay;
+        const dayIso = format(safeDayDate, "yyyy-MM-dd");
+        const todayIsoStr = format(new Date(), "yyyy-MM-dd");
+        const tomorrowIsoStr = format(addDays(new Date(), 1), "yyyy-MM-dd");
+
+        const trueDayPlan = buildDayPlan(safeDayDate, eventsList);
+        const filteredDayEvents = sortDayEvents(getEventsForDay(safeDayDate));
+        const filteredDayPlan = buildDayPlan(safeDayDate, filteredDayEvents);
+        const orderedVisits = [...filteredDayPlan.visits].sort((a, b) =>
+          String(a.ora || "").localeCompare(String(b.ora || ""))
+        );
+        const isOnlyVisits = activeFilter === "visita";
+        const showTdaRoomsBase =
+          activeFilter === "tutti" &&
+          (locationFilter === "tutte" ||
+            locationFilter === "laterradegliaranci" ||
+            locationFilter === "sala_bianca" ||
+            locationFilter === "sala_tufo");
+
+        const renderDayVisitRow = (v: CalendarEvent) => {
+          const isVP = v.location === "villa_pagodina" || v.sala === "villa_pagodina";
+          const cleanDigits = String(v.telefono || "").replace(/\D/g, "");
+          const waDigits = cleanDigits
+            ? cleanDigits.startsWith("39") || cleanDigits.length > 10
+              ? cleanDigits
+              : `39${cleanDigits}`
+            : "";
+
+          return (
+            <div
+              key={v.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "0.75rem",
+                flexWrap: "wrap",
+                padding: "0.75rem 0.9rem",
+                borderRadius: "12px",
+                background: "#ffffff",
+                border: `1px solid ${VISIT_BORDER}`,
+                boxShadow: "0 2px 8px rgba(37, 99, 235, 0.05)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => handleOpenEdit(v)}
+                title={`${v.title}${isVP ? " · Villa Pagodina" : " · La Terra degli Aranci"}`}
+                style={{
+                  flex: "1 1 280px",
+                  minWidth: 0,
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: "0.65rem",
+                  background: "transparent",
+                  border: "none",
+                  padding: 0,
+                  cursor: "pointer",
+                  textAlign: "left",
+                  fontFamily: "inherit",
+                  color: "#1e1b18",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  data-visit-location={isVP ? "villa_pagodina" : "laterradegliaranci"}
+                  style={{
+                    width: "11px",
+                    height: "11px",
+                    marginTop: "4px",
+                    borderRadius: "999px",
+                    flexShrink: 0,
+                    background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
+                    border: "1.5px solid rgba(255,255,255,0.95)",
+                    boxShadow: "0 0 0 1px rgba(15,23,42,0.12)",
+                  }}
+                />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                    <span
+                      style={{
+                        padding: "0.14rem 0.48rem",
+                        borderRadius: "6px",
+                        background: VISIT_BG,
+                        color: VISIT_TEXT,
+                        fontSize: "0.74rem",
+                        fontWeight: 800,
+                      }}
+                    >
+                      🕒 {v.ora && v.ora !== "Intera giornata" ? v.ora : "Da definire"}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: "0.72rem",
+                        fontWeight: 800,
+                        color: isVP ? PAGODINA_SOFT_TEXT : TDA_SOFT_TEXT,
+                      }}
+                    >
+                      {isVP ? "🏡 Villa Pagodina" : "🍊 La Terra degli Aranci"}
+                    </span>
+                    {v.sottoTipo && (
+                      <span style={{ fontSize: "0.72rem", fontWeight: 700, color: "#64748b" }}>
+                        · {v.sottoTipo}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: "0.95rem", fontWeight: 800, color: "#1e1b18", marginTop: "0.2rem" }}>
+                    {v.clientName}
+                  </div>
+                  {(v.telefono || v.email || v.note) && (
+                    <div style={{ fontSize: "0.76rem", color: "#57534e", marginTop: "0.18rem", lineHeight: 1.4, overflowWrap: "anywhere" }}>
+                      {[v.telefono ? `📞 ${v.telefono}` : "", v.email ? `✉️ ${v.email}` : "", v.note || ""]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                  )}
+                </div>
+              </button>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                {v.telefono && (
+                  <a
+                    href={`tel:${cleanDigits}`}
+                    style={{
+                      padding: "0.38rem 0.65rem",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      background: "#f8fafc",
+                      color: "#1e293b",
+                      fontSize: "0.74rem",
+                      fontWeight: 700,
+                      textDecoration: "none",
+                    }}
+                  >
+                    📞 Chiama
+                  </a>
+                )}
+                {waDigits && (
+                  <a
+                    href={`https://wa.me/${waDigits}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{
+                      padding: "0.38rem 0.65rem",
+                      borderRadius: "8px",
+                      border: "1px solid #bbf7d0",
+                      background: "#f0fdf4",
+                      color: "#166534",
+                      fontSize: "0.74rem",
+                      fontWeight: 800,
+                      textDecoration: "none",
+                    }}
+                  >
+                    💬 WhatsApp
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleOpenEdit(v)}
+                  style={{
+                    padding: "0.38rem 0.72rem",
+                    borderRadius: "8px",
+                    border: `1px solid ${VISIT_BORDER}`,
+                    background: VISIT_BG,
+                    color: VISIT_TEXT,
+                    fontSize: "0.74rem",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Scheda →
+                </button>
+              </div>
+            </div>
+          );
+        };
+
+        const renderFilteredTurnoPanel = (turno: TurnoKey, heading: string, tp: TurnoPlan) => {
+          const pagInTurno = filteredDayPlan.pagodinaEvents.filter((e) => {
+            const k = getEventTurnoKey(e);
+            return k === turno || k === "intera_giornata";
+          });
+          const gardenInTurno = filteredDayPlan.gardenEvents.filter((e) => {
+            const k = getEventTurnoKey(e);
+            return k === turno || k === "intera_giornata";
+          });
+          const lockedByOtherTurnoExclusive =
+            showTdaRoomsBase &&
+            !tp.exclusive &&
+            trueDayPlan.tdaFullDayExclusive &&
+            !tp.bianca.occupant &&
+            !tp.tufo.occupant;
+          const hasAnyInTurno = Boolean(
+            tp.exclusive ||
+              lockedByOtherTurnoExclusive ||
+              tp.bianca.occupant ||
+              tp.tufo.occupant ||
+              tp.extraEvents.length > 0 ||
+              pagInTurno.length > 0 ||
+              gardenInTurno.length > 0
+          );
+
+          const showBianca =
+            (showTdaRoomsBase && locationFilter !== "sala_tufo") || Boolean(tp.bianca.occupant);
+          const showTufo =
+            (showTdaRoomsBase && locationFilter !== "sala_bianca") || Boolean(tp.tufo.occupant);
+
+          const renderFilteredSpace = (macroLabel: string, slot: SpaceSlot) => {
+            if (!slot.occupant) {
+              if (!showTdaRoomsBase) return null;
+              return (
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.4rem",
+                    padding: "0.45rem 0.65rem",
+                    borderRadius: "9px",
+                    background: GREEN_BG,
+                    border: `1px solid ${GREEN_BORDER}`,
+                  }}
+                >
+                  <span style={{ fontSize: "0.78rem", fontWeight: 800, color: "#1e1b18" }}>
+                    {macroLabel}
+                  </span>
+                  <span style={{ fontSize: "0.74rem", fontWeight: 800, color: GREEN_TEXT }}>
+                    ✓ Libera
+                  </span>
+                </div>
+              );
+            }
+            const isOpt = slot.tone === "option";
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                <span style={{ fontSize: "0.68rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                  {macroLabel}
+                </span>
+                {renderSideOccupantBtn(
+                  slot.occupant,
+                  isOpt ? `🟡 Opzione · ${macroLabel}` : `🟠 ${macroLabel}`
+                )}
+              </div>
+            );
+          };
+
+          return (
+            <div
+              style={{
+                padding: "0.9rem 1rem",
+                borderRadius: "14px",
+                background: "#fbfaf7",
+                border: "1px solid #e6dfd5",
+                display: "flex",
+                flexDirection: "column",
+                gap: "0.6rem",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "1px solid #eee8de", paddingBottom: "0.45rem" }}>
+                <span style={{ fontSize: "0.86rem", fontWeight: 800, color: "#1e1b18", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                  {heading}
+                </span>
+                <span style={{ fontSize: "0.72rem", fontWeight: 700, color: "#78716c" }}>
+                  {tp.exclusive
+                    ? "Esclusiva TDA"
+                    : lockedByOtherTurnoExclusive
+                      ? "Esclusiva di giornata"
+                      : showTdaRoomsBase && !showBianca
+                        ? tp.tufo.occupant
+                          ? "Sala Tufo occupata"
+                          : "Sala Tufo libera"
+                        : showTdaRoomsBase && !showTufo
+                          ? tp.bianca.occupant
+                            ? "Sala Bianca occupata"
+                            : "Sala Bianca libera"
+                          : [tp.bianca.occupant, tp.tufo.occupant].filter(Boolean).length === 2
+                            ? "2/2 sale piene"
+                            : [tp.bianca.occupant, tp.tufo.occupant].filter(Boolean).length === 1
+                              ? "1 sala libera"
+                              : hasAnyInTurno
+                                ? "Attività in corso"
+                                : "Nessun evento"}
+                </span>
+              </div>
+
+              {tp.exclusive ? (
+                renderSideOccupantBtn(
+                  tp.exclusive,
+                  tp.bianca.tone === "option"
+                    ? "🟡 Opzione Esclusiva Intera Location"
+                    : "👑 Esclusiva Intera Location (TDA)"
+                )
+              ) : lockedByOtherTurnoExclusive ? (
+                <div
+                  style={{
+                    padding: "0.5rem 0.65rem",
+                    borderRadius: "8px",
+                    background: TDA_SOFT_BG,
+                    border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                    color: TDA_SOFT_TEXT,
+                    fontSize: "0.76rem",
+                    fontWeight: 700,
+                  }}
+                >
+                  🔒 Location impegnata dall&apos;esclusiva di giornata (La Terra degli Aranci non riapribile)
+                </div>
+              ) : (
+                <>
+                  {(showBianca || showTufo) && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
+                      {showBianca && renderFilteredSpace("Sala Bianca & Giardini", tp.bianca)}
+                      {showTufo && renderFilteredSpace("Sala Tufo & Parco", tp.tufo)}
+                    </div>
+                  )}
+                  {!hasAnyInTurno && !showBianca && !showTufo && (
+                    <div style={{ fontSize: "0.78rem", color: "#78716c", fontStyle: "italic" }}>
+                      Nessun evento in questo turno per i filtri selezionati.
+                    </div>
+                  )}
+                </>
+              )}
+
+              {tp.extraEvents.map((ext) => {
+                const isOptExt = Boolean(ext.isPending || ext.status === "opzione" || ext.isVerbalOption);
+                return renderSideOccupantBtn(
+                  ext,
+                  isOptExt ? `🟡 Opzione · ${ext.sottoTipo || "Evento"}` : `🟠 Extra turno · ${ext.sottoTipo || "Evento"}`
+                );
+              })}
+
+              {pagInTurno.map((vp) => {
+                const isOpt = Boolean(vp.isPending || vp.status === "opzione" || vp.isVerbalOption);
+                return renderSideOccupantBtn(
+                  vp,
+                  isOpt ? "🟡 Opzione · 🏡 Villa Pagodina" : "🏡 Villa Pagodina"
+                );
+              })}
+
+              {gardenInTurno.map((ge) => renderSideOccupantBtn(ge, "🌿 Evento in Giardino (TDA)"))}
+            </div>
+          );
+        };
+
+        return (
+          <section
+            aria-label="Dettaglio giornata per turno"
+            style={{
+              background: "#ffffff",
+              borderRadius: "20px",
+              border: "1px solid #e5ddd1",
+              padding: "1.15rem",
+              boxShadow: "0 10px 28px rgba(0,0,0,0.03)",
+              width: "100%",
+              maxWidth: "100%",
+              minWidth: 0,
+              boxSizing: "border-box",
+              display: "flex",
+              flexDirection: "column",
+              gap: "1rem",
+            }}
+          >
+            {/* Header Giorno Specifico + Date Picker & Stato Location */}
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem", borderBottom: "1px solid #f0ece4", paddingBottom: "0.9rem" }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: "0.7rem", fontWeight: 800, color: "#8c857b", textTransform: "uppercase", letterSpacing: "0.8px" }}>
+                  Vista Giorno Specifico
+                </div>
+                <h2 style={{ margin: "0.15rem 0 0", fontSize: "1.4rem", fontFamily: "Georgia, serif", color: "#1e1b18", textTransform: "capitalize" }}>
+                  {format(safeDayDate, "EEEE d MMMM yyyy", { locale: it })}
+                </h2>
+              </div>
+
+              <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => stepSelectedDay(-1, dayIso)}
+                  aria-label="Giorno precedente"
+                  title="Giorno precedente"
+                  style={{
+                    padding: "0.42rem 0.65rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d4c8b8",
+                    background: "#faf8f5",
+                    color: "#1e1b18",
+                    fontSize: "0.86rem",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  ‹
+                </button>
+                <input
+                  type="date"
+                  aria-label="Seleziona giorno specifico"
+                  value={dayIso}
+                  onChange={(e) => selectSpecificDay(e.target.value)}
+                  style={{
+                    padding: "0.4rem 0.65rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d4c8b8",
+                    background: "#ffffff",
+                    color: "#1e1b18",
+                    fontSize: "0.84rem",
+                    fontWeight: 800,
+                    fontFamily: "inherit",
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => stepSelectedDay(1, dayIso)}
+                  aria-label="Giorno successivo"
+                  title="Giorno successivo"
+                  style={{
+                    padding: "0.42rem 0.65rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d4c8b8",
+                    background: "#faf8f5",
+                    color: "#1e1b18",
+                    fontSize: "0.86rem",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  ›
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectSpecificDay(todayIsoStr)}
+                  style={{
+                    padding: "0.42rem 0.72rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d4c8b8",
+                    background: dayIso === todayIsoStr ? "#1e1b18" : "#ffffff",
+                    color: dayIso === todayIsoStr ? "#ffffff" : "#544e45",
+                    fontSize: "0.78rem",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Oggi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectSpecificDay(tomorrowIsoStr)}
+                  style={{
+                    padding: "0.42rem 0.72rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d4c8b8",
+                    background: dayIso === tomorrowIsoStr ? "#1e1b18" : "#ffffff",
+                    color: dayIso === tomorrowIsoStr ? "#ffffff" : "#544e45",
+                    fontSize: "0.78rem",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  Domani
+                </button>
+
+                {!gcalWriteEnabled ? (
+                  <a
+                    href={buildGoogleCalendarDayUrl({
+                      date: dayIso,
+                      accountEmail: gcalAccountEmail,
+                    })}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleOpenGoogleCalendar(
+                        buildGoogleCalendarDayUrl({
+                          date: dayIso,
+                          accountEmail: gcalAccountEmail,
+                        }),
+                        `📅 Aperto il ${format(safeDayDate, "dd/MM/yyyy")} su Google Calendar.`
+                      );
+                    }}
+                    style={{
+                      padding: "0.42rem 0.78rem",
+                      borderRadius: "9px",
+                      background: "#eff6ff",
+                      border: "1px solid #bfdbfe",
+                      color: "#1d4ed8",
+                      fontSize: "0.78rem",
+                      fontWeight: 800,
+                      textDecoration: "none",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    📅 Apri giorno su Google Calendar
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleChooseSlot({ iso: dayIso, formula: "esclusiva" })}
+                    style={{
+                      padding: "0.42rem 0.78rem",
+                      borderRadius: "9px",
+                      background: "#fff7ed",
+                      border: `1px solid ${TDA_CONFIRMED_BORDER}`,
+                      color: TDA_SOFT_TEXT,
+                      fontSize: "0.78rem",
+                      fontWeight: 800,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    ＋ Blocca su TDA
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Riepilogo occupazione reale delle 2 location nella data scelta */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.65rem" }}>
+              <div
+                style={{
+                  padding: "0.65rem 0.85rem",
+                  borderRadius: "12px",
+                  background: trueDayPlan.state === "saturo" ? TDA_SOFT_BG : DAY_STATE_STYLE[trueDayPlan.state].chipBg,
+                  border: `1px solid ${trueDayPlan.state === "saturo" ? TDA_CONFIRMED_BORDER : DAY_STATE_STYLE[trueDayPlan.state].chipBorder}`,
+                }}
+              >
+                <div style={{ fontSize: "0.66rem", fontWeight: 800, color: "#7c2d12", textTransform: "uppercase" }}>
+                  🍊 La Terra degli Aranci
+                </div>
+                <div style={{ fontSize: "0.84rem", fontWeight: 800, color: "#1e1b18", marginTop: "2px" }}>
+                  {trueDayPlan.tdaSummary}
+                </div>
+              </div>
+              <div
+                style={{
+                  padding: "0.65rem 0.85rem",
+                  borderRadius: "12px",
+                  background:
+                    trueDayPlan.pagodinaState === "piena" || trueDayPlan.pagodinaState === "parziale"
+                      ? PAGODINA_SOFT_BG
+                      : trueDayPlan.pagodinaState === "opzione"
+                        ? OPTION_LIGHT_BG
+                        : "#f8fafc",
+                  border: `1px solid ${trueDayPlan.pagodinaState === "libera" ? "#cbd5e1" : PAGODINA_BORDER}`,
+                }}
+              >
+                <div style={{ fontSize: "0.66rem", fontWeight: 800, color: PAGODINA_SOFT_TEXT, textTransform: "uppercase" }}>
+                  🏡 Villa Pagodina
+                </div>
+                <div style={{ fontSize: "0.84rem", fontWeight: 800, color: "#1e1b18", marginTop: "2px" }}>
+                  {trueDayPlan.pagodinaSummary}
+                </div>
+              </div>
+            </div>
+
+            {/* Quando NON è filtrato "Solo Visite", mostra prima i turni Pranzo / Cena filtrati */}
+            {!isOnlyVisits && (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))", gap: "0.85rem" }}>
+                {renderFilteredTurnoPanel("pranzo", "☀️ Pranzo", filteredDayPlan.pranzo)}
+                {renderFilteredTurnoPanel("cena", "🌙 Cena", filteredDayPlan.cena)}
+              </div>
+            )}
+
+            {/* Visite & Appuntamenti: sempre visibile con "Tutte le tipologie" o "Solo Visite" */}
+            {(activeFilter === "tutti" || activeFilter === "visita") && (
+              <div
+                style={{
+                  padding: "0.9rem 1rem",
+                  borderRadius: "14px",
+                  background: "#f8fbff",
+                  border: `1px solid ${VISIT_BORDER}`,
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.6rem",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
+                  <span style={{ fontSize: "0.86rem", fontWeight: 800, color: VISIT_TEXT, textTransform: "uppercase", letterSpacing: "0.5px" }}>
+                    🔵 Visite &amp; Appuntamenti
+                  </span>
+                  <span style={{ fontSize: "0.78rem", fontWeight: 800, color: VISIT_TEXT }}>
+                    {orderedVisits.length} {orderedVisits.length === 1 ? "visita" : "visite"}
+                  </span>
+                </div>
+                {orderedVisits.length === 0 ? (
+                  <div style={{ fontSize: "0.82rem", color: "#64748b", fontStyle: "italic" }}>
+                    Nessuna visita fissata per questo giorno con i filtri selezionati.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+                    {orderedVisits.map(renderDayVisitRow)}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Note interne solo quando sono visibili tutte le tipologie */}
+            {activeFilter === "tutti" && filteredDayPlan.internalMemos.length > 0 && (
+              <div
+                style={{
+                  padding: "0.75rem 0.9rem",
+                  borderRadius: "12px",
+                  background: "#f3f4f6",
+                  border: "1px solid #cbd5e1",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.4rem",
+                }}
+              >
+                <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#475569", textTransform: "uppercase" }}>
+                  📝 Note interne ({filteredDayPlan.internalMemos.length})
+                </span>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+                  {filteredDayPlan.internalMemos.map((memo) => (
+                    <button
+                      key={memo.id}
+                      type="button"
+                      onClick={() => handleOpenEdit(memo)}
+                      style={{
+                        background: "#ffffff",
+                        border: "1px solid #e2e8f0",
+                        borderRadius: "8px",
+                        padding: "0.42rem 0.65rem",
+                        fontSize: "0.78rem",
+                        fontWeight: 600,
+                        color: "#334155",
+                        textAlign: "left",
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {memo.ora && memo.ora !== "Intera giornata" ? `${memo.ora} · ` : ""}{memo.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* MODALE DETTAGLIO & MODIFICA */}
       {selectedEvent && editForm && (() => {

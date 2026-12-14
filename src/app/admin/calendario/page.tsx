@@ -33,10 +33,18 @@ function attachClient(store: ReturnType<typeof getStore>, quote: any): any {
 export default async function CalendarioPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ month?: string; gcal_error?: string; gcal_connected?: string }>;
+  searchParams?: Promise<{ month?: string; view?: string; date?: string; gcal_error?: string; gcal_connected?: string }>;
 }) {
   const params = searchParams ? await searchParams : {};
-  const initialMonth = params?.month || undefined;
+  const initialDate =
+    params?.date && /^\d{4}-\d{2}-\d{2}$/.test(String(params.date).trim())
+      ? String(params.date).trim()
+      : undefined;
+  const initialView =
+    params?.view === "matrice" || params?.view === "giorno" || params?.view === "griglia"
+      ? params.view
+      : undefined;
+  const initialMonth = params?.month || (initialDate ? initialDate.slice(0, 7) : undefined);
   await hydrateStoreFromCloud();
 
   let gcalBannerMessage: string | undefined = undefined;
@@ -263,6 +271,10 @@ export default async function CalendarioPage({
     })
     .sort((a, b) => `${a.nome} ${a.cognome}`.localeCompare(`${b.nome} ${b.cognome}`));
 
+  const localAppointments = (Array.isArray(store.appointments) ? store.appointments : []).filter(
+    (a) => a && a.stato !== "annullato" && Boolean(a.dataAppuntamento)
+  );
+
   return (
     <CalendarioClient
       quotes={quotes}
@@ -270,6 +282,9 @@ export default async function CalendarioPage({
       pendingContracts={pendingContracts}
       quickOptions={getQuickCalendarOptionsLocal()}
       initialMonth={initialMonth}
+      initialView={initialView}
+      initialDate={initialDate}
+      localAppointments={localAppointments}
       gcalEvents={gcalEvents}
       gcalAuth={gcalAuth}
       gcalAnomalies={gcalAnomalies}

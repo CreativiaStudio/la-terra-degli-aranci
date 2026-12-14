@@ -229,9 +229,17 @@ test("Maria Antonietta Ferraioli Scad opzione variants stay timeline_only + Admi
   );
   assert.match(layoutSrc, /navigatingHref/);
   assert.match(layoutSrc, /pendingNavItem/);
+  assert.doesNotMatch(layoutSrc, /Regia Appuntamenti/);
+  const authSrc = fs.readFileSync(path.join(process.cwd(), "src/lib/auth.ts"), "utf8");
+  assert.match(authSrc, /defaultRedirect:\s*"\/admin\/calendario"/);
+  const notifSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/admin/notificationsAction.ts"),
+    "utf8"
+  );
+  assert.match(notifSrc, /\/admin\/calendario\?view=giorno/);
 });
 
-test("CalendarioClient shows all events without + altri truncation, split Pranzo/Cena/Visite panel, distinct colors & saturation rules", () => {
+test("CalendarioClient shows all events without + altri truncation, 3-tab Mese/Matrice/Giorno switcher, split Pranzo/Cena/Visite & distinct colors", () => {
   const calSrc = fs.readFileSync(
     path.join(process.cwd(), "src/app/admin/calendario/CalendarioClient.tsx"),
     "utf8"
@@ -244,21 +252,26 @@ test("CalendarioClient shows all events without + altri truncation, split Pranzo
   // Nessun troncamento "+ altri N eventi"
   assert.doesNotMatch(calSrc, /dayEventsFiltered\.slice\(/);
   assert.doesNotMatch(calSrc, /\+ altri \{dayEventsFiltered\.length/);
-  // Pannello laterale giorno diviso per Pranzo / Cena / Visite con stato separato TDA & Pagodina
+  // Vista Giorno Specifico divisa per Pranzo / Cena / Visite con stato separato TDA & Pagodina
   assert.match(calSrc, /aria-label="Dettaglio giornata per turno"/);
   assert.match(calSrc, /☀️ Pranzo/);
   assert.match(calSrc, /🌙 Cena/);
   assert.match(calSrc, /🔵 Visite &amp; Appuntamenti/);
   assert.match(calSrc, /pagodinaSummary/);
   assert.match(calSrc, /tdaFullDayExclusive/);
+  assert.match(calSrc, /localAppointments/);
   // Soglia 16:00 per turno Cena + esclusione promemoria amministrativi
   assert.match(calSrc, /hourNum >= 16/);
   assert.match(calSrc, /ADMIN_MEMO_NOISE_RE/);
-  // Slide-over Drawer su click giorno (griglia mensile sempre full-width, zero split permanente)
-  assert.match(calSrc, /dayDrawerOpen/);
-  assert.match(calSrc, /Dettaglio Giorno/);
+  // Switcher a 3 tab (Mese / Matrice Spazi / Giorno) senza Dettaglio Giorno drawer nè Verifica Data
+  assert.match(calSrc, /📅 Mese/);
+  assert.match(calSrc, /🏢 Matrice Spazi/);
+  assert.match(calSrc, /📆 Giorno/);
+  assert.match(calSrc, /viewMode === "giorno"/);
+  assert.doesNotMatch(calSrc, /dayDrawerOpen/);
+  assert.doesNotMatch(calSrc, /Dettaglio Giorno/);
+  assert.doesNotMatch(calSrc, /Verifica Data/);
   assert.doesNotMatch(calSrc, /tda-cal-split/);
-  assert.match(calSrc, /zIndex:\s*600/);
   // Pallino rotondo arancione (TDA) vs verde (Villa Pagodina) davanti alle visite blu
   assert.match(calSrc, /data-visit-location=\{isVP \? "villa_pagodina" : "laterradegliaranci"\}/);
   assert.match(calSrc, /background:\s*isVP \? PAGODINA_BG : TDA_CONFIRMED_BG/);

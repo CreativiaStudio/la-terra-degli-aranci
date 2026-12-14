@@ -522,6 +522,8 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
       .map((part) => String(part || "").trim())
       .filter(Boolean)
       .join(" ");
+    const rawApptDate = String(appointment.dataAppuntamento || "").trim().slice(0, 10);
+    const apptDateParam = /^\d{4}-\d{2}-\d{2}$/.test(rawApptDate) ? `&date=${rawApptDate}` : "";
 
     notifications.push({
       id: `appointment:${appointment.id}`,
@@ -529,7 +531,7 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
       titolo: "Appuntamento da confermare",
       messaggio: `${name}${when ? ` — visita ${when}` : ""}`,
       data: String(appointment.created_at || appointment.dataOra || ""),
-      link: "/admin",
+      link: `/admin/calendario?view=giorno${apptDateParam}`,
       badgeLabel: appointment.tipo === "wedding" ? "Wedding" : "Privato",
       badgeColor: "#1d4ed8",
       badgeBg: "#dbeafe",

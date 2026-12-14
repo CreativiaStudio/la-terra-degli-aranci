@@ -45,7 +45,7 @@ export const PREDEFINED_USERS: Record<string, PredefinedUser> = {
     displayName: "Roberto Sola & Rosaria Iovino",
     badge: "Direzione",
     description: "Direzione Generale, Fisco Banqueting 60/40 & Approvazione Blog",
-    defaultRedirect: "/admin",
+    defaultRedirect: "/admin/calendario",
   },
   segreteria: {
     username: "segreteria",
@@ -129,7 +129,7 @@ export function authenticateCredentials(
 export function getHomeUrlForRole(role: UserRole, clientId?: string): string {
   switch (role) {
     case "admin":
-      return "/admin";
+      return "/admin/calendario";
     case "segreteria":
       return "/segreteria";
     case "planner":
