@@ -3,7 +3,7 @@ import { renderToStream } from "@react-pdf/renderer";
 import path from "path";
 import fs from "fs";
 import { AddendumPdfTemplate } from "./AddendumPdfTemplate";
-import { uploadPdfToR2 } from "@/lib/r2";
+import { saveEncryptedDocumentToVault } from "@/lib/documentVault";
 
 const imageBase64Cache = new Map<string, string | null>();
 
@@ -24,6 +24,8 @@ function getBase64Image(filePath: string) {
 }
 
 interface GenerateAddendumParams {
+  changeId: string;
+  quoteId: string;
   tipoContratto: 'wedding' | 'eventi';
   quoteRef: string;
   clientName: string;
@@ -60,9 +62,21 @@ export async function generateAddendumPdf(params: GenerateAddendumParams): Promi
   const pdfBuffer = Buffer.concat(chunks);
 
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const safeName = (params.clientName || 'Cliente').replace(/\s+/g, '-');
-  const folder = params.tipoContratto === 'wedding' ? 'wedding' : 'eventi';
-  const fileName = `contratti/addenda/${folder}/${timestamp}_${safeName}.pdf`;
+  const safeName = (params.clientName || 'Cliente').replace(/[^a-zA-Z0-9._-]+/g, '-');
+  const fileName = `addendum_${timestamp}_${safeName}.pdf`;
 
-  return uploadPdfToR2(pdfBuffer, fileName);
+  const vaultRes = await saveEncryptedDocumentToVault({
+    kind: "addendum_pdf",
+    id: params.changeId,
+    fileName,
+    contentType: "application/pdf",
+    buffer: pdfBuffer,
+    gdriveSubfolder: "Addenda",
+  });
+
+  if (!vaultRes.ok) {
+    throw new Error(vaultRes.error || "Salvataggio PDF addendum fallito");
+  }
+
+  return `/api/pdf/${encodeURIComponent(params.quoteId)}?addendum=${encodeURIComponent(params.changeId)}`;
 }

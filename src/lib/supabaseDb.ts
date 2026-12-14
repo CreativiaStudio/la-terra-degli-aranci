@@ -88,18 +88,29 @@ const readCache = new Map<string, { data: any; ts: number }>();
 const readInFlight = new Map<string, Promise<any>>();
 
 type SupabaseFactory = () => any;
-let customSupabaseFactory: SupabaseFactory | null = null;
+const TEST_SB_FACTORY_SYMBOL = "__tda_test_supabase_factory__";
+const TEST_SB_CAPS_SYMBOL = "__tda_test_supabase_caps__";
+
+function getTestFactory(): SupabaseFactory | null {
+  return (globalThis as any)[TEST_SB_FACTORY_SYMBOL] || null;
+}
+
+function getTestCaps(): SupabaseSchemaCapabilities | null {
+  return (globalThis as any)[TEST_SB_CAPS_SYMBOL] || null;
+}
 
 /** Solo per test unitari deterministici senza chiamate di rete esterne. */
 export function setSupabaseClientFactoryForTest(factory: SupabaseFactory | null): void {
-  customSupabaseFactory = factory;
+  (globalThis as any)[TEST_SB_FACTORY_SYMBOL] = factory || null;
   invalidateSupabaseDbCache();
   capabilitiesCache = null;
   capabilitiesInFlight = null;
 }
 
 export function setSupabaseSchemaCapabilitiesForTest(caps: SupabaseSchemaCapabilities | null): void {
-  capabilitiesCache = caps;
+  const normalized = caps ? { ...caps, checkedAt: caps.checkedAt || Date.now() } : null;
+  (globalThis as any)[TEST_SB_CAPS_SYMBOL] = normalized;
+  capabilitiesCache = normalized;
 }
 
 export function resetSupabaseDbCachesForTest(): void {
@@ -109,7 +120,8 @@ export function resetSupabaseDbCachesForTest(): void {
 }
 
 function getClient() {
-  return customSupabaseFactory ? customSupabaseFactory() : getServiceSupabase();
+  const factory = getTestFactory();
+  return factory ? factory() : getServiceSupabase();
 }
 
 export type SupabaseCacheScope =
@@ -133,7 +145,7 @@ export function invalidateSupabaseDbCache(scope?: SupabaseCacheScope): void {
 }
 
 export function isSupabasePrimaryEnabled(): boolean {
-  if (customSupabaseFactory) return true;
+  if (getTestFactory()) return true;
   if (
     process.env.TDA_LOCAL_ONLY === "1" ||
     process.env.TDA_GCAL_LOCAL_ONLY === "1" ||
@@ -266,6 +278,9 @@ export async function probeSupabaseRelationalSchema(force = false): Promise<Supa
   };
 
   if (!isSupabasePrimaryEnabled()) return emptyCaps;
+
+  const overrideCaps = getTestCaps();
+  if (!force && overrideCaps) return overrideCaps;
 
   const now = Date.now();
   if (!force && capabilitiesCache && now - capabilitiesCache.checkedAt < CAPABILITY_TTL_MS) {
@@ -1759,5 +1774,48 @@ export async function writeMetaPayloadToSupabase(
     return { ok: true };
   } catch (err: any) {
     return { ok: false, error: err?.message || "meta_write_failed" };
+  }
+}
+
+export async function listMetaPayloadsByPrefixFromSupabase<T = Record<string, any>>(
+  prefix: string
+): Promise<Array<{ key: string; payload: T; updated_at?: string }>> {
+  if (!prefix || !isSupabasePrimaryEnabled()) return [];
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return [];
+  try {
+    const supabase = getClient();
+    const { data, error } = await supabase
+      .from("gcal_sync_meta")
+      .select("key,payload,updated_at")
+      .like("key", `${prefix}%`)
+      .order("updated_at", { ascending: true })
+      .limit(100);
+    if (error || !Array.isArray(data)) return [];
+    return data.map((row: any) => ({
+      key: String(row.key),
+      payload: row.payload as T,
+      updated_at: row.updated_at ? String(row.updated_at) : undefined,
+    }));
+  } catch (err: any) {
+    console.warn(`[supabaseDb] Avviso lista meta '${prefix}':`, err?.message || err);
+    return [];
+  }
+}
+
+export async function deleteMetaPayloadFromSupabase(
+  key: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!key || !isSupabasePrimaryEnabled()) return { ok: true };
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return { ok: false, error: "gcal_sync_meta_unavailable" };
+  try {
+    const supabase = getClient();
+    const { error } = await supabase.from("gcal_sync_meta").delete().eq("key", key);
+    if (error) return { ok: false, error: error.message };
+    invalidateSupabaseDbCache("gcal_sync_meta");
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || "meta_delete_failed" };
   }
 }

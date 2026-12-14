@@ -143,12 +143,32 @@ export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{
     }
 
     // 2. Backup cifrato AES-256-GCM GDPR su Cloudflare R2
-    // Esclude il catalogo statico pesante e gli eventi GCal (già cifrati in gcal/sync_state.enc.json)
+    // Esclude il catalogo statico pesante, gli eventi GCal (già cifrati in gcal/sync_state.enc.json)
+    // e i base64 delle firme quando il documento firmato è già blindato in archivio/contratti/*.
     const {
       services_catalog: _ignoredCatalog,
       google_calendar_events: _ignoredGcalEvents,
-      ...lightweightStore
+      ...rawStore
     } = store as any;
+
+    const stripSignatureIfVaulted = (list: any[]) =>
+      Array.isArray(list)
+        ? list.map((rec) => {
+            if (!rec || (!rec.r2_raw_key && !rec.vault_storage)) return rec;
+            const { firma_disegnata: _f1, firma_disegnata_clausole: _f2, ...compact } = rec;
+            return compact;
+          })
+        : [];
+
+    const lightweightStore = {
+      ...rawStore,
+      ...(Array.isArray(rawStore.signed_contracts)
+        ? { signed_contracts: stripSignatureIfVaulted(rawStore.signed_contracts) }
+        : {}),
+      ...(Array.isArray(rawStore.final_contracts)
+        ? { final_contracts: stripSignatureIfVaulted(rawStore.final_contracts) }
+        : {}),
+    };
 
     const envelope = encryptVaultJson({
       ...lightweightStore,

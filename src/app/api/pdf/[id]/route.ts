@@ -4,6 +4,7 @@ import { renderToStream } from "@react-pdf/renderer";
 import { ContractPdfTemplate } from "@/lib/pdf/ContractPdfTemplate";
 import { getQuotesFast } from "@/lib/dataHelper";
 import { listPdfsInR2 } from "@/lib/r2";
+import { readEncryptedDocumentFromVault, readRawR2ObjectBuffer } from "@/lib/documentVault";
 import { getSignedContractLocal } from "@/lib/localDb";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import { verifyClientSessionToken } from "@/lib/magicLinkAuth";
@@ -24,8 +25,39 @@ const getBase64Image = (filePath: string) => {
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await params;
+
+    // Verifica autorizzazione sessione staff/admin o cliente
+    const staffCookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+    const staffSession = staffCookie ? await verifySessionToken(staffCookie) : null;
+    const clientCookie = req.cookies.get("tda_client_session")?.value;
+    const clientSession = clientCookie ? verifyClientSessionToken(clientCookie) : null;
+    const isAdmin = staffSession?.role === "admin";
+
+    // Streaming protetto per PDF legacy su R2 (solo Admin, mai redirect verso URL pubblici)
+    const legacyKey = req.nextUrl.searchParams.get("legacyKey")?.trim();
+    if (legacyKey) {
+      if (!isAdmin) {
+        return NextResponse.json({ error: "Accesso non autorizzato" }, { status: 403 });
+      }
+      if (!legacyKey.startsWith("contratti/") || legacyKey.includes("..") || legacyKey.includes("\\")) {
+        return NextResponse.json({ error: "Chiave documento non valida" }, { status: 400 });
+      }
+      const legacyBuf = await readRawR2ObjectBuffer(legacyKey);
+      if (!legacyBuf) {
+        return NextResponse.json({ error: "Documento legacy non trovato" }, { status: 404 });
+      }
+      return new NextResponse(new Uint8Array(legacyBuf), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `inline; filename="contratto_archiviato.pdf"`,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
     const quotes = await getQuotesFast();
-    
+
     // Cerca il preventivo corrispondente
     const matchingQuote = quotes.find(
       q => q.id.toLowerCase().startsWith(id.toLowerCase()) || q.client_id === id
@@ -35,23 +67,64 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       return NextResponse.json({ error: "Preventivo non trovato" }, { status: 404 });
     }
 
-    // Verifica autorizzazione: admin o cliente titolare del preventivo
-    const staffCookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-    const staffSession = staffCookie ? await verifySessionToken(staffCookie) : null;
-    const clientCookie = req.cookies.get("tda_client_session")?.value;
-    const clientSession = clientCookie ? verifyClientSessionToken(clientCookie) : null;
-    const isAdmin = staffSession?.role === "admin";
-    const isOwner = clientSession?.clientId === matchingQuote.client_id || (matchingQuote.clients?.email && clientSession?.email?.toLowerCase() === matchingQuote.clients.email.toLowerCase());
+    const isOwner =
+      clientSession?.clientId === matchingQuote.client_id ||
+      (matchingQuote.clients?.email &&
+        clientSession?.email?.toLowerCase() === matchingQuote.clients.email.toLowerCase());
 
     if (!isAdmin && !isOwner) {
       return NextResponse.json({ error: "Accesso non autorizzato" }, { status: 403 });
     }
 
     const client = matchingQuote.clients || { nome: "Cliente", cognome: "TDA" };
+
+    // Streaming Addendum B cifrato su R2
+    const addendumId = req.nextUrl.searchParams.get("addendum")?.trim();
+    if (addendumId) {
+      const addRes = await readEncryptedDocumentFromVault({
+        kind: "addendum_pdf",
+        id: addendumId,
+      });
+      if (!addRes.found || !addRes.buffer) {
+        return NextResponse.json({ error: "Addendum non trovato" }, { status: 404 });
+      }
+      return new NextResponse(new Uint8Array(addRes.buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `inline; filename="addendum_${client.cognome || "tda"}.pdf"`,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
+    // 1. Legge il PDF contrattuale cifrato AES-256-GCM da R2 (o auto-recupero da outbox Supabase)
+    const quoteFullId = String(matchingQuote.id);
+    let vaultPdf = await readEncryptedDocumentFromVault({
+      kind: "contract_pdf",
+      id: quoteFullId,
+    });
+    if (!vaultPdf.found && id !== quoteFullId) {
+      vaultPdf = await readEncryptedDocumentFromVault({
+        kind: "contract_pdf",
+        id,
+      });
+    }
+    if (vaultPdf.found && vaultPdf.buffer) {
+      return new NextResponse(new Uint8Array(vaultPdf.buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": `inline; filename="contratto_firmato_${client.cognome || "tda"}.pdf"`,
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
     const nomeRaw = (client.nome || "").toLowerCase().replace(/[^a-z0-9]/g, "");
     const cognomeRaw = (client.cognome || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-    // Cerca se esiste già un PDF salvato su R2
+    // 2. Retrocompatibilità: streaming server-side di eventuali vecchi PDF già su R2 (senza redirect pubblico)
     const signedPdfs = await Promise.all([
       listPdfsInR2("contratti/wedding/"),
       listPdfsInR2("contratti/eventi/")
@@ -64,12 +137,26 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       return Boolean(nomeRaw && cognomeRaw && keyLower.includes(nomeRaw) && keyLower.includes(cognomeRaw));
     });
 
-    if (matchedPdf?.url) {
-      return NextResponse.redirect(matchedPdf.url);
+    if (matchedPdf?.key) {
+      const rawBuf = await readRawR2ObjectBuffer(matchedPdf.key);
+      if (rawBuf) {
+        return new NextResponse(new Uint8Array(rawBuf), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition": `inline; filename="contratto_firmato_${client.cognome || "tda"}.pdf"`,
+            "Cache-Control": "private, no-store",
+          },
+        });
+      }
     }
 
-    // Cerca se abbiamo il payload contrattuale completo memorizzato nel DB locale
-    const savedContract = getSignedContractLocal(id);
+    // 3. Fallback rigenerazione PDF dal JSON firmato cifrato su R2 (contract_raw) o dallo store locale
+    const vaultRaw = await readEncryptedDocumentFromVault<any>({
+      kind: "contract_raw",
+      id: quoteFullId,
+    }).catch(() => ({ found: false as const }));
+    const savedContract = (vaultRaw.found && vaultRaw.json ? vaultRaw.json : null) || getSignedContractLocal(id);
     const contractData = savedContract?.datiCliente || {
       tipo_cliente: 'privato',
       nome: client.nome || 'Sposo',

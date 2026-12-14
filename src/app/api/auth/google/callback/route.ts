@@ -16,9 +16,14 @@ export async function GET(req: NextRequest) {
   const returnedState = searchParams.get("state") || "";
   const expectedState = req.cookies.get("tda_gcal_oauth_state")?.value || "";
 
+  const rawReturnTo = req.cookies.get("tda_gcal_return_to")?.value || "";
+  const safeReturnTo =
+    rawReturnTo.startsWith("/admin/") && !rawReturnTo.includes("://") ? rawReturnTo : "";
+
   const clearCookieAndRedirect = (targetPath: string) => {
     const res = NextResponse.redirect(new URL(targetPath, req.url));
     res.cookies.delete("tda_gcal_oauth_state");
+    res.cookies.delete("tda_gcal_return_to");
     return res;
   };
 
@@ -66,11 +71,17 @@ export async function GET(req: NextRequest) {
       access_token?: string;
       refresh_token?: string;
       expires_in?: number;
+      scope?: string;
     };
 
     const prevAuth = await getGCalAuthCloud().catch(() => ({ connected: false as const }));
     const refreshToken =
       tokenData.refresh_token || ("refresh_token" in prevAuth ? prevAuth.refresh_token : undefined);
+    const grantedScope =
+      tokenData.scope || ("scope" in prevAuth ? prevAuth.scope : undefined);
+    const hasDriveScope =
+      String(tokenData.scope || "").includes("/auth/drive") ||
+      ("gdrive_enabled" in prevAuth && Boolean(prevAuth.gdrive_enabled));
 
     if (!refreshToken) {
       return clearCookieAndRedirect("/admin/calendario?gcal_error=missing_refresh_token");
@@ -112,6 +123,10 @@ export async function GET(req: NextRequest) {
       calendar_id: primaryCal?.id || "primary",
       selected_calendars: calendars,
       webhook_token: webhookToken,
+      scope: grantedScope,
+      gdrive_enabled: hasDriveScope,
+      gdrive_root_folder_id:
+        "gdrive_root_folder_id" in prevAuth ? prevAuth.gdrive_root_folder_id : undefined,
     });
 
     // Primo sync immediato per importare tutti gli eventi e clienti
@@ -128,6 +143,10 @@ export async function GET(req: NextRequest) {
       console.warn("Registrazione webhook push Google Calendar non riuscita:", watchErr);
     }
 
+    if (safeReturnTo) {
+      const sep = safeReturnTo.includes("?") ? "&" : "?";
+      return clearCookieAndRedirect(`${safeReturnTo}${sep}gdrive_connected=1`);
+    }
     return clearCookieAndRedirect("/admin/calendario?gcal_connected=1");
   } catch (err: any) {
     console.error("Errore OAuth callback Google:", err);

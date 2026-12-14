@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import React from "react";
 import { renderToStream } from "@react-pdf/renderer";
 import { ContractPdfTemplate } from "@/lib/pdf/ContractPdfTemplate";
-import { uploadPdfToR2, uploadJsonToR2 } from "@/lib/r2";
+import { saveEncryptedDocumentToVault } from "@/lib/documentVault";
 import { getServiceSupabase } from "@/lib/supabase";
 import { updateQuoteStatusLocalByPrefix, saveSignedContractLocal, freezeInstallmentsLocalByPrefix, getFinalContractByQuoteLocal, getAllQuotesLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
@@ -109,16 +109,22 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // BACKUP IMMEDIATO IN BACKGROUND: Salviamo il payload grezzo su R2 senza bloccare la generazione PDF
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const safeName = `${body.datiCliente?.nome || 'Anon'}-${body.datiCliente?.cognome || 'Anon'}`.replace(/\s+/g, '-');
-    const folder = body.tipoContratto === 'wedding' ? 'wedding' : 'eventi';
-    
-    const jsonFileName = `contratti/backups/raw/${folder}/${timestamp}_${safeName}.json`;
-    uploadJsonToR2(body, jsonFileName).catch(backupErr => {
-      console.error("Errore salvataggio backup JSON:", backupErr);
+    const safeName = `${body.datiCliente?.nome || 'Anon'}-${body.datiCliente?.cognome || 'Anon'}`.replace(/[^a-zA-Z0-9._-]+/g, '-');
+    const docId = String(matchingQuote?.id || body.preventivo || `${timestamp}_${safeName}`).trim();
+    const gdriveSubfolder =
+      body.tipoContratto === 'wedding' ? 'Contratti Wedding' : 'Contratti Eventi';
+
+    // 1. Archiviazione cifrata AES-256-GCM del payload firmato (R2 + fallback outbox temporanea Supabase)
+    const rawVaultRes = await saveEncryptedDocumentToVault({
+      kind: 'contract_raw',
+      id: docId,
+      fileName: `${timestamp}_${safeName}.json`,
+      contentType: 'application/json',
+      jsonPayload: body,
+      skipGDrive: true,
     });
-    
+
     const logoSimboloPath = getBase64Image(path.join(process.cwd(), "public", "tda-simbolo.png"));
     const logoRightPath = getBase64Image(path.join(process.cwd(), "public", "logo-testo.png"));
     const firmaRobertoPath = getBase64Image(path.join(process.cwd(), "public", "firma-roberto.png"));
@@ -148,27 +154,38 @@ export async function POST(req: NextRequest) {
     }
     const pdfBuffer = Buffer.concat(chunks);
 
-    // Genera il nome file in base alla data e al nome cliente
-    const fileName = `contratti/${folder}/${timestamp}_${safeName}.pdf`;
+    // 2. Archiviazione cifrata AES-256-GCM del PDF firmato (R2 primario + doppio backup Google Drive + outbox temporanea se R2 giù)
+    const pdfVaultRes = await saveEncryptedDocumentToVault({
+      kind: 'contract_pdf',
+      id: docId,
+      fileName: `${timestamp}_${safeName}.pdf`,
+      contentType: 'application/pdf',
+      buffer: pdfBuffer,
+      gdriveSubfolder,
+    });
 
-    // Carica direttamente su Cloudflare R2.
-    // In produzione (Vercel) un disallineamento della chiave segreta R2 provoca
-    // `SignatureDoesNotMatch`: l'upload NON deve far fallire l'intera API.
-    // In tal caso usiamo un URL di fallback e proseguiamo comunque con firma,
-    // salvataggio locale e aggiornamento stato (il contratto deve salvarsi sempre).
-    let fileUrl = "";
-    try {
-      fileUrl = await uploadPdfToR2(pdfBuffer, fileName);
-    } catch (r2Err: any) {
-      console.error("[generate-pdf] Errore upload R2:", r2Err?.message || r2Err);
-      // Fallback: URL pubblico deterministico sul bucket R2 (fileUrl di emergenza)
-      fileUrl = `https://pub-ace85c0d97114c1a980199bf8afb379b.r2.dev/${fileName}`;
+    if (!pdfVaultRes.ok) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            pdfVaultRes.error ||
+            "Archivio cloud temporaneamente non raggiungibile. Riprova tra qualche istante.",
+        },
+        { status: 503 }
+      );
     }
 
-    // Salva l'anagrafica completa ed i dati contrattuali firmati dal cliente nel DB locale
+    const fileUrl = `/api/pdf/${encodeURIComponent(docId)}`;
+
+    // Salva l'anagrafica completa ed i dati contrattuali firmati dal cliente nel DB locale (con riferimenti cifrati R2)
     saveSignedContractLocal({
       ...body,
       pdf_url: fileUrl,
+      r2_pdf_key: pdfVaultRes.r2Key,
+      r2_raw_key: rawVaultRes.r2Key,
+      pdf_sha256: pdfVaultRes.sha256,
+      vault_storage: pdfVaultRes.storage,
       signed_at: new Date().toISOString(),
       firmato_cliente_at: new Date().toISOString(),
       status: "in_attesa_controfirma",

@@ -105,6 +105,10 @@ export function saveContractToVault(
   source = 'unknown'
 ): ContractVaultResult {
   const savedAt = new Date().toISOString();
+  // Su Vercel il filesystem locale è effimero: i documenti vivono esclusivamente su R2 + Google Drive.
+  if (process.env.VERCEL === '1') {
+    return { success: true, savedAt };
+  }
   try {
     const dir = ensureVaultDir();
     const id = sanitizeQuoteId(quoteId);

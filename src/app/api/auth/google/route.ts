@@ -17,9 +17,14 @@ export async function GET(req: NextRequest) {
 
   const scopes = [
     "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/userinfo.email",
     "openid",
   ].join(" ");
+
+  const rawReturnTo = req.nextUrl.searchParams.get("return_to") || "";
+  const safeReturnTo =
+    rawReturnTo.startsWith("/admin/") && !rawReturnTo.includes("://") ? rawReturnTo : "";
 
   const state = crypto.randomBytes(24).toString("hex");
 
@@ -41,5 +46,14 @@ export async function GET(req: NextRequest) {
     maxAge: 600,
     path: "/",
   });
+  if (safeReturnTo) {
+    response.cookies.set("tda_gcal_return_to", safeReturnTo, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: origin.startsWith("https://"),
+      maxAge: 600,
+      path: "/",
+    });
+  }
   return response;
 }

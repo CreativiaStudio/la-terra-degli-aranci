@@ -1,0 +1,429 @@
+import test, { after, before, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  backupLocalDatabases,
+  loadModule,
+  mockR2,
+  projectRoot,
+  restoreLocalDatabases,
+  setS3MockActive,
+} from "./test-helper.mjs";
+
+const sbDb = loadModule("src/lib/supabaseDb.ts");
+const gcalCloud = loadModule("src/lib/gcalCloudStore.ts");
+const gdrive = loadModule("src/lib/gdriveBackup.ts");
+const vault = loadModule("src/lib/documentVault.ts");
+
+function readSource(relPath) {
+  return fs.readFileSync(path.join(projectRoot, relPath), "utf8");
+}
+
+function createMetaSupabaseMock(options = {}) {
+  const state = {
+    failAll: Boolean(options.failAll),
+    metaRows: new Map(),
+  };
+
+  const factory = () => ({
+    from(table) {
+      let mode = "select";
+      let eqFilter = null;
+      let likeFilter = null;
+      let orderAsc = true;
+      let limitVal = 100;
+      let upsertRow = null;
+
+      const exec = async () => {
+        if (state.failAll) {
+          return { data: null, error: { message: "MOCK_SUPABASE_OFFLINE" }, status: 503 };
+        }
+        if (table !== "gcal_sync_meta") {
+          return { data: [], error: null, status: 200 };
+        }
+
+        if (mode === "upsert") {
+          const k = String(upsertRow?.key || "");
+          if (k) {
+            state.metaRows.set(k, {
+              key: k,
+              payload: upsertRow.payload,
+              updated_at: upsertRow.updated_at || new Date().toISOString(),
+            });
+          }
+          return { data: [upsertRow], error: null, status: 200 };
+        }
+
+        if (mode === "delete") {
+          if (eqFilter?.col === "key") {
+            state.metaRows.delete(String(eqFilter.val));
+          }
+          return { data: [], error: null, status: 200 };
+        }
+
+        let rows = Array.from(state.metaRows.values());
+        if (eqFilter?.col === "key") {
+          rows = rows.filter((r) => r.key === String(eqFilter.val));
+        }
+        if (likeFilter?.col === "key") {
+          const prefix = String(likeFilter.pattern || "").replace(/%$/, "");
+          rows = rows.filter((r) => r.key.startsWith(prefix));
+        }
+        rows.sort((a, b) =>
+          orderAsc
+            ? String(a.updated_at).localeCompare(String(b.updated_at))
+            : String(b.updated_at).localeCompare(String(a.updated_at))
+        );
+        if (limitVal > 0) rows = rows.slice(0, limitVal);
+        return { data: rows, error: null, status: 200 };
+      };
+
+      const chain = {
+        select() {
+          mode = "select";
+          return chain;
+        },
+        upsert(row) {
+          mode = "upsert";
+          upsertRow = row;
+          return chain;
+        },
+        delete() {
+          mode = "delete";
+          return chain;
+        },
+        eq(col, val) {
+          eqFilter = { col, val };
+          return chain;
+        },
+        like(col, pattern) {
+          likeFilter = { col, pattern };
+          return chain;
+        },
+        order(_col, opts) {
+          orderAsc = opts?.ascending !== false;
+          return chain;
+        },
+        limit(n) {
+          limitVal = n;
+          return chain;
+        },
+        async maybeSingle() {
+          const res = await exec();
+          if (res.error) return res;
+          return { data: res.data[0] || null, error: null, status: 200 };
+        },
+        then(resolve, reject) {
+          return exec().then(resolve, reject);
+        },
+      };
+      return chain;
+    },
+  });
+
+  return { state, factory };
+}
+
+const originalFetch = globalThis.fetch;
+const originalFolderEnv = process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID;
+const originalLocalOnlyEnv = process.env.TDA_LOCAL_ONLY;
+
+before(() => {
+  backupLocalDatabases();
+  delete process.env.TDA_LOCAL_ONLY;
+});
+
+beforeEach(() => {
+  mockR2.reset();
+  setS3MockActive(true);
+  gdrive.clearGDriveBackupCacheForTest();
+  globalThis.fetch = originalFetch;
+});
+
+after(() => {
+  globalThis.fetch = originalFetch;
+  sbDb.setSupabaseClientFactoryForTest(null);
+  sbDb.setSupabaseSchemaCapabilitiesForTest(null);
+  sbDb.resetSupabaseDbCachesForTest();
+  mockR2.reset();
+  setS3MockActive(false);
+  if (originalFolderEnv === undefined) delete process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID;
+  else process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID = originalFolderEnv;
+  if (originalLocalOnlyEnv === undefined) delete process.env.TDA_LOCAL_ONLY;
+  else process.env.TDA_LOCAL_ONLY = originalLocalOnlyEnv;
+  restoreLocalDatabases();
+});
+
+test("AES-256-GCM binario: cifra/decifra Buffer PDF esatto e rileva manomissione", () => {
+  const samplePdf = Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF", "utf8");
+  const env = vault.encryptVaultBuffer(samplePdf, {
+    contentType: "application/pdf",
+    fileName: "contratto_test.pdf",
+  });
+
+  assert.equal(env.alg, "aes-256-gcm");
+  assert.equal(env.v, 1);
+  assert.equal(env.fileName, undefined, "Nessun nome file/PII in chiaro fuori dal ciphertext");
+  assert.ok(!env.ct.includes("Catalog"), "Il payload su R2 non deve mai essere leggibile in chiaro");
+
+  const dec = vault.decryptVaultBuffer(env);
+  assert.deepEqual(dec.buffer, samplePdf);
+  assert.equal(dec.contentType, "application/pdf");
+
+  const tampered = { ...env, ct: Buffer.from("tampered").toString("base64") };
+  assert.throws(() => vault.decryptVaultBuffer(tampered));
+});
+
+test("Regime normale R2 online: salva cifrato su R2 con ZERO righe lasciate su Supabase", async () => {
+  const sb = createMetaSupabaseMock();
+  sbDb.setSupabaseClientFactoryForTest(sb.factory);
+  sbDb.setSupabaseSchemaCapabilitiesForTest({ online: true, hasGCalSyncMetaTable: true });
+  await gcalCloud.saveGCalAuthCloud({ connected: false });
+
+  const pdfBytes = Buffer.from("%PDF-1.7 test contratto matrimonio Carmine & Valeria", "utf8");
+  const res = await vault.saveEncryptedDocumentToVault({
+    kind: "contract_pdf",
+    id: "quote-normale-001",
+    fileName: "Carmine-Preziosi.pdf",
+    contentType: "application/pdf",
+    buffer: pdfBytes,
+    retryDelaysMs: [0],
+    skipGDrive: true,
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.storage, "r2");
+  assert.equal(res.r2Key, "archivio/contratti/pdf/quote-normale-001.pdf.enc");
+  assert.equal(sb.state.metaRows.size, 0, "Con R2 online non va salvato nulla su Supabase");
+
+  const rawStored = mockR2.getRaw("la-terra-degli-aranci", res.r2Key);
+  assert.ok(rawStored && typeof rawStored === "string");
+  assert.ok(!rawStored.includes("Carmine"), "Su R2 il PDF deve essere cifrato AES-256-GCM");
+
+  const readRes = await vault.readEncryptedDocumentFromVault({
+    kind: "contract_pdf",
+    id: "quote-normale-001",
+  });
+  assert.equal(readRes.found, true);
+  assert.equal(readRes.source, "r2");
+  assert.deepEqual(readRes.buffer, pdfBytes);
+});
+
+test("Failover temporaneo Supabase su outage R2 + svuotamento automatico al ripristino R2", async () => {
+  const sb = createMetaSupabaseMock();
+  sbDb.setSupabaseClientFactoryForTest(sb.factory);
+  sbDb.setSupabaseSchemaCapabilitiesForTest({ online: true, hasGCalSyncMetaTable: true });
+  await gcalCloud.saveGCalAuthCloud({ connected: false });
+
+  // 1. Simula Cloudflare R2 irraggiungibile durante una firma
+  mockR2.setFailover(true, new Error("R2_TIMEOUT_SIMULATED"));
+  const contractBytes = Buffer.from("%PDF-1.7 Firma Critica Sposi", "utf8");
+
+  const parkRes = await vault.saveEncryptedDocumentToVault({
+    kind: "contract_pdf",
+    id: "quote-failover-002",
+    fileName: "Maria-Ferraioli.pdf",
+    contentType: "application/pdf",
+    buffer: contractBytes,
+    retryDelaysMs: [0, 0, 0],
+    skipGDrive: true,
+  });
+
+  assert.equal(parkRes.ok, true);
+  assert.equal(parkRes.storage, "supabase_outbox_temp");
+  assert.equal(sb.state.metaRows.size, 1, "Deve esserci 1 record temporaneo in outbox Supabase");
+
+  // 2. R2 torna online -> il cron/dashboard chiama drainPendingR2Outbox()
+  mockR2.setFailover(false);
+  const drainRes = await vault.drainPendingR2Outbox();
+
+  assert.equal(drainRes.ok, true);
+  assert.equal(drainRes.checked, 1);
+  assert.equal(drainRes.drained, 1);
+  assert.equal(drainRes.remaining, 0);
+  assert.equal(sb.state.metaRows.size, 0, "Dopo il drain Supabase deve tornare a 0 righe!");
+
+  // 3. Verifica che il PDF ora sia decifrabile direttamente da R2 bit-per-bit
+  const readRes = await vault.readEncryptedDocumentFromVault({
+    kind: "contract_pdf",
+    id: "quote-failover-002",
+  });
+  assert.equal(readRes.found, true);
+  assert.equal(readRes.source, "r2");
+  assert.deepEqual(readRes.buffer, contractBytes);
+});
+
+test("Self-healing read: lettura durante recupero sposta il file da Supabase a R2 e libera il DB", async () => {
+  const sb = createMetaSupabaseMock();
+  sbDb.setSupabaseClientFactoryForTest(sb.factory);
+  sbDb.setSupabaseSchemaCapabilitiesForTest({ online: true, hasGCalSyncMetaTable: true });
+
+  mockR2.setFailover(true);
+  const addendumBytes = Buffer.from("%PDF-1.7 Addendum B Variazione", "utf8");
+  await vault.saveEncryptedDocumentToVault({
+    kind: "addendum_pdf",
+    id: "chg-selfheal-003",
+    fileName: "Addendum-Test.pdf",
+    contentType: "application/pdf",
+    buffer: addendumBytes,
+    retryDelaysMs: [0],
+    skipGDrive: true,
+  });
+  assert.equal(sb.state.metaRows.size, 1);
+
+  // R2 torna online senza aver ancora lanciato il cron: Roberto apre il PDF e innesca self-healing
+  mockR2.setFailover(false);
+  const readRes = await vault.readEncryptedDocumentFromVault({
+    kind: "addendum_pdf",
+    id: "chg-selfheal-003",
+  });
+  assert.equal(readRes.found, true);
+  assert.equal(readRes.source, "r2");
+  assert.deepEqual(readRes.buffer, addendumBytes);
+  assert.equal(sb.state.metaRows.size, 0, "Self-healing deve eliminare subito la riga da Supabase");
+});
+
+test("Doppio blackout (R2 down + Supabase down): fallisce in modo esplicito senza falsi OK", async () => {
+  const sb = createMetaSupabaseMock({ failAll: true });
+  sbDb.setSupabaseClientFactoryForTest(sb.factory);
+  sbDb.setSupabaseSchemaCapabilitiesForTest({ online: true, hasGCalSyncMetaTable: true });
+  mockR2.setFailover(true);
+
+  const res = await vault.saveEncryptedDocumentToVault({
+    kind: "contract_pdf",
+    id: "quote-total-fail",
+    fileName: "Fail.pdf",
+    contentType: "application/pdf",
+    buffer: Buffer.from("PDF"),
+    retryDelaysMs: [0, 0],
+    skipGDrive: true,
+  });
+
+  assert.equal(res.ok, false);
+  assert.ok(res.error && res.error.length > 10);
+});
+
+test("Doppio backup Google Drive nella cartella cliente + retry puntatore leggero senza binari su Supabase", async () => {
+  const sb = createMetaSupabaseMock();
+  sbDb.setSupabaseClientFactoryForTest(sb.factory);
+  sbDb.setSupabaseSchemaCapabilitiesForTest({ online: true, hasGCalSyncMetaTable: true });
+
+  process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID = "folder_n8n_tda_root";
+  await gcalCloud.saveGCalAuthCloud({
+    connected: true,
+    email: "segreteriatda@gmail.com",
+    refresh_token: "rt_test",
+    access_token: "at_test_valid",
+    expires_at: Date.now() + 3600_000,
+    scope: "https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/drive",
+    gdrive_enabled: true,
+  });
+
+  const driveCalls = [];
+  let driveUploadStatus = 503;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    driveCalls.push({ url: urlStr, method: init.method || "GET", body: init.body });
+
+    if (urlStr.startsWith("https://www.googleapis.com/drive/v3/files?")) {
+      if (urlStr.includes("mimeType%20%3D%20'application%2Fvnd.google-apps.folder'") || urlStr.includes("mimeType+%3D")) {
+        return new Response(JSON.stringify({ files: [{ id: "subfolder_wedding_id", name: "Contratti Wedding" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      // File existence check -> not found
+      return new Response(JSON.stringify({ files: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    if (urlStr.startsWith("https://www.googleapis.com/upload/drive/v3/files")) {
+      if (driveUploadStatus >= 500) {
+        return new Response("Drive temporaneamente offline", { status: driveUploadStatus });
+      }
+      return new Response(JSON.stringify({ id: "drive_file_123", webViewLink: "https://drive.google.com/file/d/drive_file_123/view" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    throw new Error(`Unexpected fetch URL in test: ${urlStr}`);
+  };
+
+  // 1. Prima chiamata: R2 OK, ma Drive dà 503 -> salva su R2 + SOLO micro-puntatore JSON su Supabase (nessun binario!)
+  const pdfBytes = Buffer.from("%PDF-1.7 Doppio Backup Drive Test", "utf8");
+  const saveRes = await vault.saveEncryptedDocumentToVault({
+    kind: "contract_pdf",
+    id: "quote-drive-004",
+    fileName: "Sposi-Drive.pdf",
+    contentType: "application/pdf",
+    buffer: pdfBytes,
+    gdriveSubfolder: "Contratti Wedding",
+    retryDelaysMs: [0],
+  });
+
+  assert.equal(saveRes.ok, true);
+  assert.equal(saveRes.storage, "r2");
+  assert.equal(saveRes.gdrive?.ok, false);
+  assert.equal(sb.state.metaRows.size, 1);
+
+  const queuedRow = Array.from(sb.state.metaRows.values())[0];
+  assert.ok(queuedRow.key.startsWith("gdrive_outbox:"));
+  assert.equal(queuedRow.payload.envelope, undefined, "Il puntatore gdrive_outbox NON deve contenere binari PDF in Supabase");
+  assert.equal(queuedRow.payload.r2Key, "archivio/contratti/pdf/quote-drive-004.pdf.enc");
+
+  // 2. Drive torna disponibile -> drainPendingR2Outbox legge da R2, carica su Drive e cancella il puntatore Supabase
+  driveUploadStatus = 200;
+  const drainRes = await vault.drainPendingR2Outbox();
+  assert.equal(drainRes.gdriveSynced, 1);
+  assert.equal(sb.state.metaRows.size, 0, "Puntatore gdrive_outbox rimosso da Supabase dopo upload");
+
+  const uploadCall = driveCalls.find(
+    (c) => c.url.startsWith("https://www.googleapis.com/upload/drive/v3/files") && c.method === "POST"
+  );
+  assert.ok(uploadCall, "Deve aver invocato l'upload multipart su Google Drive v3");
+});
+
+test("Controlli statici sicurezza archivio documenti, zero URL pubblici e Brand Vault", () => {
+  const genPdf = readSource("src/app/api/generate-pdf/route.ts");
+  assert.match(genPdf, /saveEncryptedDocumentToVault/);
+  assert.equal(genPdf.includes("pub-ace85c0d"), false, "Nessun fallback su URL pubblico pub-r2.dev");
+  assert.match(genPdf, /status:\s*503/);
+
+  const pdfGet = readSource("src/app/api/pdf/[id]/route.ts");
+  assert.match(pdfGet, /readEncryptedDocumentFromVault/);
+  assert.match(pdfGet, /readRawR2ObjectBuffer/);
+  assert.equal(/NextResponse\.redirect\(matchedPdf\.url\)/.test(pdfGet), false, "Mai redirect verso URL pubblici R2");
+
+  const prevAct = readSource("src/app/admin/preventivi/actions.ts");
+  assert.match(prevAct, /saveEncryptedDocumentToVault/);
+  assert.equal(/uploadJsonToR2\(/.test(prevAct), false, "Preventivi non devono essere salvati in chiaro su R2");
+
+  const addPdf = readSource("src/lib/pdf/generateAddendumPdf.ts");
+  assert.match(addPdf, /saveEncryptedDocumentToVault/);
+  assert.equal(/uploadPdfToR2\(/.test(addPdf), false);
+
+  const modAct = readSource("src/app/preventivi/modifica/actions.ts");
+  assert.match(modAct, /archived_in_r2/);
+
+  const contrattiPage = readSource("src/app/admin/contratti/page.tsx");
+  assert.match(contrattiPage, /drainPendingR2Outbox/);
+  assert.match(contrattiPage, /getDocumentVaultHealthSummary/);
+  assert.match(contrattiPage, /\/api\/auth\/google\?return_to=\/admin\/contratti/);
+
+  const brandForbidden = /\b(Tenuta|Banquetting|Revoca opzione|Revoca Contratto|celiachia)\b/i;
+  for (const file of [
+    "src/lib/documentVault.ts",
+    "src/lib/gdriveBackup.ts",
+    "src/app/api/generate-pdf/route.ts",
+    "src/app/api/pdf/[id]/route.ts",
+    "src/app/admin/contratti/page.tsx",
+    "src/app/preventivi/modifica/actions.ts",
+  ]) {
+    assert.equal(brandForbidden.test(readSource(file)), false, `Brand Vault violation in ${file}`);
+  }
+});

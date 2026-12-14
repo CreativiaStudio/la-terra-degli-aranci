@@ -3,7 +3,7 @@
 import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { saveQuoteLocal, getStore, saveStore } from "@/lib/localDb";
-import { uploadJsonToR2 } from "@/lib/r2";
+import { saveEncryptedDocumentToVault } from "@/lib/documentVault";
 import { persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 import {
@@ -160,13 +160,20 @@ export async function createQuote(formData: any) {
       saveStore(store);
     }
     await persistStoreToCloud().catch(() => undefined);
-    await uploadJsonToR2(
-      {
+    const quoteVaultRes = await saveEncryptedDocumentToVault({
+      kind: "quote_json",
+      id: quoteId,
+      fileName: `preventivo_${quotePayload.codice_evento || quoteId.slice(0, 8)}.json`,
+      contentType: "application/json",
+      jsonPayload: {
         ...quotePayload,
         clients: clientPayload,
       },
-      `preventivi/${quoteId}.json`
-    );
+      gdriveSubfolder: "Preventivi",
+    });
+    if (!quoteVaultRes.ok) {
+      console.warn("Avviso backup cifrato preventivo:", quoteVaultRes.error);
+    }
   } catch (r2Error) {
     console.warn("Avviso backup R2 preventivo:", r2Error);
     logError("CONTRATTI", "Preventivatore", "PREVENTIVO_R2_ERRORE", r2Error, { quoteId });

@@ -102,7 +102,7 @@ function isLocalOnlyMode(): boolean {
   return process.env.TDA_GCAL_LOCAL_ONLY === "1" || process.env.NODE_ENV === "test";
 }
 
-function deriveVaultKey(): Buffer {
+export function deriveVaultKey(): Buffer {
   const secret =
     process.env.GOOGLE_TOKEN_ENCRYPTION_KEY ||
     process.env.GOOGLE_CLIENT_SECRET ||

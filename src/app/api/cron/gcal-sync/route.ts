@@ -5,6 +5,7 @@ import {
   syncGoogleCalendarLive,
 } from "@/lib/calendarSyncEngine";
 import { logActivity, logError } from "@/lib/blackbox";
+import { drainPendingR2Outbox } from "@/lib/documentVault";
 
 export const dynamic = "force-dynamic";
 
@@ -14,11 +15,15 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
+    // Svuota subito eventuali file parcheggiati temporaneamente in outbox Supabase verso R2/GDrive
+    const outboxDrain = await drainPendingR2Outbox().catch(() => null);
+
     const auth = await getGCalAuthCloud();
     if (!auth.connected) {
       return NextResponse.json({
         success: true,
         skipped: true,
+        outboxDrain,
         reason: "Google Calendar non connesso",
       });
     }
@@ -49,6 +54,7 @@ export async function GET(req: NextRequest) {
       success: syncRes.success,
       count: syncRes.count ?? 0,
       anomaliesCount: syncRes.anomaliesCount ?? 0,
+      outboxDrain,
       error: syncRes.error,
       timestamp: new Date().toISOString(),
     });

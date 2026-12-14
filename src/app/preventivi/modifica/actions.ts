@@ -224,7 +224,7 @@ export async function confirmQuoteChange(
     const supabase = getServiceSupabase();
     const { data, error } = await supabase
       .from('quote_changes')
-      .update({ status: 'confermato', firma_disegnata: firmaDisegnata, confirmed_at: new Date().toISOString() })
+      .update({ status: 'confermato', firma_disegnata: 'archived_in_r2', confirmed_at: new Date().toISOString() })
       .eq('id', changeId)
       .eq('status', 'pending')
       .select();
@@ -244,6 +244,8 @@ export async function confirmQuoteChange(
   let pdfUrl = "";
   try {
     pdfUrl = await generateAddendumPdf({
+      changeId,
+      quoteId: change.quote_id,
       tipoContratto: quote.tipo_evento === 'eventi' ? 'eventi' : 'wedding',
       quoteRef: quote.id.slice(0, 8).toUpperCase(),
       clientName,

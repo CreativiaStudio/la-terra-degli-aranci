@@ -5,6 +5,7 @@ import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
 import { generateSignature } from "@/lib/crypto";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { isContractVaultEmpty, syncSignedContractsToVault } from "@/lib/contractVault";
+import { drainPendingR2Outbox, getDocumentVaultHealthSummary } from "@/lib/documentVault";
 import { isoToItalian } from "@/lib/dateInput";
 import QuickContractPanel from "./QuickContractPanel";
 import PendingContractsList from "./PendingContractsList";
@@ -79,8 +80,9 @@ function formatFirmaLabel(value: string): string {
 }
 
 export default async function ContrattiDashboard() {
-  // Idratazione cloud (Supabase EU + backup R2) per sicurezza sui cold start serverless Vercel
+  // Idratazione cloud (Supabase EU + backup R2) e auto-svuotamento eventuale outbox temporanea
   await hydrateStoreFromCloud();
+  await drainPendingR2Outbox().catch(() => null);
   const store = getStore();
   const localPendingContracts = getPendingContractsLocal();
 
@@ -98,19 +100,22 @@ export default async function ContrattiDashboard() {
   let eventiPdfs: any[] = [];
   let quotes: any[] = [];
   let supabaseClients: any[] = [];
+  let vaultHealth: Awaited<ReturnType<typeof getDocumentVaultHealthSummary>> | null = null;
   let error: string | null = null;
 
   try {
-    const [wedding, eventi, allQuotes, sbClients] = await Promise.all([
+    const [wedding, eventi, allQuotes, sbClients, vHealth] = await Promise.all([
       listPdfsInR2("contratti/wedding/"),
       listPdfsInR2("contratti/eventi/"),
       getQuotesFast(),
       getClientsFast().catch(() => []),
+      getDocumentVaultHealthSummary().catch(() => null),
     ]);
     weddingPdfs = Array.isArray(wedding) ? wedding : [];
     eventiPdfs = Array.isArray(eventi) ? eventi : [];
     quotes = Array.isArray(allQuotes) ? allQuotes : [];
     supabaseClients = Array.isArray(sbClients) ? sbClients : [];
+    vaultHealth = vHealth;
   } catch (err: any) {
     console.warn("R2 Cloud Storage non raggiungibile o offline fallback:", err?.message || err);
     error = null;
@@ -213,8 +218,11 @@ export default async function ContrattiDashboard() {
     const partner = client.sposera_nome ? ` & ${client.sposera_nome}` : "";
     const nomeSposi = `${primary}${partner}`.trim() || "Cliente TDA";
 
-    const pdfUrl = signedRecord?.pdf_url || `/api/pdf/${String(q.id).slice(0, 8)}`;
+    const rawSignedUrl = String(signedRecord?.pdf_url || "");
+    const safeSignedUrl = rawSignedUrl.startsWith("/api/pdf/") ? rawSignedUrl : "";
+    const pdfUrl = safeSignedUrl || `/api/pdf/${encodeURIComponent(String(q.id))}`;
     if (signedRecord?.pdf_url) knownPdfUrls.add(String(signedRecord.pdf_url));
+    knownPdfUrls.add(pdfUrl);
     coveredQuoteIds.add(idLower);
 
     const dataEvento = toIsoDate(q.data_evento);
@@ -260,8 +268,11 @@ export default async function ContrattiDashboard() {
     const client = sc.datiCliente || {};
     const nomeSposi =
       [client.nome, client.cognome].filter(Boolean).join(" ").trim() || "Cliente TDA";
-    const pdfUrl = sc.pdf_url || `/api/pdf/${key.slice(0, 8)}`;
+    const rawScUrl = String(sc.pdf_url || "");
+    const safeScUrl = rawScUrl.startsWith("/api/pdf/") ? rawScUrl : "";
+    const pdfUrl = safeScUrl || `/api/pdf/${encodeURIComponent(key)}`;
     if (sc.pdf_url) knownPdfUrls.add(String(sc.pdf_url));
+    knownPdfUrls.add(pdfUrl);
 
     const dataEvento = toIsoDate(client.data_evento || sc.data_evento);
     const dataFirma = sc.firmato_il || sc.signed_at || sc.created_at || "";
@@ -333,7 +344,7 @@ export default async function ContrattiDashboard() {
         dataFirmaLabel: formatFirmaLabel(dataFirma),
         prezzo: 0,
         formula: "PDF archiviato",
-        pdfUrl: String(pdf.url || ""),
+        pdfUrl: `/api/pdf/legacy?legacyKey=${encodeURIComponent(String(pdf.key))}`,
         eventPageUrl: "",
         isOrphan: true,
       });
@@ -458,8 +469,46 @@ export default async function ContrattiDashboard() {
       <PendingContractsList initialContracts={pendingContracts} />
 
       <div className="premium-card">
-        <header style={{ marginBottom: "2rem", borderBottom: "1px solid var(--border-color)", paddingBottom: "1rem" }}>
+        <header style={{ marginBottom: "2rem", borderBottom: "1px solid var(--border-color)", paddingBottom: "1rem", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.85rem" }}>
           <h1 style={{ margin: 0, textAlign: "left" }}>Archivio Contratti Firmati</h1>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.5rem", fontSize: "0.78rem" }}>
+            <span style={{ padding: "0.28rem 0.65rem", borderRadius: "999px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontWeight: 700 }}>
+              🔒 R2 Cifrato AES-256-GCM
+            </span>
+            <span
+              style={{
+                padding: "0.28rem 0.65rem",
+                borderRadius: "999px",
+                background: (vaultHealth?.pendingR2OutboxCount || 0) > 0 ? "#fffbeb" : "#f5f5f4",
+                border: (vaultHealth?.pendingR2OutboxCount || 0) > 0 ? "1px solid #fde68a" : "1px solid #e7e5e4",
+                color: (vaultHealth?.pendingR2OutboxCount || 0) > 0 ? "#92400e" : "#57534e",
+                fontWeight: 700,
+              }}
+              title="I file parcheggiati in caso di disservizio R2 vengono spostati automaticamente su Cloudflare R2 e rimossi da Supabase"
+            >
+              🗄️ Coda temporanea Supabase: {vaultHealth?.pendingR2OutboxCount ?? 0}
+            </span>
+            {vaultHealth?.gdriveHasScope ? (
+              <span style={{ padding: "0.28rem 0.65rem", borderRadius: "999px", background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontWeight: 700 }}>
+                ☁️ Doppio Backup Drive: Attivo
+              </span>
+            ) : (
+              <a
+                href="/api/auth/google?return_to=/admin/contratti"
+                style={{
+                  padding: "0.28rem 0.7rem",
+                  borderRadius: "999px",
+                  background: "#fffbeb",
+                  border: "1px solid #f59e0b",
+                  color: "#92400e",
+                  fontWeight: 700,
+                  textDecoration: "none",
+                }}
+              >
+                ☁️ Autorizza Google Drive ↗
+              </a>
+            )}
+          </div>
         </header>
 
         {error && <p style={{ color: "var(--error)", padding: "1rem", background: "#fee", borderRadius: "8px" }}>{error}</p>}

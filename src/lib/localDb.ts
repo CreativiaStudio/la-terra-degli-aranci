@@ -230,6 +230,9 @@ export interface GoogleCalendarAuth {
     expiration: number;
   }>;
   webhook_token?: string;
+  scope?: string;
+  gdrive_enabled?: boolean;
+  gdrive_root_folder_id?: string;
 }
 
 export interface LocalStore {
