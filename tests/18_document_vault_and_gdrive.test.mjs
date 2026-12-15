@@ -16,6 +16,8 @@ const gcalCloud = loadModule("src/lib/gcalCloudStore.ts");
 const gdrive = loadModule("src/lib/gdriveBackup.ts");
 const vault = loadModule("src/lib/documentVault.ts");
 const blackbox = loadModule("src/lib/blackbox.ts");
+const presentazioniCloud = loadModule("src/lib/presentazioniCloud.ts");
+const r2Archive = loadModule("src/lib/r2Archive.ts");
 const healthMonitor = loadModule("src/lib/systemHealthMonitor.ts");
 const notifications = loadModule("src/app/admin/notificationsAction.ts");
 
@@ -581,4 +583,123 @@ test("Controlli statici sicurezza archivio documenti, zero URL pubblici e Brand 
   ]) {
     assert.equal(brandForbidden.test(readSource(file)), false, `Brand Vault violation in ${file}`);
   }
+});
+
+test("Anti-overwrite R2: errore transitorio in lettura NON azzera mai analytics Presentazioni, archivio mensile né feed Scatola Nera", async () => {
+  await blackbox.flushBlackboxR2Queue();
+
+  // 1. Seed dati reali preesistenti su tutti e 3 i flussi R2
+  await presentazioniCloud.recordPresentationScan({
+    slug: "matrimonio-test-integrita",
+    source: "qr",
+    isUnique: true,
+    userAgent: "TestAgent/1.0",
+  });
+  await presentazioniCloud.recordPresentationScan({
+    slug: "matrimonio-test-integrita",
+    source: "direct",
+    isUnique: false,
+    userAgent: "TestAgent/1.0",
+  });
+
+  const seededMonthCount = await r2Archive.archiveBlackboxEntriesToR2([
+    {
+      id: "bb_hist_seed_1",
+      timestamp: "2026-12-15T10:00:00.000Z",
+      actor: "admin",
+      action: "SEED_STORICO",
+      target: "Contratto 1",
+    },
+  ]);
+  assert.equal(seededMonthCount, 1);
+
+  blackbox.logActivity({
+    category: "SISTEMA",
+    actor: "admin",
+    action: "SEED_FEED_TEST",
+    message: "Voce storica 1",
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  await blackbox.flushBlackboxR2Queue();
+
+  // 2. Simula errore transitorio GetObject (timeout di rete / 5xx) mantenendo PutObject attivo
+  const origGetObject = mockR2.getObject.bind(mockR2);
+  const historyIndexBefore = mockR2.callHistory.length;
+  mockR2.getObject = async () => {
+    const err = new Error("ETIMEDOUT_SIMULATED");
+    err.name = "TimeoutError";
+    throw err;
+  };
+
+  try {
+    await assert.rejects(
+      () =>
+        presentazioniCloud.recordPresentationScan({
+          slug: "matrimonio-test-integrita",
+          source: "qr",
+          isUnique: true,
+          userAgent: "TestAgent/2.0",
+        }),
+      /ETIMEDOUT_SIMULATED/
+    );
+
+    const archivedDuringOutage = await r2Archive.archiveBlackboxEntriesToR2([
+      {
+        id: "bb_new_during_outage",
+        timestamp: "2026-12-15T11:00:00.000Z",
+        actor: "admin",
+        action: "NUOVA_VOCE_OUTAGE",
+        target: "Non deve sovrascrivere",
+      },
+    ]);
+    assert.equal(archivedDuringOutage, 0);
+
+    blackbox.logActivity({
+      category: "SISTEMA",
+      actor: "admin",
+      action: "NEW_FEED_DURING_OUTAGE",
+      message: "Non deve sovrascrivere recent_feed",
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    await blackbox.flushBlackboxR2Queue();
+
+    // Nessuna PUT distruttiva deve essere partita durante l'errore di lettura
+    const putCallsDuringOutage = mockR2.callHistory.slice(historyIndexBefore).filter((c) => c.action === "PUT");
+    assert.equal(
+      putCallsDuringOutage.length,
+      0,
+      `Nessuna PutObject consentita quando GetObject fallisce: trovate ${putCallsDuringOutage.map((c) => c.key).join(", ")}`
+    );
+  } finally {
+    mockR2.getObject = origGetObject;
+  }
+
+  // 3. Ripristino lettura R2: tutti gli storici devono essere intatti e incrementabili senza perdite
+  const analyticsAfter = await presentazioniCloud.getPresentationAnalytics();
+  assert.equal(analyticsAfter.bySlug["matrimonio-test-integrita"]?.qrScansTotal, 1);
+  assert.equal(analyticsAfter.bySlug["matrimonio-test-integrita"]?.qrScansUnique, 1);
+  assert.equal(analyticsAfter.bySlug["matrimonio-test-integrita"]?.directViewsTotal, 1);
+  assert.equal(analyticsAfter.recentEvents.length, 2);
+
+  await presentazioniCloud.recordPresentationScan({
+    slug: "matrimonio-test-integrita",
+    source: "qr",
+    isUnique: true,
+    userAgent: "TestAgent/3.0",
+  });
+  const analyticsFinal = await presentazioniCloud.getPresentationAnalytics();
+  assert.equal(analyticsFinal.bySlug["matrimonio-test-integrita"]?.qrScansTotal, 2);
+  assert.equal(analyticsFinal.bySlug["matrimonio-test-integrita"]?.directViewsTotal, 1);
+  assert.equal(analyticsFinal.recentEvents.length, 3);
+
+  const monthRaw = mockR2.getRaw("la-terra-degli-aranci", "archivio/scatola_nera/2026_12.enc.json");
+  assert.ok(monthRaw, "Archivio mensile cifrato R2 deve restare presente");
+  const monthDecrypted = gcalCloud.decryptVaultJson(JSON.parse(monthRaw));
+  assert.ok(Array.isArray(monthDecrypted));
+  assert.equal(monthDecrypted.some((e) => e.id === "bb_hist_seed_1"), true);
+
+  const feedRaw = mockR2.getRaw("la-terra-degli-aranci", "blackbox/recent_feed.json");
+  assert.ok(feedRaw, "blackbox/recent_feed.json deve restare intatto");
+  const feedParsed = JSON.parse(feedRaw);
+  assert.equal(feedParsed.some((e) => e.action === "SEED_FEED_TEST"), true);
 });

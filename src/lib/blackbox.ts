@@ -406,10 +406,10 @@ function mirrorToSupabase(entry: BlackboxEntry): void {
 /* ------------------------------------------------------------------ */
 
 let pendingR2Entries: BlackboxEntry[] = [];
-let r2FlushInFlight = false;
+let r2FlushPromise: Promise<void> | null = null;
 let r2FeedCache: { entries: BlackboxEntry[]; timestamp: number } | null = null;
 
-async function readR2FeedRaw(): Promise<BlackboxEntry[]> {
+async function readR2FeedRaw(options?: { throwOnError?: boolean }): Promise<BlackboxEntry[]> {
   try {
     const response = await executeR2Command<any>(
       new GetObjectCommand({
@@ -425,55 +425,64 @@ async function readR2FeedRaw(): Promise<BlackboxEntry[]> {
     if (err?.name === 'NoSuchKey' || err?.$metadata?.httpStatusCode === 404) {
       return [];
     }
+    if (options?.throwOnError) {
+      throw err;
+    }
     return [];
   }
 }
 
 async function flushR2FeedQueue(): Promise<void> {
-  if (r2FlushInFlight || pendingR2Entries.length === 0) return;
-  r2FlushInFlight = true;
-
-  try {
-    while (pendingR2Entries.length > 0) {
-      const batch = pendingR2Entries.splice(0, pendingR2Entries.length);
-      const existing = await readR2FeedRaw();
-      const cutoff = Date.now() - RETENTION_DAYS * DAY_MS;
-
-      const byId = new Map<string, BlackboxEntry>();
-      for (const item of existing) {
-        if (item?.id) byId.set(item.id, item);
-      }
-      for (const item of batch) {
-        if (item?.id) byId.set(item.id, item);
-      }
-
-      const merged = Array.from(byId.values())
-        .filter((e) => {
-          const ts = Date.parse(String(e?.timestamp || ''));
-          return !Number.isFinite(ts) || ts >= cutoff;
-        })
-        .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
-        .slice(0, MAX_R2_FEED_ENTRIES);
-
-      await Promise.all([
-        executeR2Command(
-          new PutObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: R2_FEED_KEY,
-            Body: JSON.stringify(merged),
-            ContentType: 'application/json',
-          })
-        ),
-        archiveBlackboxEntriesToR2(batch),
-      ]);
-
-      r2FeedCache = { entries: merged, timestamp: Date.now() };
-    }
-  } catch {
-    // ignore: R2 offline o errore transitorio non deve mai impattare il chiamante
-  } finally {
-    r2FlushInFlight = false;
+  if (r2FlushPromise) {
+    await r2FlushPromise;
   }
+  if (pendingR2Entries.length === 0) return;
+
+  r2FlushPromise = (async () => {
+    try {
+      while (pendingR2Entries.length > 0) {
+        const batch = pendingR2Entries.splice(0, pendingR2Entries.length);
+        const existing = await readR2FeedRaw({ throwOnError: true });
+        const cutoff = Date.now() - RETENTION_DAYS * DAY_MS;
+
+        const byId = new Map<string, BlackboxEntry>();
+        for (const item of existing) {
+          if (item?.id) byId.set(item.id, item);
+        }
+        for (const item of batch) {
+          if (item?.id) byId.set(item.id, item);
+        }
+
+        const merged = Array.from(byId.values())
+          .filter((e) => {
+            const ts = Date.parse(String(e?.timestamp || ''));
+            return !Number.isFinite(ts) || ts >= cutoff;
+          })
+          .sort((a, b) => (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0))
+          .slice(0, MAX_R2_FEED_ENTRIES);
+
+        await Promise.all([
+          executeR2Command(
+            new PutObjectCommand({
+              Bucket: BUCKET_NAME,
+              Key: R2_FEED_KEY,
+              Body: JSON.stringify(merged),
+              ContentType: 'application/json',
+            })
+          ),
+          archiveBlackboxEntriesToR2(batch),
+        ]);
+
+        r2FeedCache = { entries: merged, timestamp: Date.now() };
+      }
+    } catch {
+      // ignore: R2 offline o errore transitorio non deve mai impattare il chiamante
+    } finally {
+      r2FlushPromise = null;
+    }
+  })();
+
+  await r2FlushPromise;
 }
 
 /**

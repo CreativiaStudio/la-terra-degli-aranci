@@ -57,7 +57,7 @@ function createEmptyAnalytics(): PresentationAnalyticsState {
   };
 }
 
-async function readJsonFromR2<T>(key: string): Promise<T | null> {
+async function readJsonFromR2<T>(key: string, options?: { throwOnError?: boolean }): Promise<T | null> {
   try {
     const res = await executeR2Command<any>(
       new GetObjectCommand({
@@ -73,6 +73,9 @@ async function readJsonFromR2<T>(key: string): Promise<T | null> {
       return null;
     }
     console.warn(`[presentazioniCloud] Avviso lettura ${key}:`, err?.message || err);
+    if (options?.throwOnError) {
+      throw err;
+    }
     return null;
   }
 }
@@ -158,7 +161,9 @@ export async function recordPresentationScan(input: {
   userAgent?: string;
 }): Promise<PresentationAnalyticsState> {
   return analyticsMutex.runExclusive(async () => {
-    const state = (await readJsonFromR2<PresentationAnalyticsState>(ANALYTICS_KEY)) || createEmptyAnalytics();
+    const state =
+      (await readJsonFromR2<PresentationAnalyticsState>(ANALYTICS_KEY, { throwOnError: true })) ||
+      createEmptyAnalytics();
 
     if (!state.bySlug) state.bySlug = {};
     if (!state.recentEvents) state.recentEvents = [];

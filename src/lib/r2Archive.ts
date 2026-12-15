@@ -108,7 +108,10 @@ async function readMonthJsonArray<T>(key: string): Promise<T[]> {
     if (err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404) {
       return [];
     }
-    return [];
+    // Mai restituire [] su errori transitori di lettura (rete/timeout/5xx):
+    // altrimenti la write successiva sovrascriverebbe l'intero archivio mensile R2.
+    console.warn(`[r2Archive] Lettura fallita per ${key}, salto scrittura per preservare lo storico:`, err?.message || err);
+    throw err;
   }
 }
 
