@@ -127,6 +127,9 @@ function createMetaSupabaseMock(options = {}) {
 
 const originalFetch = globalThis.fetch;
 const originalFolderEnv = process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID;
+const originalSubfolderMapEnv = process.env.GOOGLE_DRIVE_SUBFOLDER_IDS;
+const originalBridgeUrlEnv = process.env.GDRIVE_BACKUP_WEBHOOK_URL;
+const originalBridgeSecretEnv = process.env.GDRIVE_BACKUP_WEBHOOK_SECRET;
 const originalLocalOnlyEnv = process.env.TDA_LOCAL_ONLY;
 
 before(() => {
@@ -150,6 +153,12 @@ after(() => {
   setS3MockActive(false);
   if (originalFolderEnv === undefined) delete process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID;
   else process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID = originalFolderEnv;
+  if (originalSubfolderMapEnv === undefined) delete process.env.GOOGLE_DRIVE_SUBFOLDER_IDS;
+  else process.env.GOOGLE_DRIVE_SUBFOLDER_IDS = originalSubfolderMapEnv;
+  if (originalBridgeUrlEnv === undefined) delete process.env.GDRIVE_BACKUP_WEBHOOK_URL;
+  else process.env.GDRIVE_BACKUP_WEBHOOK_URL = originalBridgeUrlEnv;
+  if (originalBridgeSecretEnv === undefined) delete process.env.GDRIVE_BACKUP_WEBHOOK_SECRET;
+  else process.env.GDRIVE_BACKUP_WEBHOOK_SECRET = originalBridgeSecretEnv;
   if (originalLocalOnlyEnv === undefined) delete process.env.TDA_LOCAL_ONLY;
   else process.env.TDA_LOCAL_ONLY = originalLocalOnlyEnv;
   restoreLocalDatabases();
@@ -386,6 +395,72 @@ test("Doppio backup Google Drive nella cartella cliente + retry puntatore legger
     (c) => c.url.startsWith("https://www.googleapis.com/upload/drive/v3/files") && c.method === "POST"
   );
   assert.ok(uploadCall, "Deve aver invocato l'upload multipart su Google Drive v3");
+});
+
+test("Canale 1 n8n Drive Bridge: backup automatico senza OAuth Roberto + routing sottocartelle e retry 503", async () => {
+  const sb = createMetaSupabaseMock();
+  sbDb.setSupabaseClientFactoryForTest(sb.factory);
+  sbDb.setSupabaseSchemaCapabilitiesForTest({ online: true, hasGCalSyncMetaTable: true });
+  await gcalCloud.saveGCalAuthCloud({ connected: false });
+
+  process.env.GDRIVE_BACKUP_WEBHOOK_URL = "https://n8n.creativiastudio.com/webhook/tda-drive-backup";
+  process.env.GDRIVE_BACKUP_WEBHOOK_SECRET = "test_secret_256bit";
+  process.env.GOOGLE_DRIVE_SUBFOLDER_IDS = JSON.stringify({
+    "Contratti Wedding": "1gSTfWMZaVKenP6DlOAQo-yI4M-6k4IgH",
+    "Contratti Eventi": "15zCObQ93WJpzj4DniXsRtYTo4RUxTSBo",
+    "Addenda": "16uOir30oEmZY1Y2glmTiJtLVWgl-6ffr",
+    "Preventivi": "1xG-sVzFbI4dUO0pSC_xpXuZbq62SOOO-",
+  });
+
+  try {
+    const status = await gdrive.getGoogleDriveBackupStatus();
+    assert.equal(status.hasDriveScope, true);
+    assert.equal(status.mode, "n8n_bridge");
+
+    const captured = [];
+    let bridgeStatus = 503;
+
+    globalThis.fetch = async (url, init = {}) => {
+      captured.push({ url: String(url), headers: init.headers, body: JSON.parse(String(init.body || "{}")) });
+      if (bridgeStatus >= 500) {
+        return new Response("n8n busy", { status: bridgeStatus });
+      }
+      return new Response(JSON.stringify({ ok: true, fileId: "drive_n8n_999" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    const pdfBytes = Buffer.from("%PDF-1.7 Contratto Eventi via n8n bridge", "utf8");
+    const res1 = await vault.saveEncryptedDocumentToVault({
+      kind: "contract_pdf",
+      id: "quote-bridge-005",
+      fileName: "Azienda-Rossi.pdf",
+      contentType: "application/pdf",
+      buffer: pdfBytes,
+      gdriveSubfolder: "Contratti Eventi",
+      retryDelaysMs: [0],
+    });
+
+    assert.equal(res1.ok, true);
+    assert.equal(res1.storage, "r2");
+    assert.equal(res1.gdrive?.ok, false);
+    assert.equal(sb.state.metaRows.size, 1);
+
+    bridgeStatus = 200;
+    const drain = await vault.drainPendingR2Outbox();
+    assert.equal(drain.gdriveSynced, 1);
+    assert.equal(sb.state.metaRows.size, 0);
+
+    const lastReq = captured[captured.length - 1];
+    assert.equal(lastReq.headers["x-tda-backup-secret"], "test_secret_256bit");
+    assert.equal(lastReq.body.folderId, "15zCObQ93WJpzj4DniXsRtYTo4RUxTSBo");
+    assert.equal(lastReq.body.contentBase64, pdfBytes.toString("base64"));
+  } finally {
+    delete process.env.GDRIVE_BACKUP_WEBHOOK_URL;
+    delete process.env.GDRIVE_BACKUP_WEBHOOK_SECRET;
+    delete process.env.GOOGLE_DRIVE_SUBFOLDER_IDS;
+  }
 });
 
 test("Controlli statici sicurezza archivio documenti, zero URL pubblici e Brand Vault", () => {

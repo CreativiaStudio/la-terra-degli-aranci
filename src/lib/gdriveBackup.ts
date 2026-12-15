@@ -22,17 +22,42 @@ export interface GDriveBackupStatus {
   connected: boolean;
   hasDriveScope: boolean;
   folderIdConfigured: boolean;
+  mode?: "n8n_bridge" | "google_oauth" | "none";
   email?: string;
 }
 
 const DRIVE_FILES_API = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3/files";
 const DEFAULT_ROOT_FOLDER_NAME = "La Terra degli Aranci - Archivio Gestionale";
+const DEFAULT_TDA_CONTRACTS_FOLDER_ID = "1gSTfWMZaVKenP6DlOAQo-yI4M-6k4IgH";
 
 const subfolderCache = new Map<string, string>();
 
 export function clearGDriveBackupCacheForTest(): void {
   subfolderCache.clear();
+}
+
+export function isN8nDriveBridgeConfigured(): boolean {
+  const url = String(process.env.GDRIVE_BACKUP_WEBHOOK_URL || "").trim();
+  const secret = String(process.env.GDRIVE_BACKUP_WEBHOOK_SECRET || "").trim();
+  return Boolean(url && secret);
+}
+
+function resolveTargetFolderIdFromEnv(subfolder: GDriveBackupSubfolder): string {
+  const mapRaw = String(process.env.GOOGLE_DRIVE_SUBFOLDER_IDS || "").trim();
+  if (mapRaw) {
+    try {
+      const parsed = JSON.parse(mapRaw) as Record<string, string>;
+      const mapped = parsed && typeof parsed[subfolder] === "string" ? parsed[subfolder].trim() : "";
+      if (mapped) return mapped;
+    } catch {
+      // ignora JSON non valido e ricade su folder root
+    }
+  }
+  return (
+    String(process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID || "").trim() ||
+    DEFAULT_TDA_CONTRACTS_FOLDER_ID
+  );
 }
 
 export function hasGoogleDriveBackupScope(auth: GoogleCalendarAuth | null | undefined): boolean {
@@ -46,12 +71,23 @@ export function hasGoogleDriveBackupScope(auth: GoogleCalendarAuth | null | unde
 }
 
 export async function getGoogleDriveBackupStatus(): Promise<GDriveBackupStatus> {
+  if (isN8nDriveBridgeConfigured()) {
+    return {
+      connected: true,
+      hasDriveScope: true,
+      folderIdConfigured: true,
+      mode: "n8n_bridge",
+      email: "Drive n8n (sviluppo@creativiastudio.com)",
+    };
+  }
   const auth = await getGCalAuthCloud().catch(() => ({ connected: false as const }));
   const folderId = String(process.env.GOOGLE_DRIVE_CONTRACTS_FOLDER_ID || "").trim();
+  const hasScope = hasGoogleDriveBackupScope(auth);
   return {
     connected: Boolean(auth?.connected),
-    hasDriveScope: hasGoogleDriveBackupScope(auth),
+    hasDriveScope: hasScope,
     folderIdConfigured: Boolean(folderId),
+    mode: hasScope ? "google_oauth" : "none",
     email: "email" in auth ? auth.email : undefined,
   };
 }
@@ -189,6 +225,51 @@ export async function uploadFileToGoogleDrive(params: {
   try {
     if (process.env.TDA_LOCAL_ONLY === "1") {
       return { ok: true, skipped: true, reason: "local_only_mode" };
+    }
+
+    // Canale 1 (zero intervento utente): ponte webhook n8n autenticato con Drive OAuth attivo
+    if (isN8nDriveBridgeConfigured()) {
+      const webhookUrl = String(process.env.GDRIVE_BACKUP_WEBHOOK_URL || "").trim();
+      const webhookSecret = String(process.env.GDRIVE_BACKUP_WEBHOOK_SECRET || "").trim();
+      const targetFolderId = resolveTargetFolderIdFromEnv(params.subfolder);
+
+      const bridgeRes = await fetch(webhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-tda-backup-secret": webhookSecret,
+        },
+        body: JSON.stringify({
+          fileName: params.fileName,
+          contentType: params.contentType,
+          subfolder: params.subfolder,
+          folderId: targetFolderId,
+          contentBase64: params.buffer.toString("base64"),
+        }),
+        cache: "no-store",
+      });
+
+      if (!bridgeRes.ok) {
+        const errTxt = await bridgeRes.text().catch(() => "");
+        const retryable =
+          bridgeRes.status >= 500 || bridgeRes.status === 429 || bridgeRes.status === 401;
+        return {
+          ok: false,
+          error: `n8n Drive bridge HTTP ${bridgeRes.status}: ${errTxt.slice(0, 180)}`,
+          retryable,
+        };
+      }
+
+      const json = (await bridgeRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        fileId?: string;
+        webViewLink?: string;
+      };
+      return {
+        ok: true,
+        fileId: json.fileId,
+        webViewLink: json.webViewLink,
+      };
     }
 
     const auth = await getGCalAuthCloud();
