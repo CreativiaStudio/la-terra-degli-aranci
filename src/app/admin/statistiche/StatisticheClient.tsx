@@ -293,8 +293,8 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
   return (
     <div style={{ maxWidth: "1320px", margin: "0 auto", fontFamily: "'Outfit', sans-serif", paddingBottom: "4rem" }}>
       {/* HEADER E SELETTORE ANNI */}
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "1.5rem", flexWrap: "wrap", gap: "1rem" }}>
-        <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem", flexWrap: "wrap", gap: "1rem" }}>
+        <div style={{ flex: "1 1 500px", minWidth: 0 }}>
           <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.8rem", color: "#e58c2c", fontWeight: 800 }}>
             ANALISI REALE GOOGLE CALENDAR · 4 ANNI DI STORICO ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear})
           </span>
@@ -310,7 +310,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
         </div>
 
         {/* Badge Archivio Permanente + Link Calendario */}
-        <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap", flexShrink: 0 }}>
           <span
             style={{
               padding: "0.45rem 0.85rem",
@@ -341,26 +341,23 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
         </div>
       </div>
 
-      {/* NAVIGAZIONE 4 TAB ANALITICHE */}
+      {/* NAVIGAZIONE 5 TAB ANALITICHE */}
       <div
-        className="tda-sym-tabs"
+        className="tda-stats-tabs"
         style={{
-          display: "flex",
-          gap: "0.55rem",
-          flexWrap: "wrap",
-          marginBottom: "1.6rem",
+          marginBottom: "1.4rem",
           background: "#f8f6f2",
-          padding: "0.45rem",
+          padding: "0.4rem",
           borderRadius: "14px",
           border: "1px solid #e7e1d6",
         }}
       >
         {[
-          { key: "panoramica", label: "✨ Colpo d'Occhio & Trend" },
-          { key: "operativo", label: "📊 Controllo Operativo & Registro" },
-          { key: "yoy", label: "📈 Confronto Storico YoY (Mese per Mese)" },
-          { key: "conversione", label: "🎯 Conversione Visite → Eventi" },
-          { key: "spazi", label: "🏛️ Spazi, Giorni & Servizi Extra" },
+          { key: "panoramica", label: "✨ Colpo d'Occhio" },
+          { key: "operativo", label: "📊 Controllo Operativo" },
+          { key: "yoy", label: "📈 Confronto YoY" },
+          { key: "conversione", label: "🎯 Conversione Visite" },
+          { key: "spazi", label: "🏛️ Spazi & Extra" },
         ].map((t) => {
           const active = activeTab === t.key;
           return (
@@ -369,14 +366,13 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
               type="button"
               onClick={() => setActiveTab(t.key as typeof activeTab)}
               style={{
-                flex: "1 1 200px",
-                padding: "0.7rem 1rem",
+                padding: "0.68rem 0.75rem",
                 borderRadius: "10px",
                 border: "none",
                 background: active ? "#1e1b18" : "transparent",
                 color: active ? "#ffffff" : "#475569",
                 fontWeight: 700,
-                fontSize: "0.88rem",
+                fontSize: "0.84rem",
                 cursor: "pointer",
                 fontFamily: "inherit",
                 transition: "all 0.15s ease",

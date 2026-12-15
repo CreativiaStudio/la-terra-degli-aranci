@@ -126,20 +126,24 @@ export default function ExecutiveStatsView({
     const label = isUp ? "IN CRESCITA" : isDown ? "IN CALO" : "STABILE";
     return (
       <span
+        title={`${label} vs ${prevYear}`}
         style={{
           display: "inline-flex",
           alignItems: "center",
           gap: "0.3rem",
-          padding: "0.24rem 0.6rem",
+          padding: "0.24rem 0.58rem",
           borderRadius: "999px",
           background: bg,
           color,
-          fontSize: "0.73rem",
+          fontSize: "0.72rem",
           fontWeight: 800,
-          marginTop: "0.45rem",
+          marginTop: 0,
+          whiteSpace: "nowrap",
+          width: "fit-content",
+          maxWidth: "100%",
         }}
       >
-        {arrow} {label}: {delta >= 0 ? `+${delta}` : delta}
+        {arrow} {delta >= 0 ? `+${delta}` : delta}
         {deltaPct !== null ? ` (${deltaPct >= 0 ? "+" : ""}${deltaPct}%)` : ""} vs {prevYear}
       </span>
     );
@@ -193,42 +197,66 @@ export default function ExecutiveStatsView({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.4rem" }}>
       {/* FASCIA 4 KPI TREND DIREZIONALI (COLPO D'OCCHIO IN 5 SECONDI) */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(245px, 1fr))",
-          gap: "1rem",
-        }}
-      >
+      <div className="tda-stats-kpi-grid">
         {/* KPI 1: Matrimoni Anno Corrente vs Precedente */}
         <div
           style={{
             background: "linear-gradient(135deg, #ffffff 0%, #fffaf2 100%)",
             borderRadius: "16px",
             border: "1px solid #f5d8b2",
-            padding: "1.3rem 1.4rem",
+            padding: "1.15rem 1.2rem",
             boxShadow: "0 6px 20px rgba(229,140,44,0.06)",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+            gap: "0.65rem",
+            minWidth: 0,
           }}
         >
-          <div style={{ fontSize: "0.74rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.8px", color: "#92400e" }}>
-            💍 MATRIMONI {summary.currentYear} VS {summary.prevYear}
+          <div>
+            <div
+              style={{
+                fontSize: "0.7rem",
+                fontWeight: 800,
+                textTransform: "uppercase",
+                letterSpacing: "0.06em",
+                color: "#92400e",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              💍 MATRIMONI {summary.currentYear} VS {summary.prevYear}
+            </div>
+            <div style={{ marginTop: "0.35rem" }}>
+              <div style={{ fontSize: "2.25rem", fontWeight: 900, color: "#1e1b18", lineHeight: 1.05 }}>
+                {summary.weddingsYoY.current}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#64748b", fontWeight: 600, marginTop: "0.2rem" }}>
+                nozze nel {summary.currentYear} ({summary.weddingsYoY.prev} nel {summary.prevYear})
+              </div>
+            </div>
           </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "0.6rem", marginTop: "0.3rem" }}>
-            <span style={{ fontSize: "2.45rem", fontWeight: 900, color: "#1e1b18", lineHeight: 1 }}>
-              {summary.weddingsYoY.current}
-            </span>
-            <span style={{ fontSize: "0.86rem", color: "#64748b", fontWeight: 600 }}>
-              nozze nel {summary.currentYear} ({summary.weddingsYoY.prev} nel {summary.prevYear})
-            </span>
+
+          <div>
+            {renderTrendPill(
+              summary.weddingsYoY.delta,
+              summary.weddingsYoY.deltaPct,
+              summary.prevYear
+            )}
           </div>
-          {renderTrendPill(
-            summary.weddingsYoY.delta,
-            summary.weddingsYoY.deltaPct,
-            summary.prevYear
-          )}
-          <div style={{ marginTop: "0.65rem", fontSize: "0.78rem", color: "#64748b" }}>
-            ✓ <strong>{summary.weddingsYoY.currentConfirmed}</strong> confermati · ?{" "}
-            <strong>{summary.weddingsYoY.currentOptions}</strong> opzioni verbali
+
+          <div
+            style={{
+              marginTop: "auto",
+              paddingTop: "0.6rem",
+              borderTop: "1px solid rgba(245,216,178,0.55)",
+              fontSize: "0.76rem",
+              color: "#64748b",
+            }}
+          >
+            ✓ <strong>{summary.weddingsYoY.currentConfirmed}</strong> conf. &middot; ?{" "}
+            <strong>{summary.weddingsYoY.currentOptions}</strong> opzioni
           </div>
         </div>
 
@@ -238,28 +266,58 @@ export default function ExecutiveStatsView({
             background: "linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%)",
             borderRadius: "16px",
             border: "1px solid #bbf7d0",
-            padding: "1.3rem 1.4rem",
+            padding: "1.15rem 1.2rem",
             boxShadow: "0 6px 20px rgba(22,163,74,0.06)",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+            gap: "0.65rem",
+            minWidth: 0,
           }}
         >
-          <div style={{ fontSize: "0.74rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.8px", color: "#166534" }}>
-            🔮 PROSPETTIVA MATRIMONI {summary.nextYear}
+          <div>
+            <div
+              style={{
+                fontSize: "0.7rem",
+                fontWeight: 800,
+                textTransform: "uppercase",
+                letterSpacing: "0.06em",
+                color: "#166534",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              🔮 PROSPETTIVA {summary.nextYear}
+            </div>
+            <div style={{ marginTop: "0.35rem" }}>
+              <div style={{ fontSize: "2.25rem", fontWeight: 900, color: "#16a34a", lineHeight: 1.05 }}>
+                {summary.futureOutlook.nextYearWeddings}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600, marginTop: "0.2rem" }}>
+                matrimoni {summary.nextYear}
+                {summary.futureOutlook.beyondNextYearWeddings > 0
+                  ? ` (+${summary.futureOutlook.beyondNextYearWeddings} sul ${summary.nextYear + 1})`
+                  : ""}
+              </div>
+            </div>
           </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "0.6rem", marginTop: "0.3rem" }}>
-            <span style={{ fontSize: "2.45rem", fontWeight: 900, color: "#16a34a", lineHeight: 1 }}>
-              {summary.futureOutlook.nextYearWeddings}
-            </span>
-            <span style={{ fontSize: "0.86rem", color: "#475569", fontWeight: 600 }}>
-              già in agenda {summary.nextYear}
-              {summary.futureOutlook.beyondNextYearWeddings > 0
-                ? ` (+${summary.futureOutlook.beyondNextYearWeddings} sul ${summary.nextYear + 1})`
-                : ""}
-            </span>
-          </div>
-          <div style={{ marginTop: "0.65rem" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.74rem", fontWeight: 700, color: "#166534", marginBottom: "0.25rem" }}>
-              <span>Portafoglio {summary.nextYear} rispetto al {summary.currentYear}</span>
-              <span>{summary.futureOutlook.pctOfCurrentYearWeddings ?? 0}% già coperto</span>
+
+          <div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: "0.72rem",
+                fontWeight: 700,
+                color: "#166534",
+                marginBottom: "0.3rem",
+                whiteSpace: "nowrap",
+                gap: "0.5rem",
+              }}
+            >
+              <span>Copertura vs {summary.currentYear}</span>
+              <span>{summary.futureOutlook.pctOfCurrentYearWeddings ?? 0}%</span>
             </div>
             <div style={{ height: "8px", borderRadius: "999px", background: "#dcfce7", overflow: "hidden" }}>
               <div
@@ -272,9 +330,19 @@ export default function ExecutiveStatsView({
               />
             </div>
           </div>
-          <div style={{ marginTop: "0.55rem", fontSize: "0.78rem", color: "#475569" }}>
-            ✓ <strong>{summary.futureOutlook.nextYearWeddingsConfirmed}</strong> conf. · ?{" "}
-            <strong>{summary.futureOutlook.nextYearWeddingsOptions}</strong> opz. ({summary.futureOutlook.totalFutureEvents} eventi futuri totali)
+
+          <div
+            style={{
+              marginTop: "auto",
+              paddingTop: "0.6rem",
+              borderTop: "1px solid rgba(187,247,208,0.7)",
+              fontSize: "0.76rem",
+              color: "#475569",
+            }}
+          >
+            ✓ <strong>{summary.futureOutlook.nextYearWeddingsConfirmed}</strong> conf. &middot; ?{" "}
+            <strong>{summary.futureOutlook.nextYearWeddingsOptions}</strong> opz. &middot;{" "}
+            <strong>{summary.futureOutlook.totalFutureEvents}</strong> futuri
           </div>
         </div>
 
@@ -284,23 +352,53 @@ export default function ExecutiveStatsView({
             background: "#ffffff",
             borderRadius: "16px",
             border: "1px solid #e2e8f0",
-            padding: "1.3rem 1.4rem",
+            padding: "1.15rem 1.2rem",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+            gap: "0.65rem",
+            minWidth: 0,
           }}
         >
-          <div style={{ fontSize: "0.74rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.8px", color: "#334155" }}>
-            🎉 RICEVIMENTI TOTALI {summary.currentYear}
+          <div>
+            <div
+              style={{
+                fontSize: "0.7rem",
+                fontWeight: 800,
+                textTransform: "uppercase",
+                letterSpacing: "0.06em",
+                color: "#334155",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              🎉 RICEVIMENTI {summary.currentYear}
+            </div>
+            <div style={{ marginTop: "0.35rem" }}>
+              <div style={{ fontSize: "2.25rem", fontWeight: 900, color: "#1e1b18", lineHeight: 1.05 }}>
+                {summary.eventsYoY.current}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#64748b", fontWeight: 600, marginTop: "0.2rem" }}>
+                eventi nel {summary.currentYear} ({summary.eventsYoY.prev} nel {summary.prevYear})
+              </div>
+            </div>
           </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "0.6rem", marginTop: "0.3rem" }}>
-            <span style={{ fontSize: "2.45rem", fontWeight: 900, color: "#1e1b18", lineHeight: 1 }}>
-              {summary.eventsYoY.current}
-            </span>
-            <span style={{ fontSize: "0.86rem", color: "#64748b", fontWeight: 600 }}>
-              eventi ({summary.eventsYoY.prev} nel {summary.prevYear})
-            </span>
+
+          <div>
+            {renderTrendPill(summary.eventsYoY.delta, summary.eventsYoY.deltaPct, summary.prevYear)}
           </div>
-          {renderTrendPill(summary.eventsYoY.delta, summary.eventsYoY.deltaPct, summary.prevYear)}
-          <div style={{ marginTop: "0.65rem", fontSize: "0.78rem", color: "#64748b" }}>
-            🌿 TDA: <strong>{summary.eventsYoY.tdaCurrent}</strong> &bull; 🏛️ Villa Pagodina:{" "}
+
+          <div
+            style={{
+              marginTop: "auto",
+              paddingTop: "0.6rem",
+              borderTop: "1px solid #f1f5f9",
+              fontSize: "0.76rem",
+              color: "#64748b",
+            }}
+          >
+            🌿 TDA: <strong>{summary.eventsYoY.tdaCurrent}</strong> &middot; 🏛️ Pagodina:{" "}
             <strong>{summary.eventsYoY.pagodinaCurrent}</strong>
           </div>
         </div>
@@ -310,41 +408,73 @@ export default function ExecutiveStatsView({
           style={{
             background: "linear-gradient(135deg, #1e1b18 0%, #332d27 100%)",
             borderRadius: "16px",
-            padding: "1.3rem 1.4rem",
+            padding: "1.15rem 1.2rem",
             color: "#ffffff",
+            display: "flex",
+            flexDirection: "column",
+            justifyContent: "space-between",
+            gap: "0.65rem",
+            minWidth: 0,
           }}
         >
-          <div style={{ fontSize: "0.74rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.8px", color: "#f6c177" }}>
-            🔒 ARCHIVIO PERMANENTE CRM
+          <div>
+            <div
+              style={{
+                fontSize: "0.7rem",
+                fontWeight: 800,
+                textTransform: "uppercase",
+                letterSpacing: "0.06em",
+                color: "#f6c177",
+                whiteSpace: "nowrap",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              }}
+            >
+              🔒 ARCHIVIO PERMANENTE
+            </div>
+            <div style={{ marginTop: "0.35rem" }}>
+              <div style={{ fontSize: "2.25rem", fontWeight: 900, color: "#ffffff", lineHeight: 1.05 }}>
+                {bundle.totaliGlobali.ricevimentiTotali}
+              </div>
+              <div style={{ fontSize: "0.8rem", color: "#d6cfc7", fontWeight: 600, marginTop: "0.2rem" }}>
+                ricevimenti salvati ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear})
+              </div>
+            </div>
           </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "0.6rem", marginTop: "0.3rem" }}>
-            <span style={{ fontSize: "2.45rem", fontWeight: 900, color: "#ffffff", lineHeight: 1 }}>
-              {bundle.totaliGlobali.ricevimentiTotali}
-            </span>
-            <span style={{ fontSize: "0.84rem", color: "#d6cfc7", fontWeight: 600 }}>
-              ricevimenti salvati
+
+          <div>
+            <span
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.3rem",
+                padding: "0.24rem 0.58rem",
+                borderRadius: "999px",
+                background: "rgba(34,197,94,0.18)",
+                border: "1px solid rgba(134,239,172,0.45)",
+                color: "#86efac",
+                fontSize: "0.72rem",
+                fontWeight: 700,
+                whiteSpace: "nowrap",
+                width: "fit-content",
+                maxWidth: "100%",
+              }}
+            >
+              ● Storico cumulativo · mai azzerato
             </span>
           </div>
-          <span
+
+          <div
             style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "0.3rem",
-              padding: "0.24rem 0.6rem",
-              borderRadius: "999px",
-              background: "rgba(34,197,94,0.18)",
-              border: "1px solid rgba(134,239,172,0.45)",
-              color: "#86efac",
-              fontSize: "0.72rem",
-              fontWeight: 700,
-              marginTop: "0.45rem",
+              marginTop: "auto",
+              paddingTop: "0.6rem",
+              borderTop: "1px solid rgba(255,255,255,0.12)",
+              fontSize: "0.76rem",
+              color: "#d6cfc7",
             }}
           >
-            Storico cumulativo · I dati non scadono mai
-          </span>
-          <div style={{ marginTop: "0.65rem", fontSize: "0.78rem", color: "#d6cfc7" }}>
-            👤 <strong>{bundle.totaliGlobali.clientiCrmTotali}</strong> profili CRM &bull; 🗓️{" "}
-            <strong>{bundle.totaliGlobali.appuntamentiTotali}</strong> visite ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear})
+            👤 <strong>{bundle.totaliGlobali.clientiCrmTotali}</strong> CRM &middot; 🗓️{" "}
+            <strong>{bundle.totaliGlobali.appuntamentiTotali}</strong> visite
           </div>
         </div>
       </div>

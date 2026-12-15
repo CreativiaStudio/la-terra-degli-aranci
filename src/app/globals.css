@@ -753,3 +753,65 @@ input:read-only {
   }
 }
 
+/* ============================================================================
+   Simmetria Tab & KPI Executive Statistiche (/admin/statistiche)
+   ============================================================================ */
+
+.tda-stats-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.45rem;
+  align-items: stretch;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.tda-stats-tabs > button {
+  min-width: 0;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1023px) {
+  .tda-stats-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tda-stats-tabs > button {
+    white-space: normal;
+    line-height: 1.25;
+  }
+  .tda-stats-tabs > *:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
+
+.tda-stats-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: stretch;
+}
+
+.tda-stats-kpi-grid > * {
+  min-width: 0;
+}
+
+@media (max-width: 1079px) {
+  .tda-stats-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 599px) {
+  .tda-stats-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.85rem;
+  }
+}
+
