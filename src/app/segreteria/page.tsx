@@ -1,7 +1,7 @@
-import { getAllAppointmentsLocal, getQuickCalendarOptionsLocal } from "@/lib/localDb";
+import { getAllAppointmentsLocal } from "@/lib/localDb";
 import { getActiveReservations } from "@/lib/slotAvailability";
-import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
-import { getMergedRealAppointments, getGCalStateCached } from "@/lib/gcalProjection";
+import { loadCalendarioPageData } from "@/lib/calendarioLoader";
+import { getMergedRealAppointments } from "@/lib/gcalProjection";
 import SegreteriaClient from "./SegreteriaClient";
 
 export const dynamic = "force-dynamic";
@@ -9,14 +9,11 @@ export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
 export default async function SegreteriaPage() {
-  await hydrateStoreFromCloud();
-  const [appointments, gcalState] = await Promise.all([
-    getMergedRealAppointments(getAllAppointmentsLocal()),
-    getGCalStateCached(),
-  ]);
+  const calendarData = await loadCalendarioPageData({ includeFinancials: false });
+  const appointments = await getMergedRealAppointments(getAllAppointmentsLocal());
 
   const localReservations = getActiveReservations(new Date());
-  const gcalReservations = (gcalState?.events || [])
+  const gcalReservations = (calendarData.gcalEvents || [])
     .filter((ev) => ev && ev.event_kind !== "appuntamento" && ev.start)
     .map((ev) => {
       const mDate = /^(\d{4}-\d{2}-\d{2})/.exec(String(ev.start));
@@ -43,14 +40,11 @@ export default async function SegreteriaPage() {
     })
     .filter((r): r is NonNullable<typeof r> => Boolean(r));
 
-  const reservations = [...localReservations, ...gcalReservations];
-  const quickOptions = getQuickCalendarOptionsLocal();
-
   return (
     <SegreteriaClient
       initialAppointments={appointments}
-      initialReservations={reservations}
-      initialQuickOptions={quickOptions}
+      initialReservations={[...localReservations, ...gcalReservations]}
+      calendarData={calendarData}
     />
   );
 }

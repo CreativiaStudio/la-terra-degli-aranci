@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import type { Appointment, AppointmentPreferences, QuickCalendarOptionLocal } from "@/lib/localDb";
+import type { CalendarioPagePayload } from "@/lib/calendarioLoader";
+import CalendarioClient from "@/app/admin/calendario/CalendarioClient";
 import {
   saveAppointmentPreferencesAction,
   updateAppointmentStatoAction,
@@ -15,11 +17,6 @@ import {
 /* Props                                                               */
 /* ------------------------------------------------------------------ */
 
-/**
- * Prenotazione attiva (firmata o opzionata) restituita da
- * `getActiveReservations`. Il tipo è replicato qui per non importare nel
- * bundle client il modulo server `slotAvailability` (dipendente da `fs`).
- */
 interface ReservationLite {
   quoteId: string;
   date: string;
@@ -32,11 +29,13 @@ interface ReservationLite {
 interface SegreteriaClientProps {
   initialAppointments: Appointment[];
   initialReservations: ReservationLite[];
-  initialQuickOptions: QuickCalendarOptionLocal[];
+  calendarData: CalendarioPagePayload;
 }
 
 type CategoriaFilter = "tutti" | "wedding" | "privato";
-type TabId = "agenda" | "calendar" | "tour";
+type FocusRange = "oggi" | "domani" | "settimana" | "giorno" | "tutti";
+type LocationScope = "tutte" | "tda" | "pagodina";
+type TabId = "calendar" | "agenda" | "tour";
 
 /* ------------------------------------------------------------------ */
 /* Opzioni modale Preferenze (tocco rapido)                            */
@@ -657,14 +656,19 @@ const cardStyle: CSSProperties = {
 export default function SegreteriaClient({
   initialAppointments,
   initialReservations,
-  initialQuickOptions,
+  calendarData,
 }: SegreteriaClientProps) {
   const [list, setList] = useState<Appointment[]>(initialAppointments);
   const reservations = initialReservations;
-  const quickOptions = initialQuickOptions;
-  const [activeTab, setActiveTab] = useState<TabId>("agenda");
+  const quickOptions = calendarData.quickOptions;
+  const [activeTab, setActiveTab] = useState<TabId>("calendar");
   const [categoria, setCategoria] = useState<CategoriaFilter>("tutti");
-  const [soloOggi, setSoloOggi] = useState(false);
+  const [focusRange, setFocusRange] = useState<FocusRange>("tutti");
+  const todayIso = useMemo(() => toIsoDate(new Date()), []);
+  const tomorrowIso = useMemo(() => addDays(todayIso, 1), [todayIso]);
+  const weekEndIso = useMemo(() => addDays(todayIso, 7), [todayIso]);
+  const [focusDate, setFocusDate] = useState<string>(todayIso);
+  const [locationScope, setLocationScope] = useState<LocationScope>("tutte");
   const [query, setQuery] = useState("");
   const [visibleCount, setVisibleCount] = useState(25);
   const [editing, setEditing] = useState<Appointment | null>(null);
@@ -675,9 +679,6 @@ export default function SegreteriaClient({
   const [activeAppointmentId, setActiveAppointmentId] = useState<string | null>(null);
   /** Chiave `${appointmentId}::${serviceTitle}` dell'assegnazione in corso. */
   const [tourPendingKey, setTourPendingKey] = useState<string | null>(null);
-
-  const todayIso = useMemo(() => toIsoDate(new Date()), []);
-  const tomorrowIso = useMemo(() => addDays(todayIso, 1), [todayIso]);
 
   const showFeedback = (tone: "ok" | "err", text: string) => {
     setFeedback({ tone, text });
@@ -693,11 +694,25 @@ export default function SegreteriaClient({
     return indexed.filter(({ hay }) => terms.every((t) => hay.includes(t))).map(({ a }) => a);
   }, [indexed, query]);
 
-  // 2) Oggi
-  const preCategoria = useMemo(
-    () => (soloOggi ? searched.filter((a) => a.dataAppuntamento === todayIso) : searched),
-    [searched, soloOggi, todayIso]
-  );
+  // 2) Focus Giorno / Finestra temporale + Location
+  const preCategoria = useMemo(() => {
+    return searched.filter((a) => {
+      const d = a.dataAppuntamento || "";
+      if (focusRange === "oggi" && d !== todayIso) return false;
+      if (focusRange === "domani" && d !== tomorrowIso) return false;
+      if (focusRange === "settimana" && (!d || d < todayIso || d > weekEndIso)) return false;
+      if (focusRange === "giorno" && d !== focusDate) return false;
+
+      if (locationScope !== "tutte") {
+        const isPagodina = normalize(
+          `${a.note || ""} ${a.preferenze?.noteGenerali || ""}`
+        ).includes("pagodina");
+        if (locationScope === "pagodina" && !isPagodina) return false;
+        if (locationScope === "tda" && isPagodina) return false;
+      }
+      return true;
+    });
+  }, [searched, focusRange, todayIso, tomorrowIso, weekEndIso, focusDate, locationScope]);
 
   const counts = useMemo(() => {
     const wedding = preCategoria.filter((a) => a.tipo === "wedding").length;
@@ -722,6 +737,24 @@ export default function SegreteriaClient({
       return aPast ? -cmp : cmp;
     });
   }, [filtered, todayIso]);
+
+  // Raggruppamento giorno per giorno per la vista Focus Appuntamenti
+  const groupedDays = useMemo(() => {
+    const visible = sorted.slice(0, visibleCount);
+    const groups: Array<{ dateKey: string; items: Appointment[] }> = [];
+    const byKey = new Map<string, Appointment[]>();
+    for (const item of visible) {
+      const key = item.dataAppuntamento || "Senza data";
+      let bucket = byKey.get(key);
+      if (!bucket) {
+        bucket = [];
+        byKey.set(key, bucket);
+        groups.push({ dateKey: key, items: bucket });
+      }
+      bucket.push(item);
+    }
+    return groups;
+  }, [sorted, visibleCount]);
 
   const kpi = useMemo(() => {
     const wedding = list.filter((a) => a.tipo === "wedding").length;
@@ -877,8 +910,8 @@ export default function SegreteriaClient({
         }}
       >
         {[
-          { id: "agenda" as const, icon: "📅", label: "Agenda Appuntamenti & Visite" },
-          { id: "calendar" as const, icon: "📆", label: "Calendario Disponibilità Location" },
+          { id: "calendar" as const, icon: "📅", label: "Calendario & Disponibilità" },
+          { id: "agenda" as const, icon: "🎯", label: "Focus Appuntamenti" },
           { id: "tour" as const, icon: "🌿", label: "Tour Fotografico Servizi" },
         ].map((t) => {
           const active = activeTab === t.id;
@@ -979,12 +1012,113 @@ export default function SegreteriaClient({
             />
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", alignItems: "center" }}>
-              <FilterPill active={soloOggi} onClick={() => { setSoloOggi((v) => !v); setVisibleCount(25); }} tone="orange">
-                ☀️ Oggi
-              </FilterPill>
+              {(
+                [
+                  { id: "oggi" as const, label: "☀️ Oggi" },
+                  { id: "domani" as const, label: "🌅 Domani" },
+                  { id: "settimana" as const, label: "📆 Prossimi 7gg" },
+                  { id: "giorno" as const, label: "🗓️ Giorno Specifico" },
+                  { id: "tutti" as const, label: "📋 Tutti" },
+                ] as const
+              ).map((r) => (
+                <FilterPill
+                  key={r.id}
+                  active={focusRange === r.id}
+                  onClick={() => {
+                    setFocusRange(r.id);
+                    setVisibleCount(25);
+                  }}
+                  tone="orange"
+                >
+                  {r.label}
+                </FilterPill>
+              ))}
+            </div>
 
-              <span style={{ width: "1px", height: "26px", background: "#eae5db", margin: "0 0.2rem" }} />
+            {focusRange === "giorno" && (
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: "0.5rem",
+                  background: "#faf8f5",
+                  border: "1px solid #eadfcd",
+                  borderRadius: "12px",
+                  padding: "0.55rem 0.75rem",
+                }}
+              >
+                <span style={{ fontSize: "0.82rem", fontWeight: 800, color: "#6e6a63" }}>
+                  Seleziona data:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFocusDate((d) => addDays(d, -1))}
+                  aria-label="Giorno precedente"
+                  style={{
+                    minHeight: "38px",
+                    padding: "0 0.8rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d6cebf",
+                    background: "#ffffff",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  ‹
+                </button>
+                <input
+                  type="date"
+                  value={focusDate}
+                  onChange={(e) => e.target.value && setFocusDate(e.target.value)}
+                  aria-label="Data Focus Appuntamenti"
+                  style={{
+                    minHeight: "38px",
+                    padding: "0.35rem 0.7rem",
+                    borderRadius: "9px",
+                    border: "1px solid #e58c2c",
+                    background: "#ffffff",
+                    fontWeight: 800,
+                    fontFamily: "inherit",
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => setFocusDate((d) => addDays(d, 1))}
+                  aria-label="Giorno successivo"
+                  style={{
+                    minHeight: "38px",
+                    padding: "0 0.8rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d6cebf",
+                    background: "#ffffff",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  ›
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFocusDate(todayIso)}
+                  style={{
+                    minHeight: "38px",
+                    padding: "0 0.8rem",
+                    borderRadius: "9px",
+                    border: "1px solid #d6cebf",
+                    background: focusDate === todayIso ? "#1e1b18" : "#ffffff",
+                    color: focusDate === todayIso ? "#ffffff" : "#514d48",
+                    fontWeight: 700,
+                    fontSize: "0.82rem",
+                    cursor: "pointer",
+                  }}
+                >
+                  Torna a Oggi
+                </button>
+              </div>
+            )}
 
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", alignItems: "center" }}>
               {([
                 { key: "tutti" as const, label: "Tutti", count: counts.tutti },
                 { key: "wedding" as const, label: "💍 Solo Wedding", count: counts.wedding },
@@ -1014,24 +1148,92 @@ export default function SegreteriaClient({
                   </span>
                 </FilterPill>
               ))}
+
+              <span style={{ width: "1px", height: "26px", background: "#eae5db", margin: "0 0.2rem" }} />
+
+              {(
+                [
+                  { id: "tutte" as const, label: "Tutte le Location" },
+                  { id: "tda" as const, label: "🍊 La Terra degli Aranci" },
+                  { id: "pagodina" as const, label: "🌿 Villa Pagodina" },
+                ] as const
+              ).map((loc) => (
+                <FilterPill
+                  key={loc.id}
+                  active={locationScope === loc.id}
+                  onClick={() => {
+                    setLocationScope(loc.id);
+                    setVisibleCount(25);
+                  }}
+                  tone="dark"
+                >
+                  {loc.label}
+                </FilterPill>
+              ))}
             </div>
           </div>
 
-          {/* Elenco appuntamenti */}
-          <div style={{ display: "grid", gap: "0.9rem" }}>
-            {sorted.slice(0, visibleCount).map((a) => (
-              <AppuntamentoCard
-                key={a.id}
-                appointment={a}
-                todayIso={todayIso}
-                tomorrowIso={tomorrowIso}
-                pending={pendingId === a.id}
-                onStatus={handleStatus}
-                onOpenPreferences={() => setEditing(a)}
-                onStartTour={() => handleStartTourFor(a.id)}
-                onEditDetails={() => setDetailsEditing(a)}
-              />
-            ))}
+          {/* Elenco appuntamenti raggruppato giorno per giorno */}
+          <div style={{ display: "grid", gap: "1.3rem" }}>
+            {groupedDays.map((group) => {
+              const isTodayGroup = group.dateKey === todayIso;
+              const isTomorrowGroup = group.dateKey === tomorrowIso;
+              const dayHeading =
+                group.dateKey === "Senza data"
+                  ? "Data da definire"
+                  : formatDataLunga(group.dateKey).replace(/^./, (c) => c.toUpperCase());
+
+              return (
+                <div key={group.dateKey} style={{ display: "grid", gap: "0.75rem" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "0.5rem",
+                      padding: "0.45rem 0.8rem",
+                      borderRadius: "10px",
+                      background: isTodayGroup ? "#fff7ed" : "#f4efe6",
+                      border: `1px solid ${isTodayGroup ? "#fed7aa" : "#e5ddd1"}`,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                      <span style={{ fontWeight: 800, fontSize: "0.94rem", color: "#1e1b18" }}>
+                        📅 {dayHeading}
+                      </span>
+                      {isTodayGroup && (
+                        <span style={{ fontSize: "0.7rem", fontWeight: 800, background: "#e58c2c", color: "#fff", padding: "2px 8px", borderRadius: "999px" }}>
+                          OGGI
+                        </span>
+                      )}
+                      {isTomorrowGroup && (
+                        <span style={{ fontSize: "0.7rem", fontWeight: 800, background: "#1e3a2f", color: "#fff", padding: "2px 8px", borderRadius: "999px" }}>
+                          DOMANI
+                        </span>
+                      )}
+                    </div>
+                    <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#6e6a63" }}>
+                      {group.items.length} {group.items.length === 1 ? "visita" : "visite"}
+                    </span>
+                  </div>
+
+                  {group.items.map((a) => (
+                    <AppuntamentoCard
+                      key={a.id}
+                      appointment={a}
+                      todayIso={todayIso}
+                      tomorrowIso={tomorrowIso}
+                      pending={pendingId === a.id}
+                      onStatus={handleStatus}
+                      onOpenPreferences={() => setEditing(a)}
+                      onStartTour={() => handleStartTourFor(a.id)}
+                      onEditDetails={() => setDetailsEditing(a)}
+                    />
+                  ))}
+                </div>
+              );
+            })}
 
             {sorted.length > visibleCount && (
               <button
@@ -1078,7 +1280,25 @@ export default function SegreteriaClient({
 
       {/* ============================ CALENDARIO ============================ */}
       {activeTab === "calendar" && (
-        <CalendarioDisponibilita reservations={reservations} quickOptions={quickOptions} />
+        <CalendarioClient
+          roleMode="segreteria"
+          quotes={calendarData.quotes}
+          signedPdfs={[]}
+          pendingContracts={calendarData.pendingContracts}
+          quickOptions={calendarData.quickOptions}
+          localAppointments={calendarData.localAppointments}
+          gcalEvents={calendarData.gcalEvents}
+          gcalAuth={calendarData.gcalAuth}
+          gcalAnomalies={[]}
+          gcalWriteEnabled={false}
+          registeredClients={[]}
+          onFocusAppointmentDate={(iso) => {
+            setFocusRange("giorno");
+            setFocusDate(iso);
+            setVisibleCount(50);
+            setActiveTab("agenda");
+          }}
+        />
       )}
 
       {/* ============================== TOUR ============================== */}

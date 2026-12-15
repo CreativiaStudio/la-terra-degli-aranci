@@ -88,6 +88,8 @@ interface CalendarioClientProps {
   initialDate?: string;
   localAppointments?: Appointment[];
   registeredClients?: RegisteredClientOption[];
+  roleMode?: "admin" | "segreteria";
+  onFocusAppointmentDate?: (isoDate: string) => void;
 }
 
 export type LocationKey = "tutte" | "laterradegliaranci" | "villa_pagodina" | "sala_bianca" | "sala_tufo" | "giardino";
@@ -1759,7 +1761,10 @@ export default function CalendarioClient({
   initialDate,
   localAppointments = [],
   registeredClients = [],
+  roleMode = "admin",
+  onFocusAppointmentDate,
 }: CalendarioClientProps) {
+  const isSegreteria = roleMode === "segreteria";
   const router = useRouter();
   // Supporta parametro mese iniziale (es. 2027-07) o fallback mese corrente.
   const [currentMonth, setCurrentMonth] = useState<Date>(() => {
@@ -1806,6 +1811,7 @@ export default function CalendarioClient({
   const [assocMessage, setAssocMessage] = useState("");
 
   const handleOpenAssociateModal = (evt: CalendarEvent) => {
+    if (isSegreteria) return;
     setAssocEvent(evt);
     const clean = (evt.clientName || "").replace(/^\?\s*/, "").replace(/^VP\s*[-:]?\s*/i, "").trim();
     const parts = clean.split(" ");
@@ -2055,6 +2061,7 @@ export default function CalendarioClient({
     formula?: OptionFormula;
     client?: RegisteredClientOption | null;
   }) => {
+    if (isSegreteria) return;
     const client = preset?.client ?? slotSelectedClient;
     if (client) {
       setOptClientMode("existing");
@@ -2081,6 +2088,7 @@ export default function CalendarioClient({
   };
 
   const handleChooseSlot = (slot: SlotChoice) => {
+    if (isSegreteria) return;
     setSlotSelectedClient(null);
     setSlotClientSearch("");
     setSlotChoice(slot);
@@ -2331,14 +2339,16 @@ export default function CalendarioClient({
           <span style={SLOT_FREE_TEXT} title={`${fullName}: libera`}>
             🟢 Libera
           </span>
-          <BloccaLink
-            iso={plan.iso}
-            turno={turno}
-            mini
-            formula={macro === "tufo" ? "sala_tufo" : "sala_bianca"}
-            title={`Blocca ${fullName} · ${turno === "cena" ? "Cena" : "Pranzo"}`}
-            onChoose={handleChooseSlot}
-          />
+          {!isSegreteria && (
+            <BloccaLink
+              iso={plan.iso}
+              turno={turno}
+              mini
+              formula={macro === "tufo" ? "sala_tufo" : "sala_bianca"}
+              title={`Blocca ${fullName} · ${turno === "cena" ? "Cena" : "Pranzo"}`}
+              onChoose={handleChooseSlot}
+            />
+          )}
         </div>
       );
     }
@@ -2369,7 +2379,9 @@ export default function CalendarioClient({
             <span style={FREE_BADGE} title="Sala Bianca & Giardini + Sala Tufo & Parco liberi">
               🟢 Libera
             </span>
-            <BloccaLink iso={plan.iso} turno={turno} compact onChoose={handleChooseSlot} />
+            {!isSegreteria && (
+              <BloccaLink iso={plan.iso} turno={turno} compact onChoose={handleChooseSlot} />
+            )}
           </div>
         </div>
       );
@@ -2515,11 +2527,11 @@ export default function CalendarioClient({
             📅 Calendario Villa &amp; Disponibilità
           </h1>
 
-          {/* Pillola stato Google Calendar compatta (espandibile con 1 clic) */}
+          {/* Pillola stato Google Calendar compatta (espandibile con 1 clic in Admin) */}
           <div style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
             <button
               type="button"
-              onClick={() => setGcalPanelOpen((v) => !v)}
+              onClick={() => !isSegreteria && setGcalPanelOpen((v) => !v)}
               style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -2531,15 +2543,15 @@ export default function CalendarioClient({
                 color: gcalAuth?.connected ? "#166534" : "#c2410c",
                 fontSize: "0.76rem",
                 fontWeight: 800,
-                cursor: "pointer",
+                cursor: isSegreteria ? "default" : "pointer",
                 fontFamily: "inherit",
               }}
             >
               {gcalAuth?.connected
                 ? `🟢 Google Calendar (${gcalAuth.email || "segreteriatda@gmail.com"})`
                 : "⚠️ Google Calendar non connesso"}
-              {gcalAnomalies.length > 0 && ` · ⚠️ ${gcalAnomalies.length}`}
-              <span>{gcalPanelOpen ? "▴" : "▾"}</span>
+              {!isSegreteria && gcalAnomalies.length > 0 && ` · ⚠️ ${gcalAnomalies.length}`}
+              {!isSegreteria && <span>{gcalPanelOpen ? "▴" : "▾"}</span>}
             </button>
 
             {gcalAuth?.connected && !gcalWriteEnabled && (
@@ -2586,7 +2598,24 @@ export default function CalendarioClient({
           </div>
         </div>
 
-        {!gcalWriteEnabled ? (
+        {isSegreteria ? (
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "0.4rem",
+              padding: "0.45rem 0.9rem",
+              borderRadius: "999px",
+              background: "#ecfdf5",
+              border: "1px solid #86efac",
+              color: "#166534",
+              fontSize: "0.78rem",
+              fontWeight: 800,
+            }}
+          >
+            🔒 Vista Accoglienza · Zero Dati Finanziari
+          </span>
+        ) : !gcalWriteEnabled ? (
           <a
             href={buildGoogleCalendarDayUrl({
               date:
@@ -2661,7 +2690,7 @@ export default function CalendarioClient({
       </div>
 
       {/* PANNELLO DETTAGLI GOOGLE CALENDAR (COLLASSABILE — APERTO DI DEFAULT SOLO SE DISCONNESSO O CON ANOMALIE) */}
-      {gcalPanelOpen && (
+      {!isSegreteria && gcalPanelOpen && (
       <section
         aria-label="Sincronizzazione Google Calendar"
         style={{
@@ -3286,7 +3315,7 @@ export default function CalendarioClient({
                           )}
                         </div>
 
-                        {!gcalWriteEnabled ? (
+                        {!isSegreteria && (!gcalWriteEnabled ? (
                           <a
                             href={buildGoogleCalendarDayUrl({
                               date: plan.iso,
@@ -3351,7 +3380,7 @@ export default function CalendarioClient({
                           >
                             ＋
                           </button>
-                        )}
+                        ))}
                       </div>
 
                       {/* Giorno totalmente vuoto: colpo d'occhio pulito */}
@@ -4320,7 +4349,28 @@ export default function CalendarioClient({
                     Domani
                   </button>
 
-                  {!gcalWriteEnabled ? (
+                  {isSegreteria ? (
+                    onFocusAppointmentDate ? (
+                      <button
+                        type="button"
+                        onClick={() => onFocusAppointmentDate(dayIso)}
+                        style={{
+                          padding: "0.42rem 0.78rem",
+                          borderRadius: "9px",
+                          background: "#1e3a2f",
+                          border: "none",
+                          color: "#ffffff",
+                          fontSize: "0.78rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        🎯 Apri in Focus Appuntamenti
+                      </button>
+                    ) : null
+                  ) : !gcalWriteEnabled ? (
                     <a
                       href={buildGoogleCalendarDayUrl({
                         date: dayIso,
@@ -4614,14 +4664,14 @@ export default function CalendarioClient({
             </button>
 
             <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 800 }}>
-              GESTIONE DIREZIONALE EVENTO &amp; APPUNTAMENTO
+              {isSegreteria ? "VISTA ACCOGLIENZA · ZERO DATI FINANZIARI" : "GESTIONE DIREZIONALE EVENTO & APPUNTAMENTO"}
             </span>
             <h2 style={{ margin: "0.3rem 0 1rem 0", color: "#1e1b18", fontSize: "1.6rem", fontFamily: "Georgia, serif" }}>
               {selectedEvent.title}
             </h2>
 
             {/* Blocco Evento Amici: slot occupato senza contratto formale */}
-            {selectedEvent.isAmici && (
+            {!isSegreteria && selectedEvent.isAmici && (
               <div
                 style={{
                   background: "#eef2ff",
@@ -4679,7 +4729,7 @@ export default function CalendarioClient({
                   )}
                 </div>
 
-                {isReadOnlyGCalEvent && (
+                {!isSegreteria && isReadOnlyGCalEvent && (
                   <div
                     style={{
                       marginBottom: "0.85rem",
@@ -4749,7 +4799,7 @@ export default function CalendarioClient({
                       &ldquo;{selectedEvent.note}&rdquo;
                     </div>
                   )}
-                  {(selectedEvent.clientId || selectedEvent.quoteId) && !selectedEvent.isInternalMemo && (
+                  {!isSegreteria && (selectedEvent.clientId || selectedEvent.quoteId) && !selectedEvent.isInternalMemo && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.65rem" }}>
                       {selectedEvent.clientId && (
                         <Link
@@ -4788,7 +4838,7 @@ export default function CalendarioClient({
                   )}
                 </div>
 
-                {selectedEvent.hasIncompleteData ? (
+                {!isSegreteria && (selectedEvent.hasIncompleteData ? (
                   <div style={{ background: "#fff", border: "1px solid #fed7aa", borderRadius: "10px", padding: "0.75rem", marginTop: "0.5rem" }}>
                     <div style={{ fontSize: "0.82rem", color: "#c2410c", fontWeight: 700, marginBottom: "0.4rem" }}>
                       ⚠️ Dati anagrafici CRM incompleti
@@ -4817,12 +4867,12 @@ export default function CalendarioClient({
                   <div style={{ fontSize: "0.82rem", color: "#166534", fontWeight: 700 }}>
                     ✓ Scheda cliente CRM associata e validata.
                   </div>
-                )}
+                ))}
               </div>
             )}
 
-            {/* Blocco opzione veloce 7gg da calendario: conversione in contratto con 1 click */}
-            {selectedEvent.isQuickOption && (
+            {/* Blocco opzione veloce 7gg da calendario: conversione in contratto con 1 click (solo Admin) */}
+            {!isSegreteria && selectedEvent.isQuickOption && (
               <div style={{
                 background: "#fffbeb",
                 border: `1.5px solid ${COLOR_PENDING}`,
@@ -4877,8 +4927,8 @@ export default function CalendarioClient({
               </div>
             )}
 
-            {/* Blocco ciclo di vita: opzione pending con azioni rapide */}
-            {selectedEvent.isPending && !selectedEvent.isQuickOption && (
+            {/* Blocco ciclo di vita: opzione pending con azioni rapide (solo Admin) */}
+            {!isSegreteria && selectedEvent.isPending && !selectedEvent.isQuickOption && (
               <div style={{
                 background: "#fff7ed",
                 border: `1px solid ${COLOR_PENDING}`,
@@ -4928,7 +4978,7 @@ export default function CalendarioClient({
               </div>
             )}
 
-            {/* Blocco ciclo di vita: contratto firmato */}
+            {/* Blocco ciclo di vita: contratto firmato (in Segreteria zero PDF/link economici) */}
             {selectedEvent.isSigned && (
               <div style={{
                 background: "#f0fdf4",
@@ -4938,14 +4988,14 @@ export default function CalendarioClient({
                 marginBottom: "1.4rem"
               }}>
                 <div style={{ fontWeight: 800, color: "#15803d", marginBottom: "0.5rem" }}>
-                  ✅ CONTRATTO FIRMATO — Data bloccata
+                  ✅ {isSegreteria ? "DATA CONFERMATA — Occupazione Location" : "CONTRATTO FIRMATO — Data bloccata"}
                 </div>
-                <div style={{ fontSize: "0.9rem", color: "#2c2a27", marginBottom: selectedEvent.signedPdfUrl ? "0.75rem" : 0 }}>
+                <div style={{ fontSize: "0.9rem", color: "#2c2a27", marginBottom: !isSegreteria && selectedEvent.signedPdfUrl ? "0.75rem" : 0 }}>
                   {selectedEvent.tipoEsclusiva === "esclusiva"
                     ? `Formula: Esclusiva villa — riservata SOLO per ${exclusiveTurnoLabel(selectedEvent, selectedEvent.turno === "cena" ? "cena" : "pranzo")}. L'altro turno resta libero e prenotabile.`
                     : `Formula: Semi-esclusiva (turno ${selectedEvent.turno === "cena" ? "cena" : "pranzo"}).`}
                 </div>
-                {selectedEvent.signedPdfUrl ? (
+                {!isSegreteria && (selectedEvent.signedPdfUrl ? (
                   <a
                     href={selectedEvent.signedPdfUrl}
                     target="_blank"
@@ -4958,10 +5008,47 @@ export default function CalendarioClient({
                   <span style={{ fontSize: "0.85rem", color: "#78716c" }}>
                     Stato confermato (PDF firmato non ancora archiviato su storage).
                   </span>
-                )}
+                ))}
               </div>
             )}
 
+            {isSegreteria ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
+                <div style={{ background: "#faf8f5", border: "1px solid #e8e2d9", borderRadius: "14px", padding: "1rem 1.1rem", display: "grid", gap: "0.45rem", fontSize: "0.9rem" }}>
+                  <div><strong>📅 Data:</strong> {formatDateOnly(selectedEvent.data)}</div>
+                  <div><strong>🕒 Ora / Turno:</strong> {selectedEvent.ora || selectedEvent.turno || "Da definire"}</div>
+                  <div><strong>🏷️ Tipologia:</strong> {selectedEvent.sottoTipo || selectedEvent.tipo}</div>
+                  <div><strong>🏛️ Sala / Location:</strong> {selectedEvent.location === "villa_pagodina" ? "Villa Pagodina" : selectedEvent.sala === "sala_bianca" ? "Sala Bianca e giardini" : selectedEvent.sala === "sala_tufo" ? "Sala Tufo e giardini" : selectedEvent.sala === "evento_in_giardino" ? "Evento in giardino" : "Esclusiva Intera Location"}</div>
+                  {selectedEvent.note && (
+                    <div><strong>📝 Note:</strong> {selectedEvent.note}</div>
+                  )}
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.65rem", flexWrap: "wrap" }}>
+                  {onFocusAppointmentDate && selectedEvent.data && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const iso = selectedEvent.data;
+                        setSelectedEvent(null);
+                        setEditForm(null);
+                        onFocusAppointmentDate(iso);
+                      }}
+                      style={{ padding: "0.75rem 1.15rem", background: "#1e3a2f", border: "none", borderRadius: "10px", fontWeight: 800, color: "#ffffff", cursor: "pointer" }}
+                    >
+                      🎯 Apri Visite del Giorno in Focus
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => { setSelectedEvent(null); setEditForm(null); }}
+                    style={{ padding: "0.75rem 1.1rem", background: "#f5f0e8", border: "none", borderRadius: "10px", fontWeight: 700, color: "#78716c", cursor: "pointer" }}
+                  >
+                    Chiudi
+                  </button>
+                </div>
+              </div>
+            ) : (
             <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
 
               {isReadOnlyGCalEvent && (
@@ -5151,14 +5238,15 @@ export default function CalendarioClient({
               </div>
 
             </div>
+            )}
 
           </div>
         </div>
         );
       })()}
 
-      {/* SCELTA SLOT LIBERO: contratto completo oppure opzione rapida */}
-      {slotChoice && (
+      {/* SCELTA SLOT LIBERO: contratto completo oppure opzione rapida (solo Admin) */}
+      {!isSegreteria && slotChoice && (
         <div style={MODAL_OVERLAY} onClick={() => setSlotChoice(null)}>
           <div
             role="dialog"
@@ -5353,8 +5441,8 @@ export default function CalendarioClient({
         </div>
       )}
 
-      {/* MODALE OPZIONE RAPIDA 7GG */}
-      {optionModalOpen && (
+      {/* MODALE OPZIONE RAPIDA 7GG (solo Admin) */}
+      {!isSegreteria && optionModalOpen && (
         <div style={MODAL_OVERLAY} onClick={() => !optSaving && setOptionModalOpen(false)}>
           <form
             role="dialog"
@@ -5598,8 +5686,8 @@ export default function CalendarioClient({
         </div>
       )}
 
-      {/* MODALE ASSOCIAZIONE EVENTO GCAL A CLIENTE CRM */}
-      {associateModalOpen && (
+      {/* MODALE ASSOCIAZIONE EVENTO GCAL A CLIENTE CRM (solo Admin) */}
+      {!isSegreteria && associateModalOpen && (
         <div style={MODAL_OVERLAY} onClick={() => !assocPending && setAssociateModalOpen(false)}>
           <div
             role="dialog"
