@@ -576,6 +576,9 @@ test("Controlli statici sicurezza archivio documenti, zero URL pubblici e Brand 
   for (const file of [
     "src/lib/documentVault.ts",
     "src/lib/gdriveBackup.ts",
+    "src/lib/presentazioniCloud.ts",
+    "src/lib/presentazioniAnalyticsUtils.ts",
+    "src/app/admin/presentazioni/PresentazioniAdminClient.tsx",
     "src/app/api/generate-pdf/route.ts",
     "src/app/api/pdf/[id]/route.ts",
     "src/app/admin/contratti/page.tsx",
@@ -702,4 +705,126 @@ test("Anti-overwrite R2: errore transitorio in lettura NON azzera mai analytics 
   assert.ok(feedRaw, "blackbox/recent_feed.json deve restare intatto");
   const feedParsed = JSON.parse(feedRaw);
   assert.equal(feedParsed.some((e) => e.action === "SEED_FEED_TEST"), true);
+});
+
+test("Analytics Presentazioni: aggregazione mensile permanente su R2, backfill storico da recentEvents e filtro per presentazione", async () => {
+  // 1. Seed legacy qr_analytics.json senza byMonth (solo bySlug + recentEvents di Ottobre e Novembre 2026)
+  const legacyAnalytics = {
+    bySlug: {
+      matrimoni: {
+        qrScansTotal: 5,
+        qrScansUnique: 3,
+        directViewsTotal: 2,
+        directViewsUnique: 2,
+        lastScanAt: "2026-11-20T15:00:00.000Z",
+      },
+      hub: {
+        qrScansTotal: 1,
+        qrScansUnique: 1,
+        directViewsTotal: 1,
+        directViewsUnique: 1,
+        lastScanAt: "2026-10-12T10:00:00.000Z",
+      },
+    },
+    recentEvents: [
+      {
+        timestamp: "2026-11-20T15:00:00.000Z",
+        slug: "matrimoni",
+        source: "qr",
+        isUnique: true,
+        device: "iPhone / iPad",
+      },
+      {
+        timestamp: "2026-11-05T12:00:00.000Z",
+        slug: "matrimoni",
+        source: "direct",
+        isUnique: false,
+        device: "Desktop",
+      },
+      {
+        timestamp: "2026-10-12T10:00:00.000Z",
+        slug: "hub",
+        source: "qr",
+        isUnique: true,
+        device: "Android",
+      },
+    ],
+    updatedAt: "2026-11-20T15:00:00.000Z",
+  };
+
+  mockR2.setRaw(
+    "la-terra-degli-aranci",
+    "presentazioni/qr_analytics.json",
+    JSON.stringify(legacyAnalytics, null, 2)
+  );
+
+  // Backfill in lettura preserva i totali lifetime e ricostruisce i mesi reali da recentEvents
+  const backfilled = await presentazioniCloud.getPresentationAnalytics();
+  assert.equal(backfilled.bySlug.matrimoni.qrScansTotal, 5);
+  assert.equal(backfilled.byMonth["2026-10"]?.qrScansTotal, 1);
+  assert.equal(backfilled.byMonth["2026-10"]?.bySlug.hub?.qrScansUnique, 1);
+  assert.equal(backfilled.byMonth["2026-11"]?.qrScansTotal, 1);
+  assert.equal(backfilled.byMonth["2026-11"]?.directViewsTotal, 1);
+
+  // 2. Nuove scansioni di Dicembre 2026 salvate su R2 preservando byMonth permanente
+  await presentazioniCloud.recordPresentationScan({
+    slug: "matrimoni",
+    source: "qr",
+    isUnique: true,
+    userAgent: "TestAgent/1.0",
+    timestamp: "2026-12-15T10:00:00.000Z",
+  });
+  await presentazioniCloud.recordPresentationScan({
+    slug: "hub",
+    source: "direct",
+    isUnique: true,
+    userAgent: "TestAgent/1.0",
+    timestamp: "2026-12-15T11:00:00.000Z",
+  });
+
+  const storedRaw = mockR2.getRaw("la-terra-degli-aranci", "presentazioni/qr_analytics.json");
+  assert.ok(storedRaw, "presentazioni/qr_analytics.json deve essere salvato su R2");
+  const stored = JSON.parse(storedRaw);
+
+  // Totali lifetime mai azzerati
+  assert.equal(stored.bySlug.matrimoni.qrScansTotal, 6);
+  assert.equal(stored.bySlug.matrimoni.qrScansUnique, 4);
+  assert.equal(stored.bySlug.hub.directViewsTotal, 2);
+
+  // Mesi storici intatti + nuovo mese 2026-12
+  assert.equal(stored.byMonth["2026-10"]?.qrScansTotal, 1);
+  assert.equal(stored.byMonth["2026-11"]?.qrScansTotal, 1);
+  assert.equal(stored.byMonth["2026-11"]?.directViewsTotal, 1);
+  assert.equal(stored.byMonth["2026-12"]?.qrScansTotal, 1);
+  assert.equal(stored.byMonth["2026-12"]?.qrScansUnique, 1);
+  assert.equal(stored.byMonth["2026-12"]?.directViewsTotal, 1);
+  assert.equal(stored.byMonth["2026-12"]?.bySlug.matrimoni?.qrScansTotal, 1);
+  assert.equal(stored.byMonth["2026-12"]?.bySlug.hub?.directViewsTotal, 1);
+
+  // 3. Serie 12 mesi per tutte le presentazioni vs singolo slug
+  const seriesAll = presentazioniCloud.buildMonthlyChartSeries(stored, 2026, "all");
+  assert.equal(seriesAll.length, 12);
+  assert.equal(seriesAll[9].monthKey, "2026-10");
+  assert.equal(seriesAll[9].qrScansTotal, 1);
+  assert.equal(seriesAll[10].monthKey, "2026-11");
+  assert.equal(seriesAll[10].totalViews, 2);
+  assert.equal(seriesAll[11].monthKey, "2026-12");
+  assert.equal(seriesAll[11].qrScansTotal, 1);
+  assert.equal(seriesAll[11].directViewsTotal, 1);
+
+  const seriesMatrimoni = presentazioniCloud.buildMonthlyChartSeries(stored, 2026, "matrimoni");
+  assert.equal(seriesMatrimoni[9].totalViews, 0);
+  assert.equal(seriesMatrimoni[10].qrScansTotal, 1);
+  assert.equal(seriesMatrimoni[11].qrScansTotal, 1);
+  assert.equal(seriesMatrimoni[11].directViewsTotal, 0);
+
+  // 4. Verifica UI Dashboard Andamento Mensile (client-safe)
+  const presUiSrc = readSource("src/app/admin/presentazioni/PresentazioniAdminClient.tsx");
+  assert.match(presUiSrc, /buildMonthlyChartSeries/);
+  assert.match(presUiSrc, /Andamento Mensile/);
+  assert.equal(
+    presUiSrc.includes('from "@/lib/presentazioniCloud"'),
+    false,
+    "Client Component non deve importare a runtime il modulo S3 server-only"
+  );
 });

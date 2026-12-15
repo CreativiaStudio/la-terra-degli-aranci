@@ -1,6 +1,40 @@
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { BUCKET_NAME, PUBLIC_R2_URL, executeR2Command } from "./r2";
 import { getAllPresentations, Presentation } from "./presentazioni";
+import {
+  addEventToMonthlyMap,
+  buildMonthlyChartSeries,
+  createEmptyMonthlyBucket,
+  createEmptyMonthlySlugCounters,
+  ensureMonthlyBackfill,
+  getAvailableAnalyticsYears,
+  MONTH_FULL_IT,
+  MONTH_SHORT_IT,
+  toRomeYearMonth,
+  type MonthlyChartPoint,
+  type MonthlyPresentationStats,
+  type MonthlySlugCounters,
+  type PresentationAnalyticsState,
+  type ScanEventLog,
+  type SlugAnalytics,
+} from "./presentazioniAnalyticsUtils";
+
+export {
+  buildMonthlyChartSeries,
+  createEmptyMonthlyBucket,
+  createEmptyMonthlySlugCounters,
+  ensureMonthlyBackfill,
+  getAvailableAnalyticsYears,
+  MONTH_FULL_IT,
+  MONTH_SHORT_IT,
+  toRomeYearMonth,
+  type MonthlyChartPoint,
+  type MonthlyPresentationStats,
+  type MonthlySlugCounters,
+  type PresentationAnalyticsState,
+  type ScanEventLog,
+  type SlugAnalytics,
+};
 
 const MANIFEST_KEY = "presentazioni/manifest.json";
 const ANALYTICS_KEY = "presentazioni/qr_analytics.json";
@@ -27,31 +61,10 @@ class AsyncMutex {
 const manifestMutex = new AsyncMutex();
 const analyticsMutex = new AsyncMutex();
 
-export interface SlugAnalytics {
-  qrScansTotal: number;
-  qrScansUnique: number;
-  directViewsTotal: number;
-  directViewsUnique: number;
-  lastScanAt: string | null;
-}
-
-export interface ScanEventLog {
-  timestamp: string;
-  slug: string;
-  source: "qr" | "direct";
-  isUnique: boolean;
-  device: string;
-}
-
-export interface PresentationAnalyticsState {
-  bySlug: Record<string, SlugAnalytics>;
-  recentEvents: ScanEventLog[];
-  updatedAt: string;
-}
-
 function createEmptyAnalytics(): PresentationAnalyticsState {
   return {
     bySlug: {},
+    byMonth: {},
     recentEvents: [],
     updatedAt: new Date().toISOString(),
   };
@@ -159,14 +172,15 @@ export async function recordPresentationScan(input: {
   source: "qr" | "direct";
   isUnique: boolean;
   userAgent?: string;
+  timestamp?: string;
 }): Promise<PresentationAnalyticsState> {
   return analyticsMutex.runExclusive(async () => {
-    const state =
+    const rawState =
       (await readJsonFromR2<PresentationAnalyticsState>(ANALYTICS_KEY, { throwOnError: true })) ||
       createEmptyAnalytics();
 
-    if (!state.bySlug) state.bySlug = {};
-    if (!state.recentEvents) state.recentEvents = [];
+    const state = ensureMonthlyBackfill(rawState);
+    if (!state.byMonth) state.byMonth = {};
 
     const current: SlugAnalytics = state.bySlug[input.slug] || {
       qrScansTotal: 0,
@@ -176,7 +190,9 @@ export async function recordPresentationScan(input: {
       lastScanAt: null,
     };
 
-    const nowIso = new Date().toISOString();
+    const parsedTs = input.timestamp ? Date.parse(input.timestamp) : NaN;
+    const nowIso = Number.isFinite(parsedTs) ? new Date(parsedTs).toISOString() : new Date().toISOString();
+    const monthKey = toRomeYearMonth(nowIso);
 
     if (input.source === "qr") {
       current.qrScansTotal += 1;
@@ -195,6 +211,8 @@ export async function recordPresentationScan(input: {
     }
 
     state.bySlug[input.slug] = current;
+    addEventToMonthlyMap(state.byMonth, monthKey, input.slug, input.source, input.isUnique);
+
     state.recentEvents.unshift({
       timestamp: nowIso,
       slug: input.slug,
@@ -214,7 +232,8 @@ export async function recordPresentationScan(input: {
 }
 
 export async function getPresentationAnalytics(): Promise<PresentationAnalyticsState> {
-  return (await readJsonFromR2<PresentationAnalyticsState>(ANALYTICS_KEY)) || createEmptyAnalytics();
+  const rawState = (await readJsonFromR2<PresentationAnalyticsState>(ANALYTICS_KEY)) || createEmptyAnalytics();
+  return ensureMonthlyBackfill(rawState);
 }
 
 export function getPublicSlideBaseUrl(): string {

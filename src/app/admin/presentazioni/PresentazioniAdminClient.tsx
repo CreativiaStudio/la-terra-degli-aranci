@@ -2,7 +2,14 @@
 
 import React, { useState, useMemo, useRef, useEffect } from "react";
 import type { Presentation, PresentationSlide } from "@/lib/presentazioni";
-import type { PresentationAnalyticsState, SlugAnalytics } from "@/lib/presentazioniCloud";
+import {
+  buildMonthlyChartSeries,
+  ensureMonthlyBackfill,
+  getAvailableAnalyticsYears,
+  toRomeYearMonth,
+  type PresentationAnalyticsState,
+  type SlugAnalytics,
+} from "@/lib/presentazioniAnalyticsUtils";
 
 interface PresentazioniAdminClientProps {
   initialPresentations: Presentation[];
@@ -59,9 +66,52 @@ export default function PresentazioniAdminClient({
   initialAnalytics,
 }: PresentazioniAdminClientProps) {
   const [presentations, setPresentations] = useState<Presentation[]>(initialPresentations);
-  const [analytics, setAnalytics] = useState<PresentationAnalyticsState>(initialAnalytics);
+  const [analytics, setAnalytics] = useState<PresentationAnalyticsState>(() =>
+    ensureMonthlyBackfill(initialAnalytics)
+  );
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  const currentMonthKey = useMemo(() => toRomeYearMonth(), []);
+  const currentYear = Number(currentMonthKey.slice(0, 4)) || 2026;
+  const currentMonthIndex = Math.max(0, Math.min(11, (Number(currentMonthKey.slice(5, 7)) || 1) - 1));
+
+  const normalizedAnalytics = useMemo(() => ensureMonthlyBackfill(analytics), [analytics]);
+  const availableYears = useMemo(
+    () => getAvailableAnalyticsYears(normalizedAnalytics, currentYear),
+    [normalizedAnalytics, currentYear]
+  );
+
+  const [selectedYear, setSelectedYear] = useState<number>(() => availableYears[0] || currentYear);
+  const [selectedSlug, setSelectedSlug] = useState<string>("all");
+
+  const monthlySeries = useMemo(
+    () => buildMonthlyChartSeries(normalizedAnalytics, selectedYear, selectedSlug),
+    [normalizedAnalytics, selectedYear, selectedSlug]
+  );
+
+  const pickDefaultMonthIdx = (series: ReturnType<typeof buildMonthlyChartSeries>, yr: number): number => {
+    for (let i = series.length - 1; i >= 0; i--) {
+      if (series[i].totalViews > 0) return i;
+    }
+    return yr === currentYear ? currentMonthIndex : 0;
+  };
+
+  const [selectedMonthIdx, setSelectedMonthIdx] = useState<number>(() =>
+    pickDefaultMonthIdx(monthlySeries, selectedYear)
+  );
+
+  const handleSelectYear = (yr: number) => {
+    setSelectedYear(yr);
+    const nextSeries = buildMonthlyChartSeries(normalizedAnalytics, yr, selectedSlug);
+    setSelectedMonthIdx(pickDefaultMonthIdx(nextSeries, yr));
+  };
+
+  const handleSelectSlug = (slug: string) => {
+    setSelectedSlug(slug);
+    const nextSeries = buildMonthlyChartSeries(normalizedAnalytics, selectedYear, slug);
+    setSelectedMonthIdx(pickDefaultMonthIdx(nextSeries, selectedYear));
+  };
 
   // Stato Editor Modale (Bottega Noce)
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
@@ -83,17 +133,44 @@ export default function PresentazioniAdminClient({
   };
 
   const kpi = useMemo(() => {
-    const entries = Object.values(analytics.bySlug || {});
+    const entries = Object.values(normalizedAnalytics.bySlug || {});
     const qrTotal = entries.reduce((acc, s) => acc + (s.qrScansTotal || 0), 0);
     const qrUnique = entries.reduce((acc, s) => acc + (s.qrScansUnique || 0), 0);
     const directTotal = entries.reduce((acc, s) => acc + (s.directViewsTotal || 0), 0);
+    const directUnique = entries.reduce((acc, s) => acc + (s.directViewsUnique || 0), 0);
+    const curBucket = normalizedAnalytics.byMonth?.[currentMonthKey];
+    const currentMonthQrTotal = curBucket?.qrScansTotal || 0;
+    const currentMonthQrUnique = curBucket?.qrScansUnique || 0;
+    const currentMonthDirectTotal = curBucket?.directViewsTotal || 0;
     return {
       qrTotal,
       qrUnique,
       directTotal,
+      directUnique,
+      currentMonthQrTotal,
+      currentMonthQrUnique,
+      currentMonthDirectTotal,
+      currentMonthTotal: currentMonthQrTotal + currentMonthDirectTotal,
       activeCount: presentations.length,
     };
-  }, [analytics, presentations.length]);
+  }, [normalizedAnalytics, currentMonthKey, presentations.length]);
+
+  const yearTotals = useMemo(
+    () =>
+      monthlySeries.reduce(
+        (acc, m) => ({
+          qrTotal: acc.qrTotal + m.qrScansTotal,
+          qrUnique: acc.qrUnique + m.qrScansUnique,
+          directTotal: acc.directTotal + m.directViewsTotal,
+          directUnique: acc.directUnique + m.directViewsUnique,
+          totalViews: acc.totalViews + m.totalViews,
+        }),
+        { qrTotal: 0, qrUnique: 0, directTotal: 0, directUnique: 0, totalViews: 0 }
+      ),
+    [monthlySeries]
+  );
+
+  const selectedPoint = monthlySeries[selectedMonthIdx] || monthlySeries[0];
 
   const handleRefreshStats = async () => {
     setRefreshingStats(true);
@@ -101,7 +178,7 @@ export default function PresentazioniAdminClient({
       const res = await fetch("/api/presentazioni/track", { cache: "no-store" });
       const data = await res.json();
       if (data?.success && data.analytics) {
-        setAnalytics(data.analytics);
+        setAnalytics(ensureMonthlyBackfill(data.analytics));
         showToast("Statistiche aggiornate!");
       }
     } catch {
@@ -255,7 +332,7 @@ export default function PresentazioniAdminClient({
   }, [presentations]);
 
   return (
-    <div style={{ padding: "2rem", maxWidth: "1400px", margin: "0 auto", color: "#242220" }}>
+    <div style={{ padding: "clamp(0.9rem, 2.5vw, 2rem)", maxWidth: "1400px", margin: "0 auto", color: "#242220" }}>
       {/* Header */}
       <div
         style={{
@@ -320,16 +397,36 @@ export default function PresentazioniAdminClient({
       <div
         style={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
           gap: "1rem",
-          marginBottom: "2rem",
+          marginBottom: "1.5rem",
         }}
       >
         {[
-          { label: "Totale Scansioni QR", value: kpi.qrTotal, sub: "Totale aperture via QR Code", color: "#e58c2c" },
-          { label: "Scansioni QR Uniche", value: kpi.qrUnique, sub: "Dispositivi distinti da preventivi", color: "#8c6a28" },
-          { label: "Aperture Link Diretti", value: kpi.directTotal, sub: "Da WhatsApp, sito o email", color: "#2d5a27" },
-          { label: "Presentazioni Attive", value: kpi.activeCount, sub: "Ospitate su Cloudflare R2", color: "#242220" },
+          {
+            label: "Totale Scansioni QR",
+            value: kpi.qrTotal,
+            sub: `Storico permanente · +${kpi.currentMonthQrTotal} questo mese`,
+            color: "#e58c2c",
+          },
+          {
+            label: "Scansioni QR Uniche",
+            value: kpi.qrUnique,
+            sub: `Dispositivi distinti · +${kpi.currentMonthQrUnique} questo mese`,
+            color: "#8c6a28",
+          },
+          {
+            label: "Aperture Link Diretti",
+            value: kpi.directTotal,
+            sub: `WhatsApp, sito o email · ${kpi.directUnique} unici`,
+            color: "#2d5a27",
+          },
+          {
+            label: "Attività Mese Corrente",
+            value: kpi.currentMonthTotal,
+            sub: `${kpi.currentMonthQrTotal} QR + ${kpi.currentMonthDirectTotal} Diretti · ${kpi.activeCount} presentazioni`,
+            color: "#242220",
+          },
         ].map((card) => (
           <div
             key={card.label}
@@ -350,6 +447,396 @@ export default function PresentazioniAdminClient({
             <div style={{ fontSize: "0.76rem", color: "#8e8880", marginTop: "0.35rem" }}>{card.sub}</div>
           </div>
         ))}
+      </div>
+
+      {/* Dashboard Andamento Mensile Permanente */}
+      <div
+        style={{
+          background: "#ffffff",
+          border: "1px solid #ece7e0",
+          borderRadius: "16px",
+          padding: "clamp(1rem, 2vw, 1.45rem)",
+          marginBottom: "2rem",
+          boxShadow: "0 4px 16px rgba(0,0,0,0.03)",
+        }}
+      >
+        {/* Header Dashboard */}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "0.9rem",
+            marginBottom: "1rem",
+          }}
+        >
+          <div>
+            <h2 style={{ margin: "0 0 0.25rem 0", fontSize: "1.12rem", fontWeight: 700, color: "#242220" }}>
+              📈 Andamento Mensile Scansioni &amp; Link
+            </h2>
+            <p style={{ margin: 0, fontSize: "0.82rem", color: "#6e6a63" }}>
+              Archivio mensile permanente su Cloudflare R2 · i contatori totali non vengono mai azzerati.
+            </p>
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", alignItems: "center" }}>
+            <div style={{ display: "inline-flex", gap: "0.35rem", background: "#faf8f5", padding: "0.25rem", borderRadius: "10px", border: "1px solid #ece7e0" }}>
+              {availableYears.map((yr) => {
+                const active = yr === selectedYear;
+                return (
+                  <button
+                    key={yr}
+                    type="button"
+                    onClick={() => handleSelectYear(yr)}
+                    style={{
+                      padding: "0.38rem 0.75rem",
+                      borderRadius: "7px",
+                      border: "none",
+                      background: active ? "#e58c2c" : "transparent",
+                      color: active ? "#ffffff" : "#514d48",
+                      fontSize: "0.82rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    {yr}
+                  </button>
+                );
+              })}
+            </div>
+
+            <select
+              aria-label="Filtra presentazione per andamento mensile"
+              value={selectedSlug}
+              onChange={(e) => handleSelectSlug(e.target.value)}
+              style={{
+                padding: "0.46rem 0.75rem",
+                borderRadius: "9px",
+                border: "1px solid #dfd8ce",
+                background: "#ffffff",
+                color: "#242220",
+                fontSize: "0.83rem",
+                fontWeight: 600,
+                cursor: "pointer",
+                maxWidth: "100%",
+              }}
+            >
+              <option value="all">Tutte le Presentazioni</option>
+              <option value="hub">Hub Tutte le Presentazioni</option>
+              {presentations.map((p) => (
+                <option key={p.slug} value={p.slug}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {/* Legenda & Totale Anno */}
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "0.75rem",
+            padding: "0.65rem 0.9rem",
+            background: "#faf8f5",
+            borderRadius: "10px",
+            border: "1px solid #f0ebe3",
+            marginBottom: "1rem",
+            fontSize: "0.8rem",
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "center" }}>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontWeight: 600 }}>
+              <span style={{ width: "10px", height: "10px", borderRadius: "3px", background: "#e58c2c", display: "inline-block" }} />
+              QR Totali
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontWeight: 600 }}>
+              <span style={{ width: "10px", height: "10px", borderRadius: "3px", background: "#9a7328", display: "inline-block" }} />
+              QR Uniche
+            </span>
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", fontWeight: 600 }}>
+              <span style={{ width: "10px", height: "10px", borderRadius: "3px", background: "#2d5a27", display: "inline-block" }} />
+              Link Diretti
+            </span>
+          </div>
+
+          <div
+            style={{
+              fontWeight: 700,
+              color: "#514d48",
+              background: "#ffffff",
+              border: "1px solid #e6dfd5",
+              borderRadius: "999px",
+              padding: "0.25rem 0.75rem",
+              fontSize: "0.78rem",
+            }}
+          >
+            Totale {selectedYear}: {yearTotals.qrTotal} QR ({yearTotals.qrUnique} uniche) · {yearTotals.directTotal} Link Diretti
+          </div>
+        </div>
+
+        {/* Grafico SVG raggruppato 12 mesi */}
+        {(() => {
+          const svgW = 760;
+          const svgH = 265;
+          const padLeft = 40;
+          const padRight = 18;
+          const padTop = 28;
+          const padBottom = 38;
+          const plotW = svgW - padLeft - padRight;
+          const plotH = svgH - padTop - padBottom;
+          const slotW = plotW / 12;
+
+          const rawMax = Math.max(
+            ...monthlySeries.map((m) => Math.max(m.qrScansTotal, m.qrScansUnique, m.directViewsTotal)),
+            0
+          );
+          const niceMax = Math.max(4, Math.ceil(rawMax / 4) * 4);
+          const yTicks = [0, 0.25, 0.5, 0.75, 1];
+          const barW = Math.min(12, Math.max(8, Math.floor((slotW - 14) / 3)));
+          const barGap = 2;
+          const groupW = barW * 3 + barGap * 2;
+
+          return (
+            <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
+              <div style={{ minWidth: "520px" }}>
+                <svg
+                  viewBox={`0 0 ${svgW} ${svgH}`}
+                  style={{ width: "100%", height: "auto", display: "block" }}
+                  role="img"
+                  aria-label={`Grafico andamento mensile ${selectedYear}`}
+                >
+                  {/* Griglia orizzontale Y */}
+                  {yTicks.map((ratio) => {
+                    const y = padTop + plotH * (1 - ratio);
+                    const tickVal = Math.round(niceMax * ratio);
+                    return (
+                      <g key={ratio}>
+                        <line
+                          x1={padLeft}
+                          y1={y}
+                          x2={svgW - padRight}
+                          y2={y}
+                          stroke={ratio === 0 ? "#d6cec2" : "#eee7dd"}
+                          strokeDasharray={ratio === 0 ? undefined : "4 4"}
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={padLeft - 8}
+                          y={y + 4}
+                          textAnchor="end"
+                          fontSize="11"
+                          fill="#8e8880"
+                          fontWeight="600"
+                        >
+                          {tickVal}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Colonne 12 mesi */}
+                  {monthlySeries.map((pt, idx) => {
+                    const slotX = padLeft + idx * slotW;
+                    const groupX = slotX + (slotW - groupW) / 2;
+                    const isSelected = idx === selectedMonthIdx;
+
+                    const hQrTotal = (pt.qrScansTotal / niceMax) * plotH;
+                    const hQrUnique = (pt.qrScansUnique / niceMax) * plotH;
+                    const hDirect = (pt.directViewsTotal / niceMax) * plotH;
+                    const baseY = padTop + plotH;
+                    const maxBarH = Math.max(hQrTotal, hQrUnique, hDirect);
+
+                    const renderBar = (x: number, height: number, fill: string) => {
+                      if (height <= 0) {
+                        return (
+                          <rect
+                            x={x}
+                            y={baseY - 2}
+                            width={barW}
+                            height={2}
+                            rx={1}
+                            fill="#efeae1"
+                          />
+                        );
+                      }
+                      const barH = Math.max(4, height);
+                      return (
+                        <rect
+                          x={x}
+                          y={baseY - barH}
+                          width={barW}
+                          height={barH}
+                          rx={3}
+                          fill={fill}
+                        />
+                      );
+                    };
+
+                    return (
+                      <g
+                        key={pt.monthKey}
+                        onClick={() => setSelectedMonthIdx(idx)}
+                        style={{ cursor: "pointer" }}
+                      >
+                        <rect
+                          x={slotX + 3}
+                          y={padTop - 8}
+                          width={slotW - 6}
+                          height={plotH + 34}
+                          rx={8}
+                          fill={isSelected ? "rgba(229, 140, 44, 0.1)" : "transparent"}
+                          stroke={isSelected ? "rgba(229, 140, 44, 0.45)" : "transparent"}
+                          strokeWidth="1"
+                        />
+                        {pt.totalViews > 0 && (
+                          <text
+                            x={slotX + slotW / 2}
+                            y={Math.max(14, baseY - maxBarH - 6)}
+                            textAnchor="middle"
+                            fontSize="10.5"
+                            fontWeight="700"
+                            fill={isSelected ? "#b45309" : "#514d48"}
+                          >
+                            {pt.totalViews}
+                          </text>
+                        )}
+                        {renderBar(groupX, hQrTotal, "#e58c2c")}
+                        {renderBar(groupX + barW + barGap, hQrUnique, "#9a7328")}
+                        {renderBar(groupX + (barW + barGap) * 2, hDirect, "#2d5a27")}
+                        <text
+                          x={slotX + slotW / 2}
+                          y={svgH - 12}
+                          textAnchor="middle"
+                          fontSize="11.5"
+                          fontWeight={isSelected ? "800" : "600"}
+                          fill={isSelected ? "#b45309" : "#6e6a63"}
+                        >
+                          {pt.shortLabel}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Dettaglio Mese Selezionato */}
+        {selectedPoint && (
+          <div
+            style={{
+              marginTop: "1rem",
+              padding: "0.95rem 1.1rem",
+              background: "linear-gradient(135deg, #fffdf9 0%, #f8f4ec 100%)",
+              border: "1px solid #eadfcd",
+              borderRadius: "12px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "0.75rem",
+                marginBottom: "0.75rem",
+              }}
+            >
+              <div style={{ fontSize: "0.96rem", fontWeight: 700, color: "#242220" }}>
+                📅 Dettaglio {selectedPoint.fullLabel}
+                {selectedPoint.monthKey === currentMonthKey && (
+                  <span
+                    style={{
+                      marginLeft: "0.5rem",
+                      fontSize: "0.7rem",
+                      fontWeight: 700,
+                      color: "#8c6a28",
+                      background: "rgba(197,160,89,0.2)",
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                    }}
+                  >
+                    Mese in corso
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", fontSize: "0.8rem" }}>
+                <span style={{ background: "#fff", border: "1px solid #eadfcd", borderRadius: "8px", padding: "0.25rem 0.6rem" }}>
+                  QR Totali: <strong style={{ color: "#e58c2c" }}>{selectedPoint.qrScansTotal}</strong>
+                </span>
+                <span style={{ background: "#fff", border: "1px solid #eadfcd", borderRadius: "8px", padding: "0.25rem 0.6rem" }}>
+                  QR Uniche: <strong style={{ color: "#8c6a28" }}>{selectedPoint.qrScansUnique}</strong>
+                </span>
+                <span style={{ background: "#fff", border: "1px solid #eadfcd", borderRadius: "8px", padding: "0.25rem 0.6rem" }}>
+                  Link Diretti: <strong style={{ color: "#2d5a27" }}>{selectedPoint.directViewsTotal}</strong>
+                </span>
+                <span style={{ background: "#fff", border: "1px solid #eadfcd", borderRadius: "8px", padding: "0.25rem 0.6rem" }}>
+                  Totale Aperture: <strong>{selectedPoint.totalViews}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: "0.78rem", fontWeight: 700, color: "#6e6a63", marginBottom: "0.45rem" }}>
+                Cosa è stato scansionato nel mese:
+              </div>
+              {(() => {
+                const breakdown = Object.entries(selectedPoint.bySlug || {})
+                  .map(([slug, counts]) => ({
+                    slug,
+                    title: slugTitleMap[slug] || slug,
+                    qrTotal: counts.qrScansTotal || 0,
+                    qrUnique: counts.qrScansUnique || 0,
+                    directTotal: counts.directViewsTotal || 0,
+                    total: (counts.qrScansTotal || 0) + (counts.directViewsTotal || 0),
+                  }))
+                  .filter((row) => row.total > 0)
+                  .sort((a, b) => b.total - a.total);
+
+                if (breakdown.length === 0) {
+                  return (
+                    <div style={{ fontSize: "0.82rem", color: "#8e8880" }}>
+                      Nessuna scansione registrata in questo mese.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                    {breakdown.map((item) => (
+                      <div
+                        key={item.slug}
+                        style={{
+                          background: "#ffffff",
+                          border: "1px solid #e6dfd5",
+                          borderRadius: "9px",
+                          padding: "0.42rem 0.72rem",
+                          fontSize: "0.79rem",
+                          display: "inline-flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          gap: "0.4rem",
+                        }}
+                      >
+                        <strong style={{ color: "#242220" }}>{item.title}</strong>
+                        <span style={{ color: "#6e6a63" }}>
+                          {item.qrTotal} QR ({item.qrUnique} uniche) · {item.directTotal} link
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Lista Presentazioni + Hub QR */}
