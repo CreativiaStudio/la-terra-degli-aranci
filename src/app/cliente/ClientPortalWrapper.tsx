@@ -3,9 +3,8 @@
 import React, { useState, useEffect, useCallback } from "react";
 import ClientDocuments from "./components/ClientDocuments";
 import WeddingDiaryForm from "./components/WeddingDiaryForm";
-import PrivateEventDossier from "./components/PrivateEventDossier";
 import { computeDiaryProgress } from "./components/weddingDiaryFields";
-import PaymentSchedule from "./components/PaymentSchedule";
+import PaymentSchedule, { type ClientOfficialPayment } from "./components/PaymentSchedule";
 import UpcomingEvents from "./components/UpcomingEvents";
 import VenueGuide from "./components/VenueGuide";
 import ClientTicketingHub from "./components/ClientTicketingHub";
@@ -18,8 +17,10 @@ interface ClientPortalWrapperProps {
   experiences?: any[];
   initialDiary?: any;
   initialTickets?: ServiceTicket[];
-  signedPdf?: any;
+  signedPdf?: { available?: boolean } | null;
   contractUrl?: string;
+  hasEconomicContract?: boolean;
+  recordedPayments?: ClientOfficialPayment[];
   serviceChangesHistory?: any[];
   initialLang?: "it" | "en";
   mode?: "wedding" | "privato" | "storico";
@@ -33,16 +34,22 @@ export default function ClientPortalWrapper({
   initialTickets = [],
   signedPdf,
   contractUrl,
+  hasEconomicContract,
+  recordedPayments = [],
   serviceChangesHistory = [],
   initialLang = "it",
   mode = "wedding"
 }: ClientPortalWrapperProps) {
   const [lang, setLang] = useState<"it" | "en">(initialLang);
 
-  const eventDateStr = quote?.data_evento || "2027-06-18";
+  const eventDateStr = quote?.data_evento || "";
   // Calcolo se l'evento è storico (post-evento)
-  const isHistorical = mode === "storico" || new Date(eventDateStr).getTime() < new Date().getTime();
-  const isPrivato = mode === "privato" || quote?.tipo_evento === "eventi";
+  const isHistorical =
+    mode === "storico" ||
+    (Boolean(eventDateStr) && new Date(eventDateStr).getTime() < new Date().setHours(0, 0, 0, 0));
+  const isPrivato =
+    mode === "privato" || (Boolean(quote?.tipo_evento) && quote.tipo_evento !== "wedding");
+  const isWedding = !isPrivato;
 
   // L'Area Riservata operativa si sblocca SOLO dopo la firma digitale del contratto.
   // Gli eventi storici restano sempre accessibili (capsula del tempo / Club TDA).
@@ -52,7 +59,6 @@ export default function ClientPortalWrapper({
   const [activeTab, setActiveTab] = useState<"documenti" | "diary" | "acconti" | "guida" | "eventi-club" | "concierge" | "tavoli">(
     isHistorical ? "eventi-club" : "documenti"
   );
-  const [activeCategory, setActiveCategory] = useState<"admin" | "organizzazione" | "ecosistema">("organizzazione");
 
   const isEng = lang === "en";
   const clientName = quote?.clients?.nome ? `${quote.clients.nome} ${quote.clients.cognome || ''}` : "Sposi";
@@ -66,9 +72,7 @@ export default function ClientPortalWrapper({
     setDiaryProgress((prev) => (prev === pct ? prev : pct));
   }, []);
 
-  const isWedding = mode === "wedding" || quote?.tipo_evento === "wedding";
-  // Il reminder del Wedding Diary è mostrato anche agli sposi in opzione
-  // (pre-firma): il Diary è già attivo e va compilato prima della visita.
+  // Il reminder del Wedding Diary è mostrato esclusivamente per i matrimoni (Wedding).
   const showDiaryBanner = isWedding && !isHistorical && activeTab !== "diary" && diaryProgress < 80;
 
   // I servizi sono concordati, inseriti e inviati esclusivamente dalla Direzione
@@ -217,74 +221,170 @@ export default function ClientPortalWrapper({
       </header>
 
       {/* Main Container */}
-      <main className="tda-portal-main" style={{ maxWidth: "1100px", margin: "0 auto", padding: "2.5rem 1.5rem" }}>
+      <main className="tda-portal-main" style={{ maxWidth: "1120px", margin: "0 auto", padding: "clamp(1rem, 3vw, 2.2rem)" }}>
 
         {/* Welcome Hero Banner */}
-        <div className="tda-portal-hero" style={{
-          background: "linear-gradient(135deg, #1e1b18 0%, #3a342e 100%)",
-          color: "#ffffff",
-          borderRadius: "22px",
-          padding: "3rem 3rem",
-          marginBottom: "2.5rem",
-          boxShadow: "0 15px 35px rgba(0,0,0,0.12)",
-          position: "relative",
-          overflow: "hidden"
-        }}>
-          <div style={{ position: "relative", zIndex: 2, maxWidth: "700px" }}>
-            <span style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "3px", color: "#e58c2c", fontWeight: 700, display: "block", marginBottom: "0.6rem" }}>
-              {isHistorical 
-                ? (isEng ? "EXCLUSIVE VIP CLUB TDA" : "CLUB ESCLUSIVO LA TERRA DEGLI ARANCI")
-                : isPrivato
-                ? (isEng ? "PRIVATE EVENT PORTAL" : "PORTALE EVENTO PRIVATO")
-                : (isEng ? "WELCOME TO YOUR WEDDING JOURNEY" : "BENVENUTI A LA TERRA DEGLI ARANCI")}
-            </span>
-            <h2 style={{ fontSize: "2.5rem", fontFamily: "serif", fontWeight: 400, margin: "0 0 0.8rem 0", color: "#ffffff", lineHeight: 1.2 }}>
+        <div
+          className="tda-portal-hero tda-client-hero"
+          style={{
+            background: "linear-gradient(135deg, #1c1917 0%, #2f2822 100%)",
+            color: "#ffffff",
+            borderRadius: "22px",
+            padding: "clamp(1.35rem, 3.5vw, 2.6rem)",
+            marginBottom: "1.25rem",
+            boxShadow: "0 16px 38px rgba(0,0,0,0.14)",
+            border: "1px solid rgba(229,140,44,0.3)",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "1.4rem",
+          }}
+        >
+          <div style={{ flex: "1 1 340px", minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", marginBottom: "0.7rem" }}>
+              <span style={{ fontSize: "0.76rem", textTransform: "uppercase", letterSpacing: "2.4px", color: "#e58c2c", fontWeight: 700 }}>
+                {isHistorical
+                  ? (isEng ? "EXCLUSIVE VIP CLUB TDA" : "CLUB ESCLUSIVO LA TERRA DEGLI ARANCI")
+                  : isPrivato
+                  ? (isEng ? "PRIVATE EVENT PORTAL" : "PORTALE EVENTO PRIVATO")
+                  : (isEng ? "WELCOME TO YOUR WEDDING JOURNEY" : "BENVENUTI A LA TERRA DEGLI ARANCI")}
+              </span>
+              <span
+                style={{
+                  fontSize: "0.72rem",
+                  fontWeight: 700,
+                  padding: "0.22rem 0.65rem",
+                  borderRadius: "999px",
+                  background: isHistorical
+                    ? "rgba(229,140,44,0.22)"
+                    : isContractSigned
+                    ? "rgba(34,197,94,0.2)"
+                    : "rgba(251,146,60,0.22)",
+                  border: `1px solid ${isContractSigned ? "rgba(134,239,172,0.45)" : "rgba(251,191,36,0.45)"}`,
+                  color: isContractSigned ? "#86efac" : "#fde68a",
+                }}
+              >
+                {isHistorical
+                  ? (isEng ? "✨ Club Archive" : "✨ Club Storico")
+                  : isContractSigned
+                  ? (isEng ? "✅ Contract Confirmed" : "✅ Contratto Confermato")
+                  : (isEng ? "⏳ Date Reserved" : "⏳ Opzione Riservata")}
+              </span>
+            </div>
+            <h2 style={{ fontSize: "clamp(1.65rem, 3.6vw, 2.35rem)", fontFamily: "serif", fontWeight: 400, margin: "0 0 0.7rem 0", color: "#ffffff", lineHeight: 1.2 }}>
               {isEng ? `Hello, ${clientName}` : `Benvenuti, ${clientName}`}
             </h2>
-            <p style={{ color: "#d2ccc4", fontSize: "1.1rem", lineHeight: 1.6, margin: 0 }}>
+            <p style={{ color: "#d6cfc7", fontSize: "clamp(0.92rem, 1.8vw, 1.04rem)", lineHeight: 1.6, margin: 0, maxWidth: "660px" }}>
               {isHistorical
-                ? (isEng 
+                ? (isEng
                     ? "Welcome to the Exclusive Ecosystem Club. Access priority 48h booking and 20% discounts for seasonal galas and dinners, or revisit your historical moments."
                     : "Benvenuti nel Club Esclusivo La Terra degli Aranci. Accedete con prelazione 48h e tariffe convenzionate (-20%) per tutti i concerti e le cene di gala presso la struttura, e consultate il vostro archivio dei ricordi.")
                 : isPrivato
                 ? (isEng
-                    ? "Welcome to your personal space. Organize your private party, banquet formula, and timing with our event team."
-                    : "Benvenuti nel vostro spazio riservato. Qui potete consultare gli accordi, gestire i dettagli della festa, la formula food & beverage ed il cronoprogramma con Roberto Sola ed il nostro staff.")
+                    ? "Welcome to your personal space. Review your proposal, signed agreement, requests and venue guide with Roberto Sola and our team."
+                    : "Benvenuti nel vostro spazio riservato. Qui potete consultare il riepilogo del preventivo e contratto, inviare richieste e consultare la guida ospiti con Roberto Sola ed il nostro staff.")
                 : (isEng
-                    ? "Here is your personal space where you can view your proposal, sign agreements, share your wedding diary preferences, and stay in direct contact with our team."
-                    : "Questo è il vostro spazio riservato. Qui potete consultare la proposta economica, gestire la firma del contratto, compilare il vostro Wedding Diary ed organizzare ogni dettaglio con Roberto Sola ed il nostro staff.")}
+                    ? "Here is your personal space where you can view your proposal, agreements, wedding diary, tables, requests and guest guide."
+                    : "Questo è il vostro spazio riservato. Qui potete consultare preventivo e contratto, compilare il Wedding Diary, gestire tavoli, inviare richieste e preparare l'accoglienza con il nostro team.")}
             </p>
           </div>
 
           {/* Countdown Badge */}
           {daysLeft !== null && daysLeft > 0 && !isHistorical && (
-            <div className="tda-portal-countdown" style={{
-              position: "absolute",
-              right: "3rem",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "rgba(229, 140, 44, 0.15)",
-              border: "1px solid rgba(229, 140, 44, 0.4)",
-              backdropFilter: "blur(10px)",
-              borderRadius: "18px",
-              padding: "1.5rem 2rem",
-              textAlign: "center",
-              minWidth: "180px"
-            }}>
-              <span style={{ fontSize: "2.8rem", fontWeight: 700, color: "#e58c2c", lineHeight: 1, display: "block" }}>
+            <div
+              className="tda-portal-countdown"
+              style={{
+                flex: "0 1 215px",
+                background: "rgba(229, 140, 44, 0.14)",
+                border: "1px solid rgba(229, 140, 44, 0.42)",
+                backdropFilter: "blur(10px)",
+                borderRadius: "18px",
+                padding: "1.2rem 1.5rem",
+                textAlign: "center",
+                minWidth: "175px",
+              }}
+            >
+              <span style={{ fontSize: "2.5rem", fontWeight: 700, color: "#e58c2c", lineHeight: 1, display: "block" }}>
                 {daysLeft}
               </span>
-              <span style={{ fontSize: "0.85rem", textTransform: "uppercase", letterSpacing: "1px", color: "#e5dcd0", marginTop: "0.3rem", display: "block" }}>
+              <span style={{ fontSize: "0.82rem", textTransform: "uppercase", letterSpacing: "1px", color: "#e5dcd0", marginTop: "0.3rem", display: "block" }}>
                 {isEng
                   ? (isPrivato ? "Days to your Event" : "Days to your Big Day")
-                  : (isPrivato ? "Giorni alla Tua Festa" : "Giorni al Gran Giorno")}
+                  : (isPrivato ? "Giorni al Vostro Evento" : "Giorni al Gran Giorno")}
               </span>
-              <small style={{ fontSize: "0.75rem", color: "#a59d93", display: "block", marginTop: "0.4rem" }}>
+              <small style={{ fontSize: "0.75rem", color: "#b7afa5", display: "block", marginTop: "0.4rem" }}>
                 📅 {new Date(eventDateStr).toLocaleDateString(isEng ? "en-US" : "it-IT", { day: "numeric", month: "long", year: "numeric" })}
               </small>
             </div>
           )}
         </div>
+
+        {/* Percorso del Vostro Evento */}
+        {!isHistorical && (() => {
+          const steps = isWedding
+            ? [
+                { id: "opt", label: isEng ? "Date Reserved" : "Data Riservata", done: true },
+                { id: "sig", label: isEng ? "Contract Signed" : "Contratto Firmato", done: isContractSigned },
+                { id: "diary", label: isEng ? `Wedding Diary (${diaryProgress}%)` : `Wedding Diary (${diaryProgress}%)`, done: diaryProgress >= 80 },
+                { id: "day", label: isEng ? "Wedding Day" : "Gran Giorno", done: false },
+              ]
+            : [
+                { id: "opt", label: isEng ? "Date Reserved" : "Data Riservata", done: true },
+                { id: "sig", label: isEng ? "Contract Signed" : "Contratto Firmato", done: isContractSigned },
+                { id: "day", label: isEng ? "Event Day" : "Giorno dell'Evento", done: false },
+              ];
+          return (
+            <div
+              className="tda-client-journey"
+              style={{
+                background: "#ffffff",
+                border: "1px solid #ece3d5",
+                borderRadius: "16px",
+                padding: "0.85rem 1.1rem",
+                marginBottom: "1.35rem",
+                boxShadow: "0 4px 16px rgba(0,0,0,0.03)",
+              }}
+            >
+              {steps.map((st, idx) => (
+                <div
+                  key={st.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "0.55rem",
+                    padding: "0.35rem 0.65rem",
+                    borderRadius: "10px",
+                    background: st.done ? "#f0fdf4" : "#faf8f5",
+                    border: `1px solid ${st.done ? "#bbf7d0" : "#ece3d5"}`,
+                    fontSize: "0.8rem",
+                    fontWeight: 700,
+                    color: st.done ? "#166534" : "#6a6764",
+                  }}
+                >
+                  <span
+                    style={{
+                      width: "20px",
+                      height: "20px",
+                      borderRadius: "999px",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      fontSize: "0.7rem",
+                      fontWeight: 800,
+                      background: st.done ? "#16a34a" : "#e7e1d6",
+                      color: st.done ? "#ffffff" : "#514d48",
+                      flexShrink: 0,
+                    }}
+                  >
+                    {st.done ? "✓" : idx + 1}
+                  </span>
+                  <span>{st.label}</span>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
 
         {/* Banner Bloccante: Area Riservata in attesa della firma digitale */}
         {isAreaLocked && (
@@ -350,27 +450,29 @@ export default function ClientPortalWrapper({
                   : "✍️ Firma il Contratto"}
               </a>
 
-              <button
-                type="button"
-                onClick={() => { setActiveCategory("organizzazione"); setActiveTab("diary"); }}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.7rem",
-                  background: "#ffffff",
-                  color: "#b8761f",
-                  padding: "1.05rem 2rem",
-                  borderRadius: "14px",
-                  fontWeight: 700,
-                  fontSize: "1.02rem",
-                  border: "2px solid #e58c2c",
-                  cursor: "pointer",
-                  boxShadow: "0 8px 20px rgba(229,140,44,0.15)",
-                  fontFamily: "inherit",
-                }}
-              >
-                📖 {isEng ? "Fill in the Wedding Diary (Preferences)" : "Compila il Wedding Diary (Preferenze)"}
-              </button>
+              {isWedding && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("diary")}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.7rem",
+                    background: "#ffffff",
+                    color: "#b8761f",
+                    padding: "1.05rem 2rem",
+                    borderRadius: "14px",
+                    fontWeight: 700,
+                    fontSize: "1.02rem",
+                    border: "2px solid #e58c2c",
+                    cursor: "pointer",
+                    boxShadow: "0 8px 20px rgba(229,140,44,0.15)",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  📖 {isEng ? "Fill in the Wedding Diary (Preferences)" : "Compila il Wedding Diary (Preferenze)"}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -436,7 +538,7 @@ export default function ClientPortalWrapper({
 
             <button
               type="button"
-              onClick={() => { setActiveCategory("organizzazione"); setActiveTab("diary"); }}
+              onClick={() => setActiveTab("diary")}
               style={{
                 padding: "0.72rem 1.3rem",
                 borderRadius: "999px",
@@ -455,203 +557,212 @@ export default function ClientPortalWrapper({
           </div>
         )}
 
-        {/* Navigazione */}
-        {(() => {
-          const showTwoLevelMenu = !isHistorical && quote?.status === "firmato";
+        {/* Navigazione Unificata 1-Tap */}
+        <div
+          className="tab-nav tda-sym-tabs tda-client-nav"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "0.55rem",
+            marginBottom: "1.6rem",
+            background: "#ffffff",
+            padding: "0.45rem",
+            borderRadius: "16px",
+            border: "1px solid #ece3d5",
+            boxShadow: "0 4px 16px rgba(0,0,0,0.03)",
+          }}
+        >
+          {/* Preventivo & Contratto (sempre disponibile) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab("documenti")}
+            style={{
+              padding: "0.75rem 1.15rem",
+              borderRadius: "11px",
+              border: "none",
+              fontSize: "0.9rem",
+              fontWeight: 700,
+              cursor: "pointer",
+              background: activeTab === "documenti" ? "#1e1b18" : "transparent",
+              color: activeTab === "documenti" ? "#ffffff" : "#5a554e",
+              transition: "all 0.2s",
+            }}
+          >
+            📋 {isHistorical ? (isEng ? "Historical Archive" : "Archivio Storico") : (isEng ? "Contract & Proposal" : "Preventivo & Contratto")}
+          </button>
 
-          return (
-            <>
-              {/* Livello 1: Categorie (Solo per eventi attivi firmati) */}
-              {showTwoLevelMenu && (
-                <div className="tda-sym-tabs" style={{
-                  display: "flex",
-                  gap: "1.5rem",
-                  marginBottom: "1rem",
-                  borderBottom: "1px solid #eae2d6",
-                  paddingBottom: "1rem",
-                  overflowX: "auto",
-                  scrollbarWidth: "none"
-                }}>
-                  <button
-                    onClick={() => { setActiveCategory("admin"); setActiveTab("documenti"); }}
-                    style={{
-                      background: "none", border: "none", fontSize: "1.05rem", fontWeight: 700, cursor: "pointer",
-                      color: activeCategory === "admin" ? "#1e1b18" : "#a39f9b",
-                      borderBottom: activeCategory === "admin" ? "2px solid #1e1b18" : "2px solid transparent",
-                      paddingBottom: "0.5rem"
-                    }}
-                  >
-                    📁 {isEng ? "Administration" : "Amministrazione"}
-                  </button>
-                  <button
-                    onClick={() => { setActiveCategory("organizzazione"); setActiveTab("diary"); }}
-                    style={{
-                      background: "none", border: "none", fontSize: "1.05rem", fontWeight: 700, cursor: "pointer",
-                      color: activeCategory === "organizzazione" ? "#1e1b18" : "#a39f9b",
-                      borderBottom: activeCategory === "organizzazione" ? "2px solid #1e1b18" : "2px solid transparent",
-                      paddingBottom: "0.5rem"
-                    }}
-                  >
-                    📋 {isEng ? "Event Organization" : "Organizzazione Evento"}
-                  </button>
-                  <button
-                    onClick={() => { setActiveCategory("ecosistema"); setActiveTab("guida"); }}
-                    style={{
-                      background: "none", border: "none", fontSize: "1.05rem", fontWeight: 700, cursor: "pointer",
-                      color: activeCategory === "ecosistema" ? "#1e1b18" : "#a39f9b",
-                      borderBottom: activeCategory === "ecosistema" ? "2px solid #1e1b18" : "2px solid transparent",
-                      paddingBottom: "0.5rem"
-                    }}
-                  >
-                    🌿 {isEng ? "Aranci Ecosystem" : "Ecosistema Aranci"}
-                  </button>
-                </div>
+          {/* Piano Acconti (solo firmato attivo) */}
+          {quote?.status === "firmato" && !isHistorical && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("acconti")}
+              style={{
+                padding: "0.75rem 1.15rem",
+                borderRadius: "11px",
+                border: "none",
+                fontSize: "0.9rem",
+                fontWeight: 700,
+                cursor: "pointer",
+                background: activeTab === "acconti" ? "#1e1b18" : "transparent",
+                color: activeTab === "acconti" ? "#ffffff" : "#5a554e",
+                transition: "all 0.2s",
+              }}
+            >
+              💰 {isEng ? "Payment Schedule" : "Piano Acconti"}
+            </button>
+          )}
+
+          {/* Wedding Diary: ESCLUSIVO per chi si sposa */}
+          {isWedding && !isHistorical && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("diary")}
+              style={{
+                padding: "0.75rem 1.15rem",
+                borderRadius: "11px",
+                border: activeTab === "diary" ? "none" : (diaryProgress < 80 ? "1px solid #e58c2c" : "none"),
+                fontSize: "0.9rem",
+                fontWeight: 700,
+                cursor: "pointer",
+                background: activeTab === "diary" ? "#e58c2c" : "transparent",
+                color: activeTab === "diary" ? "#ffffff" : (diaryProgress < 80 ? "#b8761f" : "#5a554e"),
+                transition: "all 0.2s",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: "0.45rem",
+              }}
+            >
+              <span>📖</span>
+              <span>{isEng ? "Wedding Diary" : "Wedding Diary"}</span>
+              {diaryProgress < 80 && (
+                <span style={{ fontSize: "0.7rem", padding: "0.1rem 0.5rem", borderRadius: "999px", background: activeTab === "diary" ? "rgba(255,255,255,0.25)" : "#fdeacd", color: activeTab === "diary" ? "#ffffff" : "#9a5a10", fontWeight: 700 }}>
+                  {diaryProgress}%
+                </span>
               )}
+            </button>
+          )}
 
-              {/* Livello 2: Tab Specifici */}
-              <div 
-                className="tab-nav tda-sym-tabs"
+          {/* Invitati & Tavoli: ESCLUSIVO per chi si sposa */}
+          {isWedding && !isHistorical && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("tavoli")}
+              style={{
+                padding: "0.75rem 1.15rem",
+                borderRadius: "11px",
+                border: "none",
+                fontSize: "0.9rem",
+                fontWeight: 700,
+                cursor: "pointer",
+                background: activeTab === "tavoli" ? "#166534" : "transparent",
+                color: activeTab === "tavoli" ? "#ffffff" : "#5a554e",
+                transition: "all 0.2s",
+              }}
+            >
+              🪑 {isEng ? "Guests & Tables" : "Invitati & Tavoli"}
+            </button>
+          )}
+
+          {/* Richieste & Ticket (tutti gli eventi attivi) */}
+          {!isHistorical && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("concierge")}
+              style={{
+                padding: "0.75rem 1.15rem",
+                borderRadius: "11px",
+                border: "none",
+                fontSize: "0.9rem",
+                fontWeight: 700,
+                cursor: "pointer",
+                background: activeTab === "concierge" ? "#1e1b18" : "transparent",
+                color: activeTab === "concierge" ? "#ffffff" : "#5a554e",
+                transition: "all 0.2s",
+              }}
+            >
+              🎫 {isEng ? "Requests & Tickets" : "Richieste & Ticket"}
+            </button>
+          )}
+
+          {/* Guida Ospiti (sempre disponibile) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab("guida")}
+            style={{
+              padding: "0.75rem 1.15rem",
+              borderRadius: "11px",
+              border: "none",
+              fontSize: "0.9rem",
+              fontWeight: 700,
+              cursor: "pointer",
+              background: activeTab === "guida" ? "#1e1b18" : "transparent",
+              color: activeTab === "guida" ? "#ffffff" : "#5a554e",
+              transition: "all 0.2s",
+            }}
+          >
+            ℹ️ {isEng ? "Venue Guide & Info" : "Guida Location & Ospiti"}
+          </button>
+
+          {/* Sezioni Storiche Extra */}
+          {isHistorical && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab("eventi-club")}
                 style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  gap: "0.8rem",
-                  marginBottom: "2rem",
-                  borderBottom: showTwoLevelMenu ? "none" : "2px solid #eae2d6",
-                  paddingBottom: showTwoLevelMenu ? "0" : "1.2rem",
+                  padding: "0.75rem 1.15rem",
+                  borderRadius: "11px",
+                  border: "none",
+                  fontSize: "0.9rem",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  background: activeTab === "eventi-club" ? "#166534" : "transparent",
+                  color: activeTab === "eventi-club" ? "#ffffff" : "#5a554e",
+                  transition: "all 0.2s",
                 }}
               >
-
-                {/* --- AMMINISTRAZIONE --- */}
-                {(!showTwoLevelMenu || activeCategory === "admin") && (
-                  <button
-                    onClick={() => setActiveTab("documenti")}
-                    style={{
-                      padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                      background: activeTab === "documenti" ? "#1e1b18" : (showTwoLevelMenu ? "#fdfbf7" : "transparent"),
-                      color: activeTab === "documenti" ? "#ffffff" : "#6a6764", transition: "all 0.2s"
-                    }}
-                  >
-                    📋 {isHistorical ? (isEng ? "Historical Archive" : "Archivio Storico") : (isEng ? "Contract & Proposal" : "Preventivo & Contratto")}
-                  </button>
-                )}
-
-                {(!showTwoLevelMenu || activeCategory === "admin") && quote?.status === "firmato" && !isHistorical && (
-                  <button
-                    onClick={() => setActiveTab("acconti")}
-                    style={{
-                      padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                      background: activeTab === "acconti" ? "#1e1b18" : (showTwoLevelMenu ? "#fdfbf7" : "transparent"),
-                      color: activeTab === "acconti" ? "#ffffff" : "#6a6764", transition: "all 0.2s"
-                    }}
-                  >
-                    💰 {isEng ? "Payment Schedule" : "Piano Acconti"}
-                  </button>
-                )}
-
-
-                {/* --- ORGANIZZAZIONE EVENTO / WEDDING DIARY --- */}
-                {(!showTwoLevelMenu || activeCategory === "organizzazione") && !isHistorical && (isWedding || quote?.status === "firmato" || isAreaLocked) && (
-                  <button
-                    onClick={() => setActiveTab("diary")}
-                    style={{
-                      padding: "0.8rem 1.4rem", borderRadius: "12px",
-                      border: activeTab === "diary" ? "none" : (isWedding && diaryProgress < 80 ? "1px solid #e58c2c" : "none"),
-                      fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                      background: activeTab === "diary" ? "#e58c2c" : (showTwoLevelMenu ? "#fdfbf7" : "transparent"),
-                      color: activeTab === "diary" ? "#ffffff" : (isWedding && diaryProgress < 80 ? "#b8761f" : "#6a6764"),
-                      transition: "all 0.2s",
-                      display: "flex", alignItems: "center", gap: "0.45rem"
-                    }}
-                  >
-                    <span>📖</span>
-                    <span>{isWedding ? (isEng ? "Wedding Diary" : "Wedding Diary (Preferenze)") : (isEng ? "Event Dossier" : "Dossier Evento Privato")}</span>
-                    {isWedding && diaryProgress < 80 && (
-                      <span style={{ fontSize: "0.7rem", padding: "0.1rem 0.5rem", borderRadius: "999px", background: activeTab === "diary" ? "rgba(255,255,255,0.25)" : "#fdeacd", color: activeTab === "diary" ? "#ffffff" : "#9a5a10", fontWeight: 700 }}>
-                        {diaryProgress}%
-                      </span>
-                    )}
-                  </button>
-                )}
-
-                {(!showTwoLevelMenu || activeCategory === "organizzazione") && !isHistorical && quote?.tipo_evento === "wedding" && (quote?.status === "firmato" || isAreaLocked) && (
-                  <button
-                    onClick={() => setActiveTab("tavoli")}
-                    style={{
-                      padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                      background: activeTab === "tavoli" ? "#166534" : (showTwoLevelMenu ? "#fdfbf7" : "transparent"),
-                      color: activeTab === "tavoli" ? "#ffffff" : "#6a6764", transition: "all 0.2s"
-                    }}
-                  >
-                    🪑 {isEng ? "Guests & Tables" : "Invitati & Tavoli"}
-                  </button>
-                )}
-
-                {/* --- ECOSISTEMA ARANCI / GLOBALI --- */}
-                {(!showTwoLevelMenu || activeCategory === "organizzazione") && !isHistorical && (
-                  <button
-                    onClick={() => setActiveTab("concierge")}
-                    style={{
-                      padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                      background: activeTab === "concierge" ? "#1e1b18" : (showTwoLevelMenu ? "#fdfbf7" : "transparent"),
-                      color: activeTab === "concierge" ? "#ffffff" : "#6a6764", transition: "all 0.2s",
-                      display: "block"
-                    }}
-                  >
-                    🎫 {isEng ? "Requests & Tickets" : "Richieste & Ticket"}
-                  </button>
-                )}
-
-                {(!showTwoLevelMenu || activeCategory === "ecosistema") && (
-                  <button
-                    onClick={() => setActiveTab("guida")}
-                    style={{
-                      padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                      background: activeTab === "guida" ? "#1e1b18" : (showTwoLevelMenu ? "#fdfbf7" : "transparent"),
-                      color: activeTab === "guida" ? "#ffffff" : "#6a6764", transition: "all 0.2s"
-                    }}
-                  >
-                    ℹ️ {isEng ? "Venue Guide & Info" : "Guida Location & Ospiti"}
-                  </button>
-                )}
-
-                {/* --- STORICI EXTRA --- */}
-                {isHistorical && (
-                  <>
-                    <button
-                      onClick={() => setActiveTab("eventi-club")}
-                      style={{
-                        padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                        background: activeTab === "eventi-club" ? "#166534" : "transparent", color: activeTab === "eventi-club" ? "#ffffff" : "#6a6764", transition: "all 0.2s"
-                      }}
-                    >
-                      🥂 {isEng ? "Upcoming Club Events" : "Eventi in Programma"}
-                    </button>
-                    {quote?.tipo_evento === "wedding" && (
-                      <button
-                        onClick={() => setActiveTab("diary")}
-                        style={{
-                          padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                          background: activeTab === "diary" ? "#e58c2c" : "transparent", color: activeTab === "diary" ? "#ffffff" : "#6a6764", transition: "all 0.2s"
-                        }}
-                      >
-                        🕰️ {isEng ? "Your Memory Capsule" : "La Vostra Capsula del Tempo"}
-                      </button>
-                    )}
-                    <button
-                      onClick={() => setActiveTab("concierge")}
-                      style={{
-                        padding: "0.8rem 1.4rem", borderRadius: "12px", border: "none", fontSize: "0.95rem", fontWeight: 600, cursor: "pointer",
-                        background: activeTab === "concierge" ? "#1e1b18" : "transparent", color: activeTab === "concierge" ? "#ffffff" : "#6a6764", transition: "all 0.2s"
-                      }}
-                    >
-                      🤵‍♂️ {isEng ? "Digital Concierge" : "Il Salotto Digitale"}
-                    </button>
-                  </>
-                )}
-              </div>
+                🥂 {isEng ? "Upcoming Club Events" : "Eventi in Programma"}
+              </button>
+              {isWedding && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("diary")}
+                  style={{
+                    padding: "0.75rem 1.15rem",
+                    borderRadius: "11px",
+                    border: "none",
+                    fontSize: "0.9rem",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    background: activeTab === "diary" ? "#e58c2c" : "transparent",
+                    color: activeTab === "diary" ? "#ffffff" : "#5a554e",
+                    transition: "all 0.2s",
+                  }}
+                >
+                  🕰️ {isEng ? "Your Memory Capsule" : "La Vostra Capsula del Tempo"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveTab("concierge")}
+                style={{
+                  padding: "0.75rem 1.15rem",
+                  borderRadius: "11px",
+                  border: "none",
+                  fontSize: "0.9rem",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  background: activeTab === "concierge" ? "#1e1b18" : "transparent",
+                  color: activeTab === "concierge" ? "#ffffff" : "#5a554e",
+                  transition: "all 0.2s",
+                }}
+              >
+                🤵‍♂️ {isEng ? "Digital Concierge" : "Il Salotto Digitale"}
+              </button>
             </>
-          );
-        })()}
+          )}
+        </div>
 
         {/* Tab Content Display */}
         {activeTab === "documenti" && (
@@ -661,6 +772,7 @@ export default function ClientPortalWrapper({
             experiences={experiences}
             signedPdf={signedPdf}
             contractUrl={contractUrl}
+            hasEconomicContract={hasEconomicContract}
             lang={lang}
             isHistoricalDashboard={isHistorical}
             isAreaLocked={isAreaLocked}
@@ -711,16 +823,6 @@ export default function ClientPortalWrapper({
           </>
         )}
 
-        {activeTab === "diary" && !isWedding && (
-          <PrivateEventDossier
-            clientId={quote?.client_id || ""}
-            quoteId={quote?.id}
-            initialData={initialDiary}
-            lang={lang}
-            isReadOnly={isHistorical}
-          />
-        )}
-
         {activeTab === "eventi-club" && (
           <UpcomingEvents lang={lang} />
         )}
@@ -735,16 +837,18 @@ export default function ClientPortalWrapper({
           />
         )}
 
-        {activeTab === "tavoli" && (
+        {activeTab === "tavoli" && isWedding && (
           isAreaLocked ? lockedSectionNotice : <GuestManager lang={lang} />
         )}
 
         {activeTab === "acconti" && (
           <PaymentSchedule
-            totalAmount={quote?.totale_calcolato || 15200}
+            totalAmount={Number(quote?.totale_calcolato || 0)}
             importoCaparra={quote?.importo_caparra ?? undefined}
             importoSecondoAcconto={quote?.importo_secondo_acconto ?? undefined}
             isSigned={quote?.status === "firmato"}
+            hasEconomicContract={hasEconomicContract}
+            recordedPayments={recordedPayments}
             lang={lang}
             quoteId={quote?.id}
             clientName={clientName}

@@ -578,7 +578,12 @@ test("Controlli statici sicurezza archivio documenti, zero URL pubblici e Brand 
     "src/lib/gdriveBackup.ts",
     "src/lib/presentazioniCloud.ts",
     "src/lib/presentazioniAnalyticsUtils.ts",
+    "src/lib/calendarioLoader.ts",
     "src/app/admin/presentazioni/PresentazioniAdminClient.tsx",
+    "src/app/segreteria/SegreteriaClient.tsx",
+    "src/app/cliente/ClientPortalWrapper.tsx",
+    "src/app/cliente/components/ClientDocuments.tsx",
+    "src/app/cliente/components/PaymentSchedule.tsx",
     "src/app/api/generate-pdf/route.ts",
     "src/app/api/pdf/[id]/route.ts",
     "src/app/admin/contratti/page.tsx",
@@ -827,4 +832,29 @@ test("Analytics Presentazioni: aggregazione mensile permanente su R2, backfill s
     false,
     "Client Component non deve importare a runtime il modulo S3 server-only"
   );
+});
+
+test("Allineamento Segreteria Calendar + Focus Appuntamenti e Area Cliente wedding-only / zero mock", () => {
+  const segPage = readSource("src/app/segreteria/page.tsx");
+  assert.match(segPage, /loadCalendarioPageData\(\{\s*includeFinancials:\s*false\s*\}\)/);
+
+  const segClient = readSource("src/app/segreteria/SegreteriaClient.tsx");
+  assert.match(segClient, /roleMode="segreteria"/);
+  assert.match(segClient, /Focus Appuntamenti/);
+  assert.match(segClient, /CalendarioClient/);
+
+  const clientPortal = readSource("src/app/cliente/ClientPortalWrapper.tsx");
+  assert.match(clientPortal, /isWedding && !isHistorical && \(\s*<button[^>]*onClick=\{\(\) => setActiveTab\("diary"\)\}/s);
+  assert.match(clientPortal, /isWedding && !isHistorical && \(\s*<button[^>]*onClick=\{\(\) => setActiveTab\("tavoli"\)\}/s);
+  assert.equal(clientPortal.includes("PrivateEventDossier"), false, "Eventi non matrimonio non devono mostrare Wedding Diary / Dossier");
+  assert.equal(clientPortal.includes("15200"), false, "Nessun fallback hardcoded 15200 in ClientPortalWrapper");
+
+  const clientDocs = readSource("src/app/cliente/components/ClientDocuments.tsx");
+  assert.match(clientDocs, /const pdfDownloadUrl = `\/api\/pdf\/\$\{encodeURIComponent/);
+  assert.equal(clientDocs.includes("signedPdf?.url"), false, "ClientDocuments non deve mai esporre URL pubblici R2");
+  assert.equal(clientDocs.includes("15200"), false, "Nessun totale fittizio 15200 in ClientDocuments");
+
+  const paySched = readSource("src/app/cliente/components/PaymentSchedule.tsx");
+  assert.match(paySched, /recordedPayments/);
+  assert.equal(paySched.includes("15200"), false, "Nessun totale fittizio 15200 in PaymentSchedule");
 });

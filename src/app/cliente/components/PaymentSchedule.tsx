@@ -4,11 +4,22 @@ import React, { useState } from "react";
 import { sixMonthsBefore } from "@/lib/contractPayments";
 import { SANTO_STEFANO_CORP, IOVINO_CORP } from "@/lib/fiscalCalculator";
 
+export interface ClientOfficialPayment {
+  id: string;
+  importo: number;
+  data_pagamento?: string;
+  metodo?: string;
+  causale?: string;
+  societa?: string;
+}
+
 interface PaymentScheduleProps {
   totalAmount?: number;
   importoCaparra?: number;
   importoSecondoAcconto?: number;
   isSigned?: boolean;
+  hasEconomicContract?: boolean;
+  recordedPayments?: ClientOfficialPayment[];
   lang?: "it" | "en";
   quoteId?: string;
   clientName?: string;
@@ -29,10 +40,12 @@ function getDaysDiff(scadenzaIso?: string | null): number | null {
 }
 
 export default function PaymentSchedule({
-  totalAmount = 15200,
+  totalAmount = 0,
   importoCaparra,
   importoSecondoAcconto,
   isSigned = true,
+  hasEconomicContract,
+  recordedPayments = [],
   lang = "it",
   quoteId,
   clientName,
@@ -57,6 +70,28 @@ export default function PaymentSchedule({
     );
   };
 
+  const isPlanActive = (hasEconomicContract ?? totalAmount > 0) && totalAmount > 0;
+  if (!isPlanActive) {
+    return (
+      <div style={{ background: "#ffffff", borderRadius: "18px", padding: "clamp(1.1rem, 3vw, 2.2rem)", boxShadow: "0 10px 30px rgba(0,0,0,0.03)", border: "1px solid #eee7de" }}>
+        <span style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 700 }}>
+          {isEng ? "PAYMENT PLAN & DEPOSITS" : "PIANO ACCONTI & SCADENZE"}
+        </span>
+        <h2 style={{ fontSize: "1.65rem", color: "#1e1b18", marginTop: "0.3rem", marginBottom: "0.8rem" }}>
+          💶 {isEng ? "Deposits & Schedule" : "Scadenzario Acconti & Coordinate Bancarie"}
+        </h2>
+        <div style={{ background: "#fcfaf6", border: "1px solid #eadfcd", borderRadius: "14px", padding: "1.2rem 1.35rem", color: "#5a4a35", fontSize: "0.94rem", lineHeight: 1.6 }}>
+          <strong>ℹ️ {isEng ? "No digital payment plan active yet" : "Nessun piano rate digitale attivo al momento"}</strong>
+          <div style={{ marginTop: "0.3rem", color: "#78716c", fontSize: "0.88rem" }}>
+            {isEng
+              ? "As soon as the agreed quotation and contract amounts are recorded with Roberto Sola, you will find your official installments and receipts here."
+              : "Non appena il contratto economico sarà finalizzato con Roberto Sola, troverete qui tutte le rate, lo stato dei versamenti reali e le ricevute."}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // Disciplinare TDA: 1° acconto fisso €1.500 (Santo Stefano S.r.l.), 2° acconto €3.000 a -6 mesi (Iovino Banqueting S.r.l.), Saldo finale a 10-15gg.
   const hasFrozenInstallments = importoCaparra != null && importoSecondoAcconto != null;
   const caparra = hasFrozenInstallments ? importoCaparra! : Math.min(1500, totalAmount);
@@ -65,30 +100,35 @@ export default function PaymentSchedule({
     : Math.min(3000, Math.max(0, totalAmount - caparra));
   const saldo = Math.max(0, totalAmount - caparra - secondoAcconto);
 
+  const totalPaid = recordedPayments.reduce((acc, p) => acc + (Number(p?.importo) || 0), 0);
+  const caparraPaid = isSigned && caparra > 0 && totalPaid >= caparra;
+  const secondoPaid = isSigned && secondoAcconto > 0 && totalPaid >= caparra + secondoAcconto;
+  const saldoPaid = isSigned && saldo > 0 && totalPaid >= totalAmount;
+
   // Calcolo date reali
   const dataSecondoAcconto = eventDate ? sixMonthsBefore(eventDate) : null;
   const daysDiffSecondo = dataSecondoAcconto ? getDaysDiff(dataSecondoAcconto) : null;
 
-  // Banner scadenza attiva per la coppia
-  const isSecondoOverdue = daysDiffSecondo !== null && daysDiffSecondo < 0;
-  const isSecondoUpcoming = daysDiffSecondo !== null && daysDiffSecondo >= 0 && daysDiffSecondo <= 30;
+  // Banner scadenza attiva per la coppia (solo se il 2° acconto non risulta ancora saldato)
+  const isSecondoOverdue = !secondoPaid && secondoAcconto > 0 && daysDiffSecondo !== null && daysDiffSecondo < 0;
+  const isSecondoUpcoming = !secondoPaid && secondoAcconto > 0 && daysDiffSecondo !== null && daysDiffSecondo >= 0 && daysDiffSecondo <= 30;
 
   const payments = [
     {
-      step: isEng ? "1. First Deposit (€1,500 Fixed)" : "1. Caparra / 1° Acconto (€1.500 Fisso)",
+      step: isEng ? "1. First Deposit (€1,500 Fixed)" : "1. Caparra / 1° Acconto",
       amount: caparra,
       dueDate: isEng ? "Upon Contract Signing" : "Alla firma del contratto",
       company: SANTO_STEFANO_CORP.ragioneSociale,
       iban: SANTO_STEFANO_CORP.iban,
       banca: SANTO_STEFANO_CORP.banca,
       ibanKey: "ss",
-      status: isSigned ? "paid" : "pending",
+      status: caparraPaid ? "paid" : "pending",
       desc: isEng
         ? "Confirmation deposit to hold the date and secure villa exclusivity."
-        : "Versamento di conferma per il blocco irrevocabile della data ed esclusiva villa.",
+        : "Versamento di conferma per la prenotazione della data ed esclusiva location.",
     },
     {
-      step: isEng ? "2. Second Deposit (€3,000 Flat)" : "2. Secondo Acconto (€3.000 Forfettario)",
+      step: isEng ? "2. Second Deposit" : "2. Secondo Acconto",
       amount: secondoAcconto,
       dueDate: dataSecondoAcconto
         ? `${isEng ? "Due on" : "Scadenza il"} ${formatDate(dataSecondoAcconto)} (-6 mesi)`
@@ -99,7 +139,7 @@ export default function PaymentSchedule({
       iban: IOVINO_CORP.iban,
       banca: IOVINO_CORP.banca,
       ibanKey: "iovino",
-      status: "upcoming",
+      status: secondoPaid ? "paid" : "upcoming",
       isOverdue: isSecondoOverdue,
       isUpcoming: isSecondoUpcoming,
       daysDiff: daysDiffSecondo,
@@ -115,7 +155,7 @@ export default function PaymentSchedule({
       iban: null,
       banca: null,
       ibanKey: null,
-      status: "upcoming",
+      status: saldoPaid ? "paid" : "upcoming",
       desc: isEng
         ? "Final settlement based on confirmed guest count (min 70 adults) and agreed extra services."
         : "Saldo calcolato sul numero definitivo di ospiti (bloccato a -10gg) e servizi extra con ripartizione 60/40.",
@@ -123,19 +163,26 @@ export default function PaymentSchedule({
   ];
 
   return (
-    <div style={{ background: "#ffffff", borderRadius: "18px", padding: "2.5rem", boxShadow: "0 10px 30px rgba(0,0,0,0.03)", border: "1px solid #eee7de" }}>
-      <div style={{ marginBottom: "2rem" }}>
-        <span style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 700 }}>
-          {isEng ? "PAYMENT PLAN & DEPOSITS" : "PIANO ACCONTI & SCADENZE"}
-        </span>
-        <h2 style={{ fontSize: "1.8rem", color: "#1e1b18", marginTop: "0.3rem" }}>
-          💶 {isEng ? "Deposits & Invoices Schedule" : "Scadenzario Acconti & Coordinate Bancarie"}
-        </h2>
-        <p style={{ color: "#6a6764", fontSize: "0.95rem", marginTop: "0.4rem" }}>
-          {isEng
-            ? "Clear overview of your payments, upcoming deadlines, official bank details, and downloadable receipts."
-            : "Trasparenza completa sulle scadenze dei pagamenti, acconti versati, coordinate bancarie ufficiali e relative ricevute fiscali."}
-        </p>
+    <div style={{ background: "#ffffff", borderRadius: "18px", padding: "clamp(1.1rem, 3vw, 2.2rem)", boxShadow: "0 10px 30px rgba(0,0,0,0.03)", border: "1px solid #eee7de" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "0.75rem", marginBottom: "1.6rem" }}>
+        <div>
+          <span style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 700 }}>
+            {isEng ? "PAYMENT PLAN & DEPOSITS" : "PIANO ACCONTI & SCADENZE"}
+          </span>
+          <h2 style={{ fontSize: "1.65rem", color: "#1e1b18", marginTop: "0.3rem", marginBottom: 0 }}>
+            💶 {isEng ? "Deposits & Invoices Schedule" : "Scadenzario Acconti & Coordinate Bancarie"}
+          </h2>
+          <p style={{ color: "#6a6764", fontSize: "0.94rem", marginTop: "0.4rem", marginBottom: 0 }}>
+            {isEng
+              ? "Clear overview of your payments, upcoming deadlines, official bank details, and downloadable receipts."
+              : "Trasparenza completa sulle scadenze dei pagamenti, acconti versati, coordinate bancarie ufficiali e relative ricevute fiscali."}
+          </p>
+        </div>
+
+        <div style={{ background: "#faf8f5", border: "1px solid #eadfcd", borderRadius: "12px", padding: "0.65rem 0.95rem", fontSize: "0.82rem", color: "#514d48" }}>
+          <div>{isEng ? "Recorded Payments:" : "Versato registrato:"} <strong style={{ color: "#166534" }}>€ {totalPaid.toLocaleString("it-IT")}</strong></div>
+          <div>{isEng ? "Remaining:" : "Residuo:"} <strong style={{ color: "#e58c2c" }}>€ {Math.max(0, totalAmount - totalPaid).toLocaleString("it-IT")}</strong></div>
+        </div>
       </div>
 
       {/* Banner Avviso Scadenza Imminente / Superata */}

@@ -10,8 +10,9 @@ interface ClientDocumentsProps {
   quote: any;
   clientQuotes?: any[];
   experiences?: any[];
-  signedPdf?: any;
+  signedPdf?: { available?: boolean } | null;
   contractUrl?: string;
+  hasEconomicContract?: boolean;
   lang?: "it" | "en";
   onLangChange?: (lang: "it" | "en") => void;
   isHistoricalDashboard?: boolean;
@@ -24,8 +25,8 @@ export default function ClientDocuments({
   quote,
   clientQuotes = [],
   experiences = [],
-  signedPdf,
   contractUrl,
+  hasEconomicContract,
   lang = "it",
   isHistoricalDashboard = false,
   isAreaLocked = false,
@@ -50,16 +51,12 @@ export default function ClientDocuments({
   // URL di firma digitale per il preventivo in attesa
   const finalSigningUrl = contractUrl || `/contratti/${pendingQuote?.tipo_evento === "eventi" ? "eventi" : "wedding"}`;
 
-  // URL del PDF firmato ufficiale per l'ultimo contratto completato
-  const pdfDownloadUrl = signedPdf?.url || `/api/pdf/${quote?.id || "demo"}`;
+  // URL autenticato del PDF firmato ufficiale (mai URL pubblici R2)
+  const pdfDownloadUrl = `/api/pdf/${encodeURIComponent(quote?.id || "demo")}`;
 
-  const quoteItems = quote?.items || [
-    { descrizione: "Affitto Villa in Esclusiva & Menu Wedding Base", prezzo_unitario: 14000, quantita: 1 },
-    { descrizione: "Confettata Elegante Completa", prezzo_unitario: 450, quantita: 1 },
-    { descrizione: "After Party & DJ Set in Sala Tufo", prezzo_unitario: 750, quantita: 1 }
-  ];
-
-  const total = quote?.totale_calcolato || 15200;
+  const quoteItems = Array.isArray(quote?.items) ? quote.items : [];
+  const total = Number(quote?.totale_calcolato || 0);
+  const showEconomicDetails = hasEconomicContract ?? (quoteItems.length > 0 || total > 0);
 
   // Verifica se l'evento in primo piano è già passato
   const isPastEvent = quote?.data_evento ? new Date(quote.data_evento).getTime() < new Date().getTime() : false;
@@ -271,7 +268,7 @@ export default function ClientDocuments({
       ) : null}
 
       {/* 2. DETTAGLIO SERVIZI ED ESPERIENZE IN VILLA */}
-      <div style={{ background: "#ffffff", borderRadius: "20px", padding: "2.5rem", boxShadow: "0 10px 30px rgba(0,0,0,0.03)", border: "1px solid #eee7de" }}>
+      <div style={{ background: "#ffffff", borderRadius: "20px", padding: "clamp(1.1rem, 3vw, 2.2rem)", boxShadow: "0 10px 30px rgba(0,0,0,0.03)", border: "1px solid #eee7de" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem", flexWrap: "wrap", gap: "1rem" }}>
           <div>
             <span style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 700 }}>
@@ -282,7 +279,7 @@ export default function ClientDocuments({
             </h2>
           </div>
 
-          {!isHistoricalDashboard && (
+          {!isHistoricalDashboard && showEconomicDetails && total > 0 && (
             <div style={{ display: "flex", alignItems: "center", gap: "1.5rem" }}>
               <div style={{ textAlign: "right" }}>
                 <span style={{ fontSize: "0.85rem", color: "#777", display: "block" }}>{isEng ? "Total Agreed" : "Totale Concordato"}</span>
@@ -332,6 +329,26 @@ export default function ClientDocuments({
 
         {/* Tabella Voci Preventivo (sempre in sola lettura: la modifica dei servizi
             è gestita esclusivamente dalla Direzione tramite Allegato B). */}
+        {!showEconomicDetails || quoteItems.length === 0 ? (
+          <div
+            style={{
+              background: "#fcfaf6",
+              border: "1px solid #eadfcd",
+              borderRadius: "14px",
+              padding: "1.2rem 1.35rem",
+              color: "#5a4a35",
+              fontSize: "0.94rem",
+              lineHeight: 1.6,
+            }}
+          >
+            <strong>📋 {isEng ? "Economic details in preparation with Management" : "Dettaglio economico in preparazione con la Direzione"}</strong>
+            <div style={{ marginTop: "0.3rem", color: "#78716c", fontSize: "0.88rem" }}>
+              {isEng
+                ? "Your customized quotation and confirmed services will appear here as soon as they are finalized by Roberto Sola."
+                : "La proposta economica e l'elenco definitivo dei servizi concordati appariranno qui non appena finalizzati da Roberto Sola."}
+            </div>
+          </div>
+        ) : (
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
             <thead>
@@ -362,6 +379,7 @@ export default function ClientDocuments({
             </tbody>
           </table>
         </div>
+        )}
 
         {/* Nota Accordo Servizi Extra Cartacei (Decisione 1 - Opzione A) */}
         {!isHistoricalDashboard && (
@@ -632,7 +650,11 @@ export default function ClientDocuments({
                   <div style={{ display: "flex", alignItems: "center", gap: "1.5rem" }}>
                     <div style={{ textAlign: "right" }}>
                       <span style={{ fontSize: "1.2rem", fontWeight: 700, color: "#1e1b18" }}>
-                        € {(q.totale_calcolato || 15200).toLocaleString("it-IT")}
+                        {Number(q.totale_calcolato || 0) > 0
+                          ? `€ ${Number(q.totale_calcolato).toLocaleString("it-IT")}`
+                          : isEng
+                          ? "To be defined"
+                          : "Da definire"}
                       </span>
                     </div>
 

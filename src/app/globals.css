@@ -815,3 +815,34 @@ input:read-only {
   }
 }
 
+/* ============================================================================
+   Area Cliente Mobile-First & Editorial Journey
+   ============================================================================ */
+
+.tda-client-journey {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tda-client-journey > * {
+  flex: 1 1 150px;
+}
+
+@media (max-width: 767px) {
+  .tda-client-journey {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+  .tda-client-journey > *:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .tda-client-nav > button {
+    font-size: 0.82rem !important;
+    padding: 0.65rem 0.55rem !important;
+  }
+}
+

@@ -1,6 +1,6 @@
 import React from "react";
 import { getQuotesFast } from "@/lib/dataHelper";
-import { getWeddingDiaryLocal, getServiceTicketsForQuoteLocal } from "@/lib/localDb";
+import { getStore, getWeddingDiaryLocal, getServiceTicketsForQuoteLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getMergedRealQuotes } from "@/lib/gcalProjection";
 import { listPdfsInR2 } from "@/lib/r2";
@@ -224,11 +224,35 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
     return (nomeRaw && keyLower.includes(nomeRaw)) || (cognomeRaw && keyLower.includes(cognomeRaw));
   });
 
-  const prezzo = (selectedQuote.totale_calcolato || 15200).toString();
+  const prezzo = Number(selectedQuote.totale_calcolato || 0).toString();
   const preventivoId = selectedQuote.id ? selectedQuote.id.slice(0, 8) : "demo";
   const sig = generateSignature(prezzo, preventivoId);
   const tipoContratto = selectedQuote.tipo_evento === "eventi" ? "eventi" : "wedding";
   const contractUrl = `/contratti/${tipoContratto}?prezzo=${prezzo}&preventivo=${preventivoId}&sig=${sig}`;
+
+  const hasEconomicContract =
+    Number(selectedQuote?.totale_calcolato || 0) > 0 ||
+    (Array.isArray(selectedQuote?.items) && selectedQuote.items.length > 0);
+
+  const store = getStore();
+  const qIdLower = String(selectedQuote?.id || "").toLowerCase();
+  const recordedPayments = (store.payments || [])
+    .filter(
+      (p) =>
+        p &&
+        p.stato !== "annullato" &&
+        p.natura !== "extra" &&
+        qIdLower &&
+        String(p.quote_id || "").toLowerCase() === qIdLower
+    )
+    .map((p) => ({
+      id: String(p.id),
+      importo: Math.round(Number(p.importo_cents || 0)) / 100,
+      data_pagamento: p.data_incasso || p.created_at,
+      metodo: p.metodo,
+      causale: p.riferimento || p.note,
+      societa: p.incassato_da,
+    }));
 
   // Esperienze passate (solo per storico)
   const experiences =
@@ -268,8 +292,10 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
       experiences={experiences}
       initialDiary={initialDiary}
       initialTickets={initialTickets}
-      signedPdf={matchedPdf}
+      signedPdf={{ available: Boolean(matchedPdf || selectedQuote.status === "firmato") }}
       contractUrl={contractUrl}
+      hasEconomicContract={hasEconomicContract}
+      recordedPayments={recordedPayments}
       serviceChangesHistory={serviceChangesHistory}
       initialLang={params.lang === "en" ? "en" : "it"}
       mode={mode}
