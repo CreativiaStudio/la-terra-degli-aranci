@@ -271,6 +271,22 @@ async function syncGDriveOrQueuePointer(params: {
     subfolder: params.subfolder,
   });
 
+  if (!res.ok && !res.skipped) {
+    logError(
+      "SISTEMA",
+      "Document Vault",
+      "GDRIVE_BACKUP_ERRORE",
+      new Error(res.error || "Backup Google Drive non riuscito"),
+      {
+        kind: params.kind,
+        id: params.cleanId,
+        r2Key: params.r2Key,
+        subfolder: params.subfolder,
+        retryable: Boolean(res.retryable),
+      }
+    );
+  }
+
   // Se Drive è autorizzato ma ha avuto un errore transitorio, salva SOLO un micro-puntatore JSON
   // in Supabase (nessun PDF binario nel DB) così il cron successivo riprova leggendo da R2.
   if (!res.ok && res.retryable && isSupabasePrimaryEnabled()) {
@@ -493,12 +509,36 @@ export async function drainPendingR2Outbox(): Promise<DrainOutboxResult> {
           if (driveRes.ok && !driveRes.skipped) {
             await deleteMetaPayloadFromSupabase(ptrRow.key);
             gdriveSynced += 1;
+          } else if (!driveRes.ok && !driveRes.skipped) {
+            logError(
+              "SISTEMA",
+              "Document Vault",
+              "GDRIVE_BACKUP_ERRORE",
+              new Error(driveRes.error || "Retry backup Google Drive non riuscito"),
+              { r2Key: ptr.r2Key, fileName: ptr.fileName, subfolder: ptr.subfolder }
+            );
           }
-        } catch {
-          // Riproverà al prossimo giro cron / visita admin
+        } catch (err: any) {
+          logError("SISTEMA", "Document Vault", "GDRIVE_BACKUP_ERRORE", err, {
+            r2Key: ptr.r2Key,
+            fileName: ptr.fileName,
+            subfolder: ptr.subfolder,
+          });
         }
       }
     }
+  }
+
+  if (failed > 0) {
+    logError(
+      "SISTEMA",
+      "Document Vault",
+      "R2_OUTBOX_DRAIN_ERRORE",
+      new Error(
+        `Impossibile trasferire ${failed} documenti su Cloudflare R2: ancora in coda temporanea Supabase.`
+      ),
+      { checked, drained, failed, remaining: failed }
+    );
   }
 
   if (drained > 0 || gdriveSynced > 0) {
@@ -557,7 +597,18 @@ export async function readEncryptedDocumentFromVault<T = unknown>(params: {
           sha256: decrypted.sha256,
         };
       }
-    } catch {
+    } catch (err: any) {
+      const isNotFound =
+        err?.name === "NoSuchKey" ||
+        err?.Code === "NoSuchKey" ||
+        err?.$metadata?.httpStatusCode === 404;
+      if (!isNotFound) {
+        logError("SISTEMA", "Document Vault", "R2_LETTURA_O_DECIFRA_ERRORE", err, {
+          kind: params.kind,
+          id: cleanId,
+          r2Key,
+        });
+      }
       // Passa al recupero trasparente dalla outbox temporanea Supabase
     }
   }

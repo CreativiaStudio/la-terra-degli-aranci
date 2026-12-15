@@ -2,6 +2,7 @@ import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { BUCKET_NAME, executeR2Command } from "./r2";
 import { encryptVaultJson, decryptVaultJson } from "./gcalCloudStore";
 import { getStore, saveStore, type LocalStore } from "./localDb";
+import { logError } from "./blackbox";
 import {
   fetchAllAppointmentsFromSupabase,
   fetchAllExtraQuotesFromSupabase,
@@ -18,9 +19,19 @@ import {
 
 const STORE_VAULT_KEY = "store/data_store.enc.json";
 const HYDRATE_TTL_MS = 120_000;
+const ERROR_LOG_THROTTLE_MS = 10 * 60_000;
 
 let lastHydratedAt = 0;
 let hydrateInFlight: Promise<void> | null = null;
+const lastSyncErrorLogAt = new Map<string, number>();
+
+function logSyncErrorThrottled(action: string, err: unknown): void {
+  const now = Date.now();
+  const prev = lastSyncErrorLogAt.get(action) || 0;
+  if (now - prev < ERROR_LOG_THROTTLE_MS) return;
+  lastSyncErrorLogAt.set(action, now);
+  logError("SISTEMA", "Cloud Sync", action, err);
+}
 
 function isCloudSyncDisabled(): boolean {
   return process.env.TDA_LOCAL_ONLY === "1" || process.env.NODE_ENV === "test";
@@ -139,6 +150,7 @@ export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{
         ]);
       } catch (sbErr: any) {
         console.warn("[cloudStoreSync] Avviso scrittura primaria Supabase:", sbErr?.message || sbErr);
+        logSyncErrorThrottled("CLOUD_SYNC_SUPABASE_ERRORE", sbErr);
       }
     }
 
@@ -188,6 +200,7 @@ export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{
     return { ok: true };
   } catch (err: any) {
     console.warn("[cloudStoreSync] Avviso salvataggio cloud:", err?.message || err);
+    logSyncErrorThrottled("CLOUD_SYNC_R2_ERRORE", err);
     return { ok: false, error: err?.message || "cloud_write_failed" };
   }
 }

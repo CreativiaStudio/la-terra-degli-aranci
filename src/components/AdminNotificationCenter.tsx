@@ -44,6 +44,7 @@ const TYPE_META: Record<AdminNotification["tipo"], { icon: string; label: string
   openday: { icon: "🌿", label: "Open Day" },
   scadenza_rata: { icon: "💶", label: "Scadenza Rata" },
   scadenza_opzione: { icon: "⏳", label: "Opzione 7gg" },
+  sistema_allerta: { icon: "🚨", label: "Allerta Sistema" },
 };
 
 /** Formatta una data in etichetta relativa ("5 min fa", "Oggi", "Domani", "Tra 2 giorni"...). */

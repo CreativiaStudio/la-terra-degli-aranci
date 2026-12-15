@@ -32,6 +32,7 @@ import {
   type PaymentAlertQuoteLike,
 } from "@/lib/paymentExpiryAlerts";
 import { archiveNotificationsToR2 } from "@/lib/r2Archive";
+import { getBlackboxEntries, getBlackboxEntriesUnified } from "@/lib/blackbox";
 
 /* ------------------------------------------------------------------ */
 /* Tipi pubblici                                                       */
@@ -39,7 +40,7 @@ import { archiveNotificationsToR2 } from "@/lib/r2Archive";
 
 export interface AdminNotification {
   id: string;
-  tipo: "ticket_servizi" | "contratto_firmato" | "allegato_b" | "appuntamento" | "diary" | "openday" | "scadenza_rata" | "scadenza_opzione";
+  tipo: "ticket_servizi" | "contratto_firmato" | "allegato_b" | "appuntamento" | "diary" | "openday" | "scadenza_rata" | "scadenza_opzione" | "sistema_allerta";
   titolo: string;
   messaggio: string;
   data: string;
@@ -685,6 +686,55 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
   });
   for (const alert of optionAlerts) {
     notifications.push(alert);
+  }
+
+  /* 9) Allerte Malfunzionamento Collegamenti (Scatola Nera ultime 24h) */
+  const CONNECTION_ALERT_GROUP: Record<
+    string,
+    { group: "r2" | "supabase" | "gdrive" | "gcal"; label: string }
+  > = {
+    CONNESSIONE_R2_KO: { group: "r2", label: "Cloudflare R2" },
+    R2_OUTBOX_PARKED: { group: "r2", label: "Cloudflare R2" },
+    R2_OUTBOX_DRAIN_ERRORE: { group: "r2", label: "Cloudflare R2" },
+    R2_LETTURA_O_DECIFRA_ERRORE: { group: "r2", label: "Cloudflare R2" },
+    DOCUMENT_VAULT_TOTAL_FAILURE: { group: "r2", label: "Archivio Cloud (R2 + Supabase)" },
+    CLOUD_SYNC_R2_ERRORE: { group: "r2", label: "Cloudflare R2" },
+    CONNESSIONE_SUPABASE_KO: { group: "supabase", label: "Supabase EU" },
+    CLOUD_SYNC_SUPABASE_ERRORE: { group: "supabase", label: "Supabase EU" },
+    CONNESSIONE_GDRIVE_KO: { group: "gdrive", label: "Google Drive / n8n" },
+    GDRIVE_BACKUP_ERRORE: { group: "gdrive", label: "Google Drive / n8n" },
+    CONNESSIONE_GCAL_KO: { group: "gcal", label: "Google Calendar" },
+    GCAL_SYNC_ERRORE: { group: "gcal", label: "Google Calendar" },
+    GCAL_CRON_ERRORE: { group: "gcal", label: "Google Calendar" },
+  };
+
+  try {
+    const recentBlackbox =
+      process.env.NODE_ENV === "test"
+        ? getBlackboxEntries({ days: 1, limit: 50 })
+        : await getBlackboxEntriesUnified({ days: 1, limit: 50 });
+    const seenAlertGroups = new Set<string>();
+    for (const entry of recentBlackbox) {
+      const mapping = CONNECTION_ALERT_GROUP[String(entry?.action || "")];
+      if (!mapping) continue;
+      if (seenAlertGroups.has(mapping.group)) continue;
+      seenAlertGroups.add(mapping.group);
+
+      notifications.push({
+        id: `sistema_allerta:${mapping.group}`,
+        tipo: "sistema_allerta",
+        titolo: `Malfunzionamento Collegamento · ${mapping.label}`,
+        messaggio: entry.message || "Errore di collegamento rilevato in Scatola Nera.",
+        data: String(entry.timestamp || new Date().toISOString()),
+        link: "/admin/scatola-nera",
+        badgeLabel: "Allerta Sistema",
+        badgeColor: "#dc2626",
+        badgeBg: "#fee2e2",
+        priorita: "alta",
+      });
+    }
+  } catch {
+    // Una lettura Scatola Nera non deve mai bloccare la campanella
   }
 
   /* Ordinamento: dalla più recente alla più vecchia ----------------- */

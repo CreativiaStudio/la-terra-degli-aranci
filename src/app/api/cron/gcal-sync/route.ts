@@ -6,6 +6,7 @@ import {
 } from "@/lib/calendarSyncEngine";
 import { logActivity, logError } from "@/lib/blackbox";
 import { drainPendingR2Outbox } from "@/lib/documentVault";
+import { runSystemConnectionsHealthCheck } from "@/lib/systemHealthMonitor";
 
 export const dynamic = "force-dynamic";
 
@@ -17,13 +18,21 @@ export async function GET(req: NextRequest) {
   try {
     // Svuota subito eventuali file parcheggiati temporaneamente in outbox Supabase verso R2/GDrive
     const outboxDrain = await drainPendingR2Outbox().catch(() => null);
+    const health = await runSystemConnectionsHealthCheck({ logToBlackbox: true }).catch(() => null);
 
     const auth = await getGCalAuthCloud();
     if (!auth.connected) {
+      logError(
+        "SISTEMA",
+        "Google Calendar Cron",
+        "CONNESSIONE_GCAL_KO",
+        new Error("Google Calendar risulta disconnesso durante il cron giornaliero.")
+      );
       return NextResponse.json({
         success: true,
         skipped: true,
         outboxDrain,
+        health,
         reason: "Google Calendar non connesso",
       });
     }
@@ -55,6 +64,7 @@ export async function GET(req: NextRequest) {
       count: syncRes.count ?? 0,
       anomaliesCount: syncRes.anomaliesCount ?? 0,
       outboxDrain,
+      health,
       error: syncRes.error,
       timestamp: new Date().toISOString(),
     });

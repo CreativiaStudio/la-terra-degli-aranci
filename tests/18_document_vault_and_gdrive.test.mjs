@@ -15,6 +15,9 @@ const sbDb = loadModule("src/lib/supabaseDb.ts");
 const gcalCloud = loadModule("src/lib/gcalCloudStore.ts");
 const gdrive = loadModule("src/lib/gdriveBackup.ts");
 const vault = loadModule("src/lib/documentVault.ts");
+const blackbox = loadModule("src/lib/blackbox.ts");
+const healthMonitor = loadModule("src/lib/systemHealthMonitor.ts");
+const notifications = loadModule("src/app/admin/notificationsAction.ts");
 
 function readSource(relPath) {
   return fs.readFileSync(path.join(projectRoot, relPath), "utf8");
@@ -395,6 +398,83 @@ test("Doppio backup Google Drive nella cartella cliente + retry puntatore legger
     (c) => c.url.startsWith("https://www.googleapis.com/upload/drive/v3/files") && c.method === "POST"
   );
   assert.ok(uploadCall, "Deve aver invocato l'upload multipart su Google Drive v3");
+});
+
+test("Monitoraggio collegamenti & Scatola Nera: registra GDRIVE_BACKUP_ERRORE, R2_LETTURA_O_DECIFRA_ERRORE, CONNESSIONE_R2_KO e allerta in Campanella", async () => {
+  const sb = createMetaSupabaseMock();
+  sbDb.setSupabaseClientFactoryForTest(sb.factory);
+  sbDb.setSupabaseSchemaCapabilitiesForTest({ online: true, hasGCalSyncMetaTable: true });
+
+  process.env.GDRIVE_BACKUP_WEBHOOK_URL = "https://n8n.creativiastudio.com/webhook/tda-drive-backup";
+  process.env.GDRIVE_BACKUP_WEBHOOK_SECRET = "test_secret_monitor";
+  await gcalCloud.saveGCalAuthCloud({
+    connected: true,
+    email: "segreteriatda@gmail.com",
+    refresh_token: "rt_mon",
+    access_token: "at_mon_valid",
+    expires_at: Date.now() + 3600_000,
+  });
+
+  try {
+    // 1. Tutto sano -> nessun issue
+    const okHealth = await healthMonitor.runSystemConnectionsHealthCheck({ logToBlackbox: false });
+    assert.equal(okHealth.ok, true);
+    assert.equal(okHealth.issues.length, 0);
+
+    // 2. Errore Drive 503 -> registra GDRIVE_BACKUP_ERRORE in Scatola Nera
+    globalThis.fetch = async () => new Response("Drive 503", { status: 503 });
+    await vault.saveEncryptedDocumentToVault({
+      kind: "contract_pdf",
+      id: "mon-drive-fail",
+      fileName: "Test-Monitor.pdf",
+      contentType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.7 monitor"),
+      gdriveSubfolder: "Preventivi",
+      retryDelaysMs: [0],
+    });
+
+    const entriesAfterDrive = blackbox.getBlackboxEntries({ category: "SISTEMA", limit: 30 });
+    assert.ok(
+      entriesAfterDrive.some((e) => e.action === "GDRIVE_BACKUP_ERRORE" && e.level === "ERROR"),
+      "GDRIVE_BACKUP_ERRORE deve essere registrato in Scatola Nera"
+    );
+
+    // 3. Envelope R2 corrotto/manomesso in lettura -> registra R2_LETTURA_O_DECIFRA_ERRORE in Scatola Nera
+    const r2KeyCorrupt = vault.buildDocumentVaultR2Key("contract_pdf", "mon-corrupt-001");
+    mockR2.setRaw("la-terra-degli-aranci", r2KeyCorrupt, JSON.stringify({ v: 1, alg: "aes-256-gcm", iv: "bad", tag: "bad", ct: "bad", sha256: "bad" }));
+    const corruptRead = await vault.readEncryptedDocumentFromVault({ kind: "contract_pdf", id: "mon-corrupt-001" });
+    assert.equal(corruptRead.found, false);
+    const entriesAfterCorrupt = blackbox.getBlackboxEntries({ category: "SISTEMA", limit: 30 });
+    assert.ok(
+      entriesAfterCorrupt.some((e) => e.action === "R2_LETTURA_O_DECIFRA_ERRORE" && e.level === "ERROR"),
+      "R2_LETTURA_O_DECIFRA_ERRORE deve essere registrato in Scatola Nera"
+    );
+
+    // 4. R2 offline -> monitor collegamenti logga CONNESSIONE_R2_KO e Campanella Notifiche espone sistema_allerta
+    mockR2.setFailover(true, new Error("R2_DOWN_MONITOR_TEST"));
+    const koHealth = await healthMonitor.runSystemConnectionsHealthCheck({ logToBlackbox: true });
+    assert.equal(koHealth.ok, false);
+    assert.equal(koHealth.services.r2.ok, false);
+    assert.ok(koHealth.issues.some((i) => i.action === "CONNESSIONE_R2_KO"));
+
+    const entriesAfterMonitor = blackbox.getBlackboxEntries({ category: "SISTEMA", limit: 30 });
+    assert.ok(
+      entriesAfterMonitor.some((e) => e.action === "CONNESSIONE_R2_KO" && e.level === "ERROR"),
+      "CONNESSIONE_R2_KO deve essere registrato in Scatola Nera"
+    );
+
+    mockR2.setFailover(false);
+    const bellAlerts = await notifications.getAdminNotificationsAction();
+    const r2BellAlert = bellAlerts.find((n) => n.id === "sistema_allerta:r2");
+    assert.ok(r2BellAlert, "La Campanella Notifiche deve mostrare l'allerta collegamento R2");
+    assert.equal(r2BellAlert.tipo, "sistema_allerta");
+    assert.equal(r2BellAlert.link, "/admin/scatola-nera");
+    assert.equal(r2BellAlert.badgeLabel, "Allerta Sistema");
+    assert.equal(r2BellAlert.priorita, "alta");
+  } finally {
+    delete process.env.GDRIVE_BACKUP_WEBHOOK_URL;
+    delete process.env.GDRIVE_BACKUP_WEBHOOK_SECRET;
+  }
 });
 
 test("Canale 1 n8n Drive Bridge: backup automatico senza OAuth Roberto + routing sottocartelle e retry 503", async () => {
