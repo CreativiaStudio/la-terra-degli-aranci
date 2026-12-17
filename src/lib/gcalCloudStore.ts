@@ -22,7 +22,7 @@ const GCAL_AUTH_KEY = "gcal/auth.enc.json";
 const GCAL_STATE_KEY = "gcal/sync_state.enc.json";
 
 export interface GCalSyncLink {
-  entityType: "option" | "contract" | "appointment";
+  entityType: "option" | "option_deadline" | "option_slot" | "contract" | "appointment";
   entityId: string;
   calendarId: string;
   gcalEventId: string;
@@ -35,7 +35,7 @@ export interface GCalSyncLink {
 
 export interface GCalSyncAnomaly {
   id: string;
-  entityType: "option" | "contract" | "appointment";
+  entityType: "option" | "option_deadline" | "option_slot" | "contract" | "appointment";
   entityId: string;
   gcalEventId: string;
   calendarId: string;

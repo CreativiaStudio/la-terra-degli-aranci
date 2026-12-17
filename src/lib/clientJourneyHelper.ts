@@ -18,6 +18,53 @@ export interface OptionClassification {
 }
 
 const SHORT_DATE_RE = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b/;
+const ITALIAN_MONTHS: Record<string, number> = {
+  gen: 1,
+  gennaio: 1,
+  feb: 2,
+  febbraio: 2,
+  mar: 3,
+  marzo: 3,
+  apr: 4,
+  aprile: 4,
+  mag: 5,
+  maggio: 5,
+  giu: 6,
+  giugno: 6,
+  lug: 7,
+  luglio: 7,
+  ago: 8,
+  agosto: 8,
+  set: 9,
+  sett: 9,
+  settembre: 9,
+  ott: 10,
+  ottobre: 10,
+  nov: 11,
+  novembre: 11,
+  dic: 12,
+  dicembre: 12,
+};
+const IT_MONTH_WITH_YEAR_RE =
+  /\b(\d{1,2})[°º]?\s+(gennaio|gen|febbraio|feb|marzo|mar|aprile|apr|maggio|mag|giugno|giu|luglio|lug|agosto|ago|settembre|sett|set|ottobre|ott|novembre|nov|dicembre|dic)\.?\s+(\d{2,4})\b/i;
+const IT_MONTH_NO_YEAR_RE =
+  /\b(\d{1,2})[°º]?\s+(gennaio|gen|febbraio|feb|marzo|mar|aprile|apr|maggio|mag|giugno|giu|luglio|lug|agosto|ago|settembre|sett|set|ottobre|ott|novembre|nov|dicembre|dic)\.?(?!\s+\d)\b/i;
+const PHONE_NOISE_RE = /(?:\+?39[\s.-]?)?3\d{2}[\s.-]?\d{6,7}/g;
+
+function validUtcIsoDate(year: number, month: number, day: number): string | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 2000 || year > 2099) {
+    return null;
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (
+    dt.getUTCFullYear() !== year ||
+    dt.getUTCMonth() !== month - 1 ||
+    dt.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
 
 function isoDateOnly(value?: unknown): string {
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(value ?? "").trim());
@@ -40,30 +87,71 @@ export function isOptionDeadlineRecord(record: any): boolean {
 }
 
 /**
- * Estrae una data target (es. `9.10.27` → `2027-10-09`, `14.06.26` → `2026-06-14`)
- * dal testo originale di una "Scadenza opzione ...".
+ * Estrae una data target (`YYYY-MM-DD`) dal testo originale di una "Scadenza opzione ...".
+ * Supporta formati numerici (`9.10.27`, `15/07/2027`, `14-06-26`) e testuali italiani
+ * con o senza anno (`15 luglio 27`, `15 luglio 2027`, `15 lug 27`, `1° maggio 2027`, `6 luglio`).
  */
-export function extractTargetDateFromDeadlineSummary(summary?: string | null): string | null {
+export function extractTargetDateFromDeadlineSummary(
+  summary?: string | null,
+  referenceDateIso?: string | null
+): string | null {
   const raw = String(summary || "").trim();
   if (!raw) return null;
-  const m = SHORT_DATE_RE.exec(raw);
-  if (!m) return null;
-  const day = Number(m[1]);
-  const month = Number(m[2]);
-  const yearRaw = Number(m[3]);
-  const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
-  if (month < 1 || month > 12 || day < 1 || day > 31 || year < 2000 || year > 2099) {
-    return null;
+
+  const cleaned = raw.replace(PHONE_NOISE_RE, " ");
+  const refIso = isoDateOnly(referenceDateIso) || new Date().toISOString().slice(0, 10);
+  const refYear = Number(refIso.slice(0, 4)) || new Date().getUTCFullYear();
+
+  const segments: string[] = [];
+  const afterKw = /(?:per\s+data|data\s+evento|evento\s+del|evento|per\s+il)\s+(.+)$/i.exec(cleaned);
+  if (afterKw?.[1]) segments.push(afterKw[1]);
+  const afterDel = /\bdel\s+(.+)$/i.exec(cleaned);
+  if (afterDel?.[1] && afterDel[1] !== afterKw?.[1]) segments.push(afterDel[1]);
+  segments.push(cleaned);
+
+  for (const seg of segments) {
+    const numMatch = SHORT_DATE_RE.exec(seg);
+    if (numMatch) {
+      const day = Number(numMatch[1]);
+      const month = Number(numMatch[2]);
+      const yearRaw = Number(numMatch[3]);
+      const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
+      const iso = validUtcIsoDate(year, month, day);
+      if (iso) return iso;
+    }
+
+    const itYearMatch = IT_MONTH_WITH_YEAR_RE.exec(seg);
+    if (itYearMatch) {
+      const day = Number(itYearMatch[1]);
+      const month = ITALIAN_MONTHS[itYearMatch[2].toLowerCase()];
+      const yearRaw = Number(itYearMatch[3]);
+      const year = yearRaw < 100 ? 2000 + yearRaw : yearRaw;
+      if (month) {
+        const iso = validUtcIsoDate(year, month, day);
+        if (iso) return iso;
+      }
+    }
+
+    const itNoYearMatch = IT_MONTH_NO_YEAR_RE.exec(seg);
+    if (itNoYearMatch) {
+      const day = Number(itNoYearMatch[1]);
+      const month = ITALIAN_MONTHS[itNoYearMatch[2].toLowerCase()];
+      if (month) {
+        const sameYearIso = validUtcIsoDate(refYear, month, day);
+        if (sameYearIso && sameYearIso >= refIso) return sameYearIso;
+        const nextYearIso = validUtcIsoDate(refYear + 1, month, day);
+        if (nextYearIso) return nextYearIso;
+        if (month === 2 && day === 29) {
+          for (let offset = 1; offset <= 8; offset += 1) {
+            const leapIso = validUtcIsoDate(refYear + offset, 2, 29);
+            if (leapIso && leapIso >= refIso) return leapIso;
+          }
+        }
+      }
+    }
   }
-  const dt = new Date(Date.UTC(year, month - 1, day));
-  if (
-    dt.getUTCFullYear() !== year ||
-    dt.getUTCMonth() !== month - 1 ||
-    dt.getUTCDate() !== day
-  ) {
-    return null;
-  }
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+
+  return null;
 }
 
 /** Ritorna true se è un evento reale confermato (mai un promemoria di scadenza opzione). */

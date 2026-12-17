@@ -1563,6 +1563,8 @@ export function saveQuickCalendarOptionLocal(data: {
   formula: string;
   note?: string;
   tipoEvento?: 'wedding' | 'eventi';
+  scadenzaGiorni?: number;
+  scadenzaData?: string;
 }) {
   const store = getStore();
 
@@ -1615,7 +1617,17 @@ export function saveQuickCalendarOptionLocal(data: {
         : "pranzo";
 
   const now = new Date();
-  const scadenza = new Date(now.getTime() + OPTION_QUICK_DAYS * 24 * 60 * 60 * 1000);
+  const requestedDays =
+    typeof data.scadenzaGiorni === "number" && Number.isFinite(data.scadenzaGiorni) && data.scadenzaGiorni > 0
+      ? Math.min(90, Math.round(data.scadenzaGiorni))
+      : OPTION_QUICK_DAYS;
+  const cleanScadenzaDate =
+    data.scadenzaData && /^\d{4}-\d{2}-\d{2}$/.test(String(data.scadenzaData).trim())
+      ? String(data.scadenzaData).trim()
+      : "";
+  const scadenza = cleanScadenzaDate
+    ? new Date(`${cleanScadenzaDate}T23:59:59.000Z`)
+    : new Date(now.getTime() + requestedDays * 24 * 60 * 60 * 1000);
 
   const opzione = {
     attiva: true,
@@ -1626,6 +1638,7 @@ export function saveQuickCalendarOptionLocal(data: {
     spazi,
     canale: "opzione_calendario",
     prelazione_ore: OPTION_QUICK_PRELAZIONE_ORE,
+    proroghe: [] as Array<{ from: string; to: string; at: string; actor?: string }>,
   };
 
   const quoteId = crypto.randomUUID();
@@ -1662,6 +1675,7 @@ export function saveQuickCalendarOptionLocal(data: {
 
 export interface QuickCalendarOptionLocal {
   quoteId: string;
+  clientId?: string;
   nome: string;
   telefono: string;
   email: string;
@@ -1674,6 +1688,7 @@ export interface QuickCalendarOptionLocal {
   scadenza: string;
   giorniRimanenti: number;
   scaduta: boolean;
+  prorogheCount?: number;
   created_at: string;
 }
 
@@ -1696,9 +1711,11 @@ export function getQuickCalendarOptionsLocal(): QuickCalendarOptionLocal[] {
       ? parsedMs
       : (Number.isFinite(createdMs) ? createdMs : nowMs) + OPTION_QUICK_DAYS * 24 * 60 * 60 * 1000;
     const giorniRimanenti = Math.ceil((scadenzaMs - nowMs) / (1000 * 60 * 60 * 24));
+    const prorogheCount = Array.isArray(q.opzione?.proroghe) ? q.opzione.proroghe.length : 0;
 
     results.push({
       quoteId: q.id,
+      clientId: q.client_id ? String(q.client_id) : undefined,
       nome: [client.nome, client.cognome].filter(Boolean).join(' ').trim() || 'Cliente',
       telefono: String(client.telefono || ''),
       email: String(client.email || ''),
@@ -1711,11 +1728,176 @@ export function getQuickCalendarOptionsLocal(): QuickCalendarOptionLocal[] {
       scadenza: new Date(scadenzaMs).toISOString(),
       giorniRimanenti,
       scaduta: giorniRimanenti < 0,
+      prorogheCount,
       created_at: q.created_at || '',
     });
   });
 
   return results;
+}
+
+/**
+ * Proroga la scadenza di un'opzione rapida nel CRM conservando traccia delle proroghe in storico.
+ */
+export function extendQuickCalendarOptionLocal(
+  quoteId: string,
+  opts: { addDays?: number; newExpiryIso?: string; actor?: string } = {}
+): { ok: boolean; newExpiryIso?: string; quote?: any } {
+  const store = getStore();
+  const search = String(quoteId || '').trim().toLowerCase();
+  if (!search) return { ok: false };
+  const quote = (store.quotes || []).find(
+    (q) => q && String(q.id).toLowerCase() === search
+  );
+  if (!quote) return { ok: false };
+
+  const nowIso = new Date().toISOString();
+  const prevScadenza = String(quote.opzione?.scadenza || nowIso);
+  let nextIso = '';
+
+  const explicitDate = opts.newExpiryIso ? String(opts.newExpiryIso).trim().slice(0, 10) : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(explicitDate)) {
+    nextIso = `${explicitDate}T23:59:59.000Z`;
+  } else {
+    const addDays =
+      typeof opts.addDays === 'number' && Number.isFinite(opts.addDays) && opts.addDays > 0
+        ? Math.min(90, Math.round(opts.addDays))
+        : OPTION_QUICK_DAYS;
+    const prevMs = Date.parse(prevScadenza);
+    const nowMs = Date.now();
+    const baseMs = Number.isFinite(prevMs) && prevMs > nowMs ? prevMs : nowMs;
+    nextIso = new Date(baseMs + addDays * 24 * 60 * 60 * 1000).toISOString();
+  }
+
+  const proroghe = Array.isArray(quote.opzione?.proroghe) ? [...quote.opzione.proroghe] : [];
+  proroghe.push({
+    from: prevScadenza,
+    to: nextIso,
+    at: nowIso,
+    actor: opts.actor || 'Direzione TDA',
+  });
+
+  quote.status = 'opzione';
+  quote.opzione = {
+    ...(quote.opzione || {}),
+    attiva: true,
+    scadenza: nextIso,
+    proroghe,
+  };
+  quote.updated_at = nowIso;
+  saveStore(store);
+
+  return { ok: true, newExpiryIso: nextIso, quote };
+}
+
+/**
+ * Chiude automaticamente un'opzione scaduta liberando lo slot senza cancellare la storia dal CRM.
+ */
+export function markQuickOptionExpiredLocal(quoteId: string): boolean {
+  const store = getStore();
+  const search = String(quoteId || '').trim().toLowerCase();
+  if (!search) return false;
+  const quote = (store.quotes || []).find(
+    (q) => q && String(q.id).toLowerCase() === search
+  );
+  if (!quote) return false;
+
+  const nowIso = new Date().toISOString();
+  quote.status = 'scaduto';
+  quote.opzione = {
+    ...(quote.opzione || {}),
+    attiva: false,
+    scaduta_il: nowIso,
+  };
+  quote.updated_at = nowIso;
+  saveStore(store);
+  return true;
+}
+
+/**
+ * Rilascia manualmente un'opzione rapida liberando lo slot sul calendario e preservando la riga in storico CRM.
+ */
+export function releaseQuickCalendarOptionKeepHistoryLocal(
+  quoteId: string,
+  reason?: string
+): boolean {
+  const store = getStore();
+  const search = String(quoteId || '').trim().toLowerCase();
+  if (!search) return false;
+  const quote = (store.quotes || []).find(
+    (q) => q && String(q.id).toLowerCase() === search
+  );
+  if (!quote) return false;
+
+  const nowIso = new Date().toISOString();
+  quote.status = 'rilasciato';
+  quote.opzione = {
+    ...(quote.opzione || {}),
+    attiva: false,
+    rilasciata: true,
+    stato: 'rilasciata',
+    rilasciata_il: nowIso,
+    ...(reason ? { motivo_rilascio: reason } : {}),
+  };
+  quote.updated_at = nowIso;
+  saveStore(store);
+  return true;
+}
+
+/**
+ * Salva in modo idempotente uno snapshot nello storico CRM prima che una "Scadenza opzione"
+ * importata da Google Calendar venga rimossa a scadenza o a conferma, garantendo zero perdita dati.
+ */
+export function saveExpiredOptionHistorySnapshotLocal(params: {
+  snapshotId: string;
+  clientId?: string;
+  clientName?: string;
+  targetEventDate?: string;
+  expiryDate: string;
+  summary: string;
+  outcome: "scaduto" | "opzione_convertita";
+}): boolean {
+  const cleanId = String(params.snapshotId || "").trim();
+  if (!cleanId) return false;
+  const store = getStore();
+  const nowIso = new Date().toISOString();
+  const existing = (store.quotes || []).find((q) => q && q.id === cleanId);
+  if (existing) {
+    existing.status = params.outcome;
+    existing.opzione = {
+      ...(existing.opzione || {}),
+      attiva: false,
+      scadenza: `${params.expiryDate}T23:59:59.000Z`,
+      scaduta_il: existing.opzione?.scaduta_il || nowIso,
+    };
+    existing.updated_at = nowIso;
+    saveStore(store);
+    return true;
+  }
+
+  store.quotes.unshift({
+    id: cleanId,
+    client_id: params.clientId || undefined,
+    tipo_evento: /matrimon|wedding/i.test(params.summary) ? "wedding" : "eventi",
+    data_evento: params.targetEventDate || params.expiryDate,
+    gcal_raw_summary: params.summary,
+    is_option_deadline: true,
+    source: "option_history_snapshot",
+    fase_contratto: "opzione_storico",
+    opzione: {
+      attiva: false,
+      scadenza: `${params.expiryDate}T23:59:59.000Z`,
+      scaduta_il: nowIso,
+    },
+    prezzo: 0,
+    totale: 0,
+    totale_calcolato: 0,
+    status: params.outcome,
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+  saveStore(store);
+  return true;
 }
 
 /**

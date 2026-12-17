@@ -5,6 +5,7 @@ import {
   saveGoogleCalendarEventsLocal,
   getStore,
   saveStore,
+  extendQuickCalendarOptionLocal,
   updateQuoteScheduleLocal,
   updateAppointmentLocal,
   type GoogleCalendarAuth,
@@ -12,6 +13,13 @@ import {
   type Appointment,
 } from "./localDb";
 import { isDemoEntity } from "./demoRolePlay";
+import {
+  buildOptionGCalPairPayloads,
+  getGCalOptionsTargetCalendarId,
+  isGCalOptionsWriteEnabled,
+  isSafeToDeleteAsOptionOnGCal,
+  type ManagedGCalEntityType,
+} from "./optionGuard";
 import {
   getGCalAuthCloud,
   saveGCalAuthCloud,
@@ -502,7 +510,7 @@ export interface InboundReconciliationResult {
   mergedClients: any[];
   nativeEventsCount: number;
   linkedUpdates: Array<{
-    entityType: "option" | "contract" | "appointment";
+    entityType: ManagedGCalEntityType;
     entityId: string;
     newStart?: string;
     newSummary?: string;
@@ -866,7 +874,7 @@ export function reconcileInboundGCalItems(params: {
     const priv = item.extendedProperties?.private;
 
     if (priv?.tdaSource === "ecosistema-tda" && priv?.tdaEntityId && priv?.tdaEntityType) {
-      const entityType = priv.tdaEntityType as "option" | "contract" | "appointment";
+      const entityType = priv.tdaEntityType as ManagedGCalEntityType;
       const entityId = String(priv.tdaEntityId);
       const linkKey = `${entityType}:${entityId}`;
       const existingLink = syncLinks[linkKey];
@@ -883,7 +891,7 @@ export function reconcileInboundGCalItems(params: {
       );
       const questionRemoved = wasQuestion && !isQuestionNow;
 
-      if (dateChanged || timeChanged || questionRemoved) {
+      if (entityType !== "option_slot" && (dateChanged || timeChanged || questionRemoved)) {
         linkedUpdates.push({
           entityType,
           entityId,
@@ -1206,7 +1214,7 @@ export function reconcileIncrementalGCalDelta(params: {
     const priv = item.extendedProperties?.private;
 
     if (priv?.tdaSource === "ecosistema-tda" && priv?.tdaEntityId && priv?.tdaEntityType) {
-      const entityType = priv.tdaEntityType as "option" | "contract" | "appointment";
+      const entityType = priv.tdaEntityType as ManagedGCalEntityType;
       const entityId = String(priv.tdaEntityId);
       const linkKey = `${entityType}:${entityId}`;
       const existingLink = syncLinks[linkKey];
@@ -1222,7 +1230,7 @@ export function reconcileIncrementalGCalDelta(params: {
       );
       const questionRemoved = wasQuestion && !isQuestionNow;
 
-      if (dateChanged || timeChanged || questionRemoved) {
+      if (entityType !== "option_slot" && (dateChanged || timeChanged || questionRemoved)) {
         linkedUpdates.push({ entityType, entityId, newStart: start, newSummary: itemSummary, questionRemoved });
       }
 
@@ -1657,6 +1665,7 @@ export async function syncGoogleCalendarLive(options?: {
 
           const sbPrimary = isSupabasePrimaryEnabled();
           let deltaAnomaliesCount = 0;
+          const movedOptionDeadlines: Array<{ quoteId: string; expiryIso: string }> = [];
 
           if (sbPrimary) {
             const ctx = await fetchTargetedGCalDeltaContextFromSupabase({
@@ -1681,7 +1690,14 @@ export async function syncGoogleCalendarLive(options?: {
             });
 
             for (const upd of deltaRes.linkedUpdates) {
-              if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
+              if (upd.entityType === "option_deadline" && upd.newStart) {
+                const nextExpiryIso = upd.newStart.slice(0, 10);
+                const ext = extendQuickCalendarOptionLocal(upd.entityId, {
+                  newExpiryIso: nextExpiryIso,
+                  actor: "Google Calendar Sync",
+                });
+                if (ext.ok) movedOptionDeadlines.push({ quoteId: upd.entityId, expiryIso: nextExpiryIso });
+              } else if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
                 updateQuoteScheduleLocal(upd.entityId, { data_evento: upd.newStart.slice(0, 10) });
               } else if (upd.entityType === "appointment" && upd.newStart) {
                 const dataAppuntamento = upd.newStart.slice(0, 10);
@@ -1764,6 +1780,26 @@ export async function syncGoogleCalendarLive(options?: {
                 anomalies: cloudState.anomalies || [],
                 now,
               });
+              for (const upd of deltaRes.linkedUpdates) {
+                if (upd.entityType === "option_deadline" && upd.newStart) {
+                  const nextExpiryIso = upd.newStart.slice(0, 10);
+                  const ext = extendQuickCalendarOptionLocal(upd.entityId, {
+                    newExpiryIso: nextExpiryIso,
+                    actor: "Google Calendar Sync",
+                  });
+                  if (ext.ok) movedOptionDeadlines.push({ quoteId: upd.entityId, expiryIso: nextExpiryIso });
+                } else if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
+                  updateQuoteScheduleLocal(upd.entityId, { data_evento: upd.newStart.slice(0, 10) });
+                } else if (upd.entityType === "appointment" && upd.newStart) {
+                  const dataAppuntamento = upd.newStart.slice(0, 10);
+                  const orarioAppuntamento = upd.newStart.includes("T") ? upd.newStart.slice(11, 16) : undefined;
+                  updateAppointmentLocal(upd.entityId, {
+                    dataOra: upd.newStart.slice(0, 16),
+                    dataAppuntamento,
+                    ...(orarioAppuntamento ? { orarioAppuntamento } : {}),
+                  });
+                }
+              }
               for (const delId of deltaRes.deletedGcalIds) evMap.delete(delId);
               for (const upEv of deltaRes.upsertedEvents) {
                 const k = String(upEv.gcal_id || upEv.id || "").trim();
@@ -1799,6 +1835,10 @@ export async function syncGoogleCalendarLive(options?: {
           });
           invalidateDataCache();
           invalidateGCalProjectionCache();
+
+          if (movedOptionDeadlines.length > 0) {
+            await syncMovedOptionDeadlineSlots(movedOptionDeadlines).catch(() => undefined);
+          }
 
           logActivity({
             level: deltaAnomaliesCount > 0 ? "WARN" : "INFO",
@@ -1858,6 +1898,7 @@ export async function syncGoogleCalendarLive(options?: {
       const sbManualOverrides = await readManualEventOverridesFromSupabase().catch(() => ({}));
 
       // Scrivi prima i dati senza committare ancora i nuovi sync_tokens/sync_cursors fino a conferma Supabase ACID!
+      const movedFullDeadlines: Array<{ quoteId: string; expiryIso: string }> = [];
       const outcomeReport = await mutateGCalSyncStateCloudWithReport(async (cloudState) => {
         const store = getStore();
         const res = reconcileInboundGCalItems({
@@ -1876,7 +1917,14 @@ export async function syncGoogleCalendarLive(options?: {
         });
 
         for (const upd of res.linkedUpdates) {
-          if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
+          if (upd.entityType === "option_deadline" && upd.newStart) {
+            const nextExpiryIso = upd.newStart.slice(0, 10);
+            const ext = extendQuickCalendarOptionLocal(upd.entityId, {
+              newExpiryIso: nextExpiryIso,
+              actor: "Google Calendar Sync",
+            });
+            if (ext.ok) movedFullDeadlines.push({ quoteId: upd.entityId, expiryIso: nextExpiryIso });
+          } else if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
             updateQuoteScheduleLocal(upd.entityId, { data_evento: upd.newStart.slice(0, 10) });
           } else if (upd.entityType === "appointment" && upd.newStart) {
             const dataAppuntamento = upd.newStart.slice(0, 10);
@@ -1954,6 +2002,10 @@ export async function syncGoogleCalendarLive(options?: {
 
       invalidateDataCache();
       invalidateGCalProjectionCache();
+
+      if (movedFullDeadlines.length > 0) {
+        await syncMovedOptionDeadlineSlots(movedFullDeadlines).catch(() => undefined);
+      }
 
       const anomaliesCount = (outcome.nextState.anomalies || []).filter((a) => !a.dismissed).length;
       const nowMs = Date.now();
@@ -2117,7 +2169,7 @@ export function isGCalWriteEnabled(): boolean {
  * Fail-safe: non lancia mai eccezioni verso la UI/azioni admin se Google non è connesso.
  */
 export async function upsertGCalEntityEvent(params: {
-  entityType: "option" | "contract" | "appointment";
+  entityType: ManagedGCalEntityType;
   entityId: string;
   summary: string;
   description?: string;
@@ -2126,6 +2178,9 @@ export async function upsertGCalEntityEvent(params: {
   colorId?: string;
   location?: string;
   migrateFromEntityKey?: string;
+  extraPrivateProps?: Record<string, string>;
+  targetCalendarIdOverride?: string;
+  useOptionsWriteFlag?: boolean;
 }): Promise<{ synced: boolean; skipped?: boolean; readOnlyLocked?: boolean; gcalEventId?: string; error?: string }> {
   try {
     if (isDemoEntity({ id: params.entityId, summary: params.summary })) {
@@ -2137,7 +2192,21 @@ export async function upsertGCalEntityEvent(params: {
       });
       return { synced: false, skipped: true, readOnlyLocked: true };
     }
-    if (!isGCalWriteEnabled()) {
+    const isOptionEntity =
+      Boolean(params.useOptionsWriteFlag) ||
+      params.entityType === "option_deadline" ||
+      params.entityType === "option_slot";
+    if (isOptionEntity) {
+      if (!isGCalOptionsWriteEnabled()) {
+        logActivity({
+          category: "EVENTI",
+          actor: "Google Calendar Options Guard",
+          action: "GCAL_OPTIONS_DRY_RUN_BLOCKED",
+          message: `Dry-Run (GCAL_OPTIONS_WRITE_ENABLED=0): ${params.entityType}:${params.entityId} — ${params.summary}`,
+        });
+        return { synced: false, skipped: true, readOnlyLocked: true };
+      }
+    } else if (!isGCalWriteEnabled()) {
       logActivity({
         category: "EVENTI",
         actor: "Google Calendar Guard",
@@ -2162,8 +2231,13 @@ export async function upsertGCalEntityEvent(params: {
       existingLink = cloudState.syncLinks[params.migrateFromEntityKey];
     }
 
-    const calendarId =
-      existingLink?.calendarId || resolveCalendarIdForTarget(auth, params.location);
+    const resolvedBaseCal =
+      params.targetCalendarIdOverride ||
+      existingLink?.calendarId ||
+      resolveCalendarIdForTarget(auth, params.location);
+    const calendarId = isOptionEntity
+      ? getGCalOptionsTargetCalendarId(resolvedBaseCal)
+      : resolvedBaseCal;
     const payloadHash = hashPayload({
       summary: params.summary,
       start: params.startDateTime,
@@ -2183,6 +2257,7 @@ export async function upsertGCalEntityEvent(params: {
       ...(params.colorId ? { colorId: params.colorId } : {}),
       extendedProperties: {
         private: {
+          ...(params.extraPrivateProps || {}),
           tdaSource: "ecosistema-tda",
           tdaEntityType: params.entityType,
           tdaEntityId: params.entityId,
@@ -2192,7 +2267,7 @@ export async function upsertGCalEntityEvent(params: {
     };
 
     let resultEvent: GoogleCalendarApiEvent | null = null;
-    if (existingLink?.gcalEventId) {
+    if (existingLink?.gcalEventId && existingLink.calendarId === calendarId) {
       const patchRes = await fetch(
         `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(existingLink.gcalEventId)}`,
         {
@@ -2260,16 +2335,34 @@ export async function upsertGCalEntityEvent(params: {
   }
 }
 
-/** Elimina l'evento collegato su Google Calendar quando l'entità viene revocata/annullata. */
+/**
+ * Elimina l'evento collegato su Google Calendar quando l'entità viene rilasciata/annullata.
+ * Per qualsiasi entità opzione ("option", "option_deadline", "option_slot"):
+ *  - richiede `GCAL_OPTIONS_WRITE_ENABLED=1`
+ *  - esegue prima un GET live su Google Calendar + Hard Gate `isSafeToDeleteAsOptionOnGCal` (fail-closed)
+ */
 export async function deleteEntityFromGCal(
-  entityType: "option" | "contract" | "appointment",
-  entityId: string
-): Promise<{ deleted: boolean; skipped?: boolean; readOnlyLocked?: boolean }> {
+  entityType: ManagedGCalEntityType,
+  entityId: string,
+  options?: { reason?: "expired" | "confirmed" | "released"; todayIso?: string }
+): Promise<{ deleted: boolean; skipped?: boolean; readOnlyLocked?: boolean; blockedReason?: string }> {
   try {
     if (isDemoEntity({ id: entityId })) {
       return { deleted: false, skipped: true, readOnlyLocked: true };
     }
-    if (!isGCalWriteEnabled()) {
+    const isOptionType =
+      entityType === "option" || entityType === "option_deadline" || entityType === "option_slot";
+    if (isOptionType) {
+      if (!isGCalOptionsWriteEnabled()) {
+        logActivity({
+          category: "EVENTI",
+          actor: "Google Calendar Options Guard",
+          action: "GCAL_OPTIONS_DRY_RUN_BLOCKED",
+          message: `Dry-Run cancellazione opzione bloccata (GCAL_OPTIONS_WRITE_ENABLED=0): ${entityType}:${entityId}`,
+        });
+        return { deleted: false, skipped: true, readOnlyLocked: true };
+      }
+    } else if (!isGCalWriteEnabled()) {
       logActivity({
         category: "EVENTI",
         actor: "Google Calendar Guard",
@@ -2285,7 +2378,68 @@ export async function deleteEntityFromGCal(
 
     if (auth.connected && auth.refresh_token && link?.gcalEventId) {
       const tokenInfo = await getValidGCalAccessToken(auth);
-      if (tokenInfo) {
+      if (!tokenInfo) {
+        return { deleted: false, skipped: true, blockedReason: "token_non_valido" };
+      }
+      if (isOptionType) {
+        const expectedCal = getGCalOptionsTargetCalendarId(link.calendarId);
+        if (process.env.GCAL_OPTIONS_TARGET_CALENDAR_ID && link.calendarId !== expectedCal) {
+          logActivity({
+            level: "WARN",
+            category: "EVENTI",
+            actor: "Google Calendar Hard Gate",
+            action: "GCAL_OPTION_DELETE_BLOCKED",
+            message: `Hard Gate: link calendar (${link.calendarId}) fuori dal target calendario test (${expectedCal})`,
+          });
+          return { deleted: false, skipped: true, readOnlyLocked: true, blockedReason: "calendar_outside_target_override" };
+        }
+        const eventUrl = `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(expectedCal)}/events/${encodeURIComponent(link.gcalEventId)}`;
+        const getRes = await fetch(eventUrl, {
+          method: "GET",
+          headers: { Authorization: `Bearer ${tokenInfo.accessToken}` },
+        });
+        if (getRes.status !== 404 && getRes.status !== 410) {
+          if (!getRes.ok) {
+            logError(
+              "EVENTI",
+              "Google Calendar Hard Gate",
+              "GCAL_OPTION_DELETE_GET_FAILED",
+              new Error(`HTTP ${getRes.status} su ${linkKey}`)
+            );
+            return { deleted: false, skipped: true, readOnlyLocked: true, blockedReason: `live_get_http_${getRes.status}` };
+          }
+          const liveEvent = (await getRes.json()) as GoogleCalendarApiEvent;
+          const verdict = isSafeToDeleteAsOptionOnGCal(
+            {
+              summary: liveEvent.summary,
+              extendedProperties: liveEvent.extendedProperties,
+              startDateIso: liveEvent.start?.date || liveEvent.start?.dateTime || "",
+            },
+            {
+              todayIso: options?.todayIso || new Date().toISOString().slice(0, 10),
+              reason: options?.reason || "released",
+            }
+          );
+          if (!verdict.allowed) {
+            logActivity({
+              level: "WARN",
+              category: "EVENTI",
+              actor: "Google Calendar Hard Gate",
+              action: "GCAL_OPTION_DELETE_BLOCKED",
+              message: `Hard Gate anti-cancellazione: bloccata DELETE su ${linkKey} (${verdict.reason}) — "${liveEvent.summary || ""}"`,
+              metadata: { entityType, entityId, gcalEventId: link.gcalEventId, reason: verdict.reason },
+            });
+            return { deleted: false, skipped: true, readOnlyLocked: true, blockedReason: verdict.reason };
+          }
+          const delRes = await fetch(eventUrl, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${tokenInfo.accessToken}` },
+          });
+          if (!delRes.ok && delRes.status !== 404 && delRes.status !== 410) {
+            return { deleted: false, skipped: true, blockedReason: `gcal_delete_${delRes.status}` };
+          }
+        }
+      } else {
         await fetch(
           `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(link.calendarId)}/events/${encodeURIComponent(link.gcalEventId)}`,
           {
@@ -2298,54 +2452,250 @@ export async function deleteEntityFromGCal(
 
     await mutateGCalSyncStateCloud((s) => {
       delete s.syncLinks[linkKey];
+      if (isOptionType && link?.gcalEventId) {
+        s.events = (s.events || []).filter(
+          (e) => e.gcal_id !== link.gcalEventId && e.id !== `gcal-${link.gcalEventId}`
+        );
+      }
       s.anomalies = (s.anomalies || []).filter(
         (a) => !(a.entityType === entityType && a.entityId === entityId)
       );
     });
 
     return { deleted: true };
-  } catch {
-    return { deleted: false };
+  } catch (err: any) {
+    return { deleted: false, blockedReason: err?.message || "delete_error" };
   }
 }
 
-/** Push di un'opzione rapida da calendario verso Google Calendar (con prefisso `?`). */
+/**
+ * Elimina un evento grezzo `Scadenza opzione` su Google Calendar SOLO dopo GET live + verifica Hard Gate.
+ * Fail-closed: qualsiasi errore o titolo non conforme blocca la DELETE sul calendario di Roberto.
+ */
+export async function deleteRawGCalOptionDeadlineIfSafe(params: {
+  calendarId: string;
+  gcalEventId: string;
+  reason: "expired" | "confirmed" | "released";
+  todayIso?: string;
+}): Promise<{ deleted: boolean; skipped?: boolean; readOnlyLocked?: boolean; blockedReason?: string }> {
+  try {
+    if (!params.gcalEventId || isDemoEntity({ id: params.gcalEventId })) {
+      return { deleted: false, skipped: true, readOnlyLocked: true, blockedReason: "demo_or_empty" };
+    }
+    if (!isGCalOptionsWriteEnabled()) {
+      logActivity({
+        category: "EVENTI",
+        actor: "Google Calendar Options Guard",
+        action: "GCAL_OPTIONS_DRY_RUN_BLOCKED",
+        message: `Dry-Run rimozione scadenza grezza bloccata: ${params.gcalEventId}`,
+      });
+      return { deleted: false, skipped: true, readOnlyLocked: true, blockedReason: "dry_run" };
+    }
+
+    const expectedCal = getGCalOptionsTargetCalendarId(params.calendarId || "primary");
+    if (process.env.GCAL_OPTIONS_TARGET_CALENDAR_ID && params.calendarId && params.calendarId !== expectedCal) {
+      return {
+        deleted: false,
+        skipped: true,
+        readOnlyLocked: true,
+        blockedReason: "calendar_outside_target_override",
+      };
+    }
+
+    const auth = await getGCalAuthCloud();
+    if (!auth.connected || !auth.refresh_token) {
+      return { deleted: false, skipped: true, blockedReason: "gcal_not_connected" };
+    }
+    const tokenInfo = await getValidGCalAccessToken(auth);
+    if (!tokenInfo) {
+      return { deleted: false, skipped: true, blockedReason: "token_non_valido" };
+    }
+
+    const eventUrl = `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(expectedCal)}/events/${encodeURIComponent(params.gcalEventId)}`;
+    const getRes = await fetch(eventUrl, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${tokenInfo.accessToken}` },
+    });
+    if (getRes.status !== 404 && getRes.status !== 410) {
+      if (!getRes.ok) {
+        logError(
+          "EVENTI",
+          "Google Calendar Hard Gate",
+          "GCAL_OPTION_DELETE_GET_FAILED",
+          new Error(`HTTP ${getRes.status} su ${params.gcalEventId}`)
+        );
+        return { deleted: false, skipped: true, readOnlyLocked: true, blockedReason: `live_get_http_${getRes.status}` };
+      }
+      const liveEvent = (await getRes.json()) as GoogleCalendarApiEvent;
+      const verdict = isSafeToDeleteAsOptionOnGCal(
+        {
+          summary: liveEvent.summary,
+          extendedProperties: liveEvent.extendedProperties,
+          startDateIso: liveEvent.start?.date || liveEvent.start?.dateTime || "",
+        },
+        {
+          todayIso: params.todayIso || new Date().toISOString().slice(0, 10),
+          reason: params.reason,
+        }
+      );
+      if (!verdict.allowed) {
+        logActivity({
+          level: "WARN",
+          category: "EVENTI",
+          actor: "Google Calendar Hard Gate",
+          action: "GCAL_OPTION_DELETE_BLOCKED",
+          message: `Hard Gate anti-cancellazione: bloccata DELETE raw ${params.gcalEventId} (${verdict.reason}) — "${liveEvent.summary || ""}"`,
+          metadata: { gcalEventId: params.gcalEventId, reason: verdict.reason },
+        });
+        return { deleted: false, skipped: true, readOnlyLocked: true, blockedReason: verdict.reason };
+      }
+      const delRes = await fetch(eventUrl, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${tokenInfo.accessToken}` },
+      });
+      if (!delRes.ok && delRes.status !== 404 && delRes.status !== 410) {
+        return { deleted: false, skipped: true, blockedReason: `gcal_delete_${delRes.status}` };
+      }
+    }
+
+    await mutateGCalSyncStateCloud((s) => {
+      s.events = (s.events || []).filter(
+        (e) => e.gcal_id !== params.gcalEventId && e.id !== `gcal-${params.gcalEventId}`
+      );
+      for (const [lk, lv] of Object.entries(s.syncLinks || {})) {
+        if (lv?.gcalEventId === params.gcalEventId) delete s.syncLinks[lk];
+      }
+    });
+
+    return { deleted: true };
+  } catch (err: any) {
+    return { deleted: false, skipped: true, blockedReason: err?.message || "raw_delete_error" };
+  }
+}
+
+/** Quando Roberto sposta `option_deadline` su Google Calendar, riallinea lo slot `option_slot` collegato. */
+export async function syncMovedOptionDeadlineSlots(
+  moved: Array<{ quoteId: string; expiryIso: string }>
+): Promise<number> {
+  if (!moved.length) return 0;
+  const store = getStore();
+  let updatedCount = 0;
+
+  for (const item of moved) {
+    const q = (store.quotes || []).find((x: any) => String(x?.id || "") === item.quoteId);
+    if (!q || !q.data_evento) continue;
+    const client = (store.clients || []).find((c: any) => c.id === q.client_id);
+    const clientName =
+      [client?.nome, client?.cognome].filter(Boolean).join(" ").trim() ||
+      String(q.note_aggiuntive || "").trim() ||
+      "Cliente Opzione";
+    const pairs = buildOptionGCalPairPayloads({
+      optionId: String(q.id),
+      clientName,
+      telefono: client?.telefono,
+      email: client?.email,
+      targetEventDate: String(q.data_evento).slice(0, 10),
+      expiryDate: String(q.opzione_scadenza || item.expiryIso).slice(0, 10),
+      turno: q.turno || "pranzo",
+      formula: q.location_richiesta || "esclusiva",
+      note: q.note_aggiuntive,
+    });
+    const res = await upsertGCalEntityEvent({
+      ...pairs.slotPayload,
+      useOptionsWriteFlag: true,
+    });
+    if (res.synced) updatedCount++;
+  }
+
+  return updatedCount;
+}
+
+function addDaysIsoLocal(isoDate: string, days: number): string {
+  const ms = Date.parse(`${isoDate.slice(0, 10)}T12:00:00Z`);
+  if (!Number.isFinite(ms)) return isoDate.slice(0, 10);
+  return new Date(ms + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Push a doppia presenza dell'opzione verso Google Calendar (Voce A Scadenza + Voce B Slot Evento in Viola,
+ * MAI prefissata con `?`). Rispetta il flag dedicato `GCAL_OPTIONS_WRITE_ENABLED`.
+ */
 export async function pushQuickOptionToGCal(option: {
   quoteId: string;
   nome: string;
-  telefono: string;
+  cognome?: string;
+  telefono?: string;
   email?: string;
   dataEvento: string;
-  turno: string;
-  formula: string;
+  turno?: string;
+  formula?: string;
   note?: string;
+  scadenzaGiorni?: number;
+  scadenzaData?: string;
+  opzioneScadenza?: string;
+  createdAt?: string;
 }) {
-  const { start, end } = defaultEventWindow(option.dataEvento, option.turno);
-  const formulaLabel =
-    option.formula === "sala_tufo"
-      ? "Sala Tufo"
-      : option.formula === "sala_bianca"
-        ? "Sala Bianca"
-        : "Esclusiva";
-  const summary = `? Opzione ${option.nome} - ${option.telefono} (${formulaLabel})`;
-  const description = [
-    `Opzione rapida 7 giorni da Gestionale TDA (${option.turno}).`,
-    option.email ? `Email: ${option.email}` : "",
-    option.note ? `Note: ${option.note}` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const fullName = [option.nome, option.cognome].filter(Boolean).join(" ").trim() || "Cliente Opzione";
+  if (isDemoEntity({ id: option.quoteId, summary: fullName })) {
+    logActivity({
+      category: "EVENTI",
+      actor: "Google Calendar Guard",
+      action: "GCAL_DEMO_ISOLATED",
+      message: `Scrittura outbound opzione bloccata (entità demo isolata): ${option.quoteId}`,
+    });
+    return { synced: false, skipped: true, readOnlyLocked: true };
+  }
 
-  return upsertGCalEntityEvent({
-    entityType: "option",
-    entityId: option.quoteId,
-    summary,
-    description,
-    startDateTime: start,
-    endDateTime: end,
-    colorId: "8", // Grafite/Grigio su Google Calendar
-    location: option.formula === "sala_tufo" ? "sala_tufo" : option.formula === "sala_bianca" ? "sala_bianca" : "laterradegliaranci",
+  const baseDateIso = String(option.createdAt || new Date().toISOString()).slice(0, 10);
+  const rawExpiry = String(option.opzioneScadenza || option.scadenzaData || "").trim().slice(0, 10);
+  const expiryIso = /^\d{4}-\d{2}-\d{2}$/.test(rawExpiry)
+    ? rawExpiry
+    : addDaysIsoLocal(baseDateIso, Math.max(1, Number(option.scadenzaGiorni || 7)));
+
+  const { deadlinePayload, slotPayload } = buildOptionGCalPairPayloads({
+    optionId: option.quoteId,
+    clientName: fullName,
+    telefono: option.telefono,
+    email: option.email,
+    targetEventDate: String(option.dataEvento || "").slice(0, 10),
+    expiryDate: expiryIso,
+    turno: option.turno || "pranzo",
+    formula: option.formula || "esclusiva",
+    note: option.note,
   });
+
+  if (!isGCalOptionsWriteEnabled()) {
+    logActivity({
+      category: "EVENTI",
+      actor: "Google Calendar Options Guard",
+      action: "GCAL_OPTIONS_DRY_RUN_BLOCKED",
+      message: `Dry-Run doppia presenza opzione (non scritta su GCal): "${deadlinePayload.summary}" + "${slotPayload.summary}"`,
+    });
+    return {
+      synced: false,
+      skipped: true,
+      readOnlyLocked: true,
+      dryRun: true,
+      deadline: deadlinePayload,
+      slot: slotPayload,
+    };
+  }
+
+  const [deadlineRes, slotRes] = await Promise.all([
+    upsertGCalEntityEvent({ ...deadlinePayload, useOptionsWriteFlag: true }),
+    upsertGCalEntityEvent({ ...slotPayload, useOptionsWriteFlag: true }),
+  ]);
+
+  return {
+    synced: Boolean(deadlineRes.synced || slotRes.synced),
+    skipped: Boolean(deadlineRes.skipped && slotRes.skipped),
+    readOnlyLocked: Boolean(deadlineRes.readOnlyLocked && slotRes.readOnlyLocked),
+    deadlineGcalId: deadlineRes.gcalEventId,
+    slotGcalId: slotRes.gcalEventId,
+    deadline: deadlinePayload,
+    slot: slotPayload,
+    error: deadlineRes.error || slotRes.error,
+  };
 }
 
 /** Push di un contratto (in attesa `?` oppure controfirmato/confermato senza `?`) su Google Calendar. */
@@ -2387,7 +2737,7 @@ export async function pushContractToGCal(contract: {
     .filter(Boolean)
     .join("\n");
 
-  return upsertGCalEntityEvent({
+  const contractPush = await upsertGCalEntityEvent({
     entityType: "contract",
     entityId: contract.quoteId,
     summary,
@@ -2399,6 +2749,13 @@ export async function pushContractToGCal(contract: {
       ? `option:${contract.opzioneDaConvertireId}`
       : undefined,
   });
+  if (contractPush.synced && contract.opzioneDaConvertireId && isGCalOptionsWriteEnabled()) {
+    await Promise.allSettled([
+      deleteEntityFromGCal("option_deadline", contract.opzioneDaConvertireId, { reason: "confirmed" }),
+      deleteEntityFromGCal("option_slot", contract.opzioneDaConvertireId, { reason: "confirmed" }),
+    ]);
+  }
+  return contractPush;
 }
 
 /** Push di un appuntamento / visita in struttura verso Google Calendar. */

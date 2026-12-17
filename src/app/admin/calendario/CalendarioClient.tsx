@@ -28,6 +28,7 @@ import {
   hasRecordedPaymentForEvent,
   isQuestionMarkUnpaidEvent,
 } from "@/lib/gcalSmartParser";
+import { extractTargetDateFromDeadlineSummary } from "@/lib/clientJourneyHelper";
 import {
   EVENT_TYPE_LEGEND,
   resolveEventCategoryStyle,
@@ -39,6 +40,7 @@ import {
 } from "@/lib/gcalUrl";
 import {
   saveQuickCalendarOptionAction,
+  extendQuickCalendarOptionAction,
   releaseQuickCalendarOptionAction,
   cancelCalendarEventAction,
 } from "@/app/admin/calendario/calendarioActions";
@@ -441,7 +443,7 @@ const FREE_HINT_CHIP: CSSProperties = {
 const LEGEND_ITEMS: Array<{ dot: string; label: string }> = [
   { dot: TDA_CONFIRMED_BG, label: "🟠 Arancione scuro = Conferme La Terra degli Aranci" },
   { dot: PAGODINA_BG, label: "🟢 Verde scuro = Conferme Villa Pagodina" },
-  { dot: OPTION_LIGHT_BG, label: "🟡 Giallo chiaro = Opzioni (?) in attesa" },
+  { dot: OPTION_LIGHT_BG, label: "🟡 Giallo chiaro = Opzioni 7gg (scadenza + data evento)" },
   { dot: VISIT_BG, label: "🔵 Blu = Visite & Appuntamenti in agenda" },
   { dot: GREEN_BG, label: "🟢 Bordo Verde = Giornata libera TDA" },
   { dot: "#fdba74", label: "🟠 Bordo Arancio = Parziale (almeno 1 turno o sala libera)" },
@@ -501,9 +503,10 @@ function quickOptionToEvent(o: QuickCalendarOptionLocal): CalendarEvent {
         : o.formula === "sala_bianca"
           ? "sala_bianca"
           : "esclusiva";
+  const expiryLabel = formatDateOnly(o.scadenza);
   return {
     id: `quick-${o.quoteId}`,
-    title: `Opzione 7gg · ${o.nome}`,
+    title: `Opzione · ${o.nome}${expiryLabel ? ` (scad. ${expiryLabel})` : ""}`,
     clientName: o.nome,
     tipo: formula === "evento_in_giardino" ? "privato" : "wedding",
     status: "opzione",
@@ -527,6 +530,31 @@ function quickOptionToEvent(o: QuickCalendarOptionLocal): CalendarEvent {
     giorniRimanenti: o.giorniRimanenti,
     scaduta: o.scaduta,
   };
+}
+
+/** Doppia proiezione visiva CRM per un'opzione rapida: Data Evento (bloccante) + Promemoria Scadenza (non bloccante). */
+function quickOptionToEvents(o: QuickCalendarOptionLocal): CalendarEvent[] {
+  const slotEvt = quickOptionToEvent(o);
+  const deadlineDate = String(o.scadenza || "").slice(0, 10);
+  if (!deadlineDate || deadlineDate === String(o.data_evento || "").slice(0, 10) || o.scaduta) {
+    return [slotEvt];
+  }
+  const eventDateIt = formatDateOnly(o.data_evento);
+  const deadlineEvt: CalendarEvent = {
+    ...slotEvt,
+    id: `quick-deadline-${o.quoteId}`,
+    title: `Scad. Opzione · ${o.nome}${eventDateIt ? ` (ev. ${eventDateIt})` : ""}`,
+    data: deadlineDate,
+    ora: "Intera giornata",
+    isOptionDeadline: true,
+    note: [
+      `Scadenza opzione per data evento ${eventDateIt || o.data_evento}.`,
+      o.note || "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+  return [slotEvt, deadlineEvt];
 }
 
 /** Link `/admin/contratti` precompilato per formalizzare un'opzione rapida con 1 click. */
@@ -907,11 +935,11 @@ function buildEvents(
     (paidQuoteIds || []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean)
   );
 
-  // --- Opzioni veloci 7gg da calendario ---
+  // --- Opzioni veloci 7gg da calendario (doppia presenza: data evento + scadenza) ---
   (quickOptions || []).forEach((o) => {
     if (!o || !o.data_evento) return;
     handledQuoteIds.add(String(o.quoteId).toLowerCase());
-    events.push(quickOptionToEvent(o));
+    events.push(...quickOptionToEvents(o));
   });
 
   // --- Opzioni / contratti in attesa (pendingContracts) ---
@@ -1142,7 +1170,7 @@ function buildEvents(
     const isFullVillaGCal =
       !isAppointment && !isInternal && !isOptionDeadline && loc === "laterradegliaranci" && (isWedding || !hasTime);
 
-    events.push({
+    const gcalEventObj: CalendarEvent = {
       id: String(g.id),
       quoteId: gcalQuoteId,
       clientId: g.client_id ? String(g.client_id) : undefined,
@@ -1175,7 +1203,38 @@ function buildEvents(
       location: loc,
       telefono: g.client_telefono,
       email: g.client_email,
-    });
+    };
+    events.push(gcalEventObj);
+
+    // Doppia presenza speculare: una "Scadenza opzione" di Roberto proietta nel gestionale anche lo slot sulla data evento
+    if (isOptionDeadline && (g as any).tda_entity_type !== "option_deadline") {
+      const targetIso = extractTargetDateFromDeadlineSummary(g.summary, data);
+      const todayStr = reference.toISOString().slice(0, 10);
+      if (targetIso && targetIso !== data && data >= todayStr) {
+        const alreadyPresent = events.some(
+          (ex) =>
+            ex.data === targetIso &&
+            !ex.isOptionDeadline &&
+            (ex.clientName.toLowerCase() === cleanName.toLowerCase() ||
+              (g.client_id && ex.clientId === String(g.client_id)))
+        );
+        if (!alreadyPresent) {
+          events.push({
+            ...gcalEventObj,
+            id: `${g.id}-option-slot`,
+            title: `OPZIONE · ${cleanName}`,
+            status: "opzione",
+            data: targetIso,
+            ora: "Intera giornata",
+            isSigned: false,
+            isPending: true,
+            isOptionDeadline: false,
+            scadenza: data,
+            note: `Slot opzionato fino al ${formatDateOnly(data)} (da promemoria GCal: ${g.summary})`,
+          });
+        }
+      }
+    }
   });
 
   // --- Appuntamenti visita locali non annullati (store.appointments) ---
@@ -2010,8 +2069,11 @@ export default function CalendarioClient({
   const [optData, setOptData] = useState("");
   const [optTurno, setOptTurno] = useState<OptionTurno>("intera_giornata");
   const [optFormula, setOptFormula] = useState<OptionFormula>("esclusiva");
+  const [optScadenzaGiorni, setOptScadenzaGiorni] = useState<number>(7);
   const [optNote, setOptNote] = useState("");
   const [optSaving, setOptSaving] = useState(false);
+  const [optExtending, setOptExtending] = useState(false);
+  const [optCustomExpiry, setOptCustomExpiry] = useState("");
   const [optError, setOptError] = useState("");
   const [toast, setToast] = useState("");
 
@@ -2251,6 +2313,7 @@ export default function CalendarioClient({
     const resolvedFormula: OptionFormula = preset?.formula ?? "esclusiva";
     setOptFormula(resolvedFormula);
     setOptTurno(preset?.turno ?? (resolvedFormula === "esclusiva" ? "intera_giornata" : "pranzo"));
+    setOptScadenzaGiorni(7);
     setOptNote("");
     setOptError("");
     setSlotChoice(null);
@@ -2300,6 +2363,7 @@ export default function CalendarioClient({
         dataEvento: optData,
         turno: optTurno,
         formula: optFormula,
+        scadenzaGiorni: optScadenzaGiorni,
         note: optNote.trim() || undefined,
       });
       if (!res.success) {
@@ -2307,13 +2371,16 @@ export default function CalendarioClient({
         return;
       }
       if (res.option) {
-        const newEvent = quickOptionToEvent(res.option);
-        setEventsList((prev) => [...prev.filter((ev) => !ev.id.startsWith("demo-")), newEvent]);
+        const projected = quickOptionToEvents(res.option);
+        setEventsList((prev) => [
+          ...prev.filter((ev) => !ev.id.startsWith("demo-")),
+          ...projected,
+        ]);
         const [y, m] = res.option.data_evento.split("-").map(Number);
         if (y && m) setCurrentMonth(new Date(y, m - 1, 1));
       }
       setOptionModalOpen(false);
-      setToast(`Opzione fissata per 7 giorni: ${optNome.trim()}`);
+      setToast(`Opzione fissata (${optScadenzaGiorni}gg · scadenza + data evento): ${optNome.trim()}`);
       window.setTimeout(() => setToast(""), 4000);
     } catch (err) {
       console.error("Errore salvataggio opzione rapida:", err);
@@ -2323,15 +2390,52 @@ export default function CalendarioClient({
     }
   };
 
+  const handleExtendQuickOption = async (
+    evt: CalendarEvent,
+    opts: { addDays?: number; newExpiryIso?: string }
+  ) => {
+    if (!evt.quoteId || optExtending) return;
+    setOptExtending(true);
+    try {
+      const res = await extendQuickCalendarOptionAction({
+        quoteId: evt.quoteId,
+        addDays: opts.addDays,
+        newExpiryIso: opts.newExpiryIso,
+      });
+      if (!res.success) {
+        window.alert(res.error || "Impossibile prorogare l'opzione.");
+        return;
+      }
+      if (res.option) {
+        const updatedEvents = quickOptionToEvents(res.option);
+        setEventsList((prev) => [
+          ...prev.filter((ev) => !(ev.isQuickOption && ev.quoteId === evt.quoteId)),
+          ...updatedEvents,
+        ]);
+        const matchingSelected =
+          updatedEvents.find((ev) => ev.id === evt.id) || updatedEvents[0];
+        if (matchingSelected) setSelectedEvent(matchingSelected);
+      }
+      setOptCustomExpiry("");
+      const scadStr = res.newExpiryIso ? formatDateOnly(res.newExpiryIso) : "";
+      setToast(`Proroga salvata${scadStr ? ` — nuova scadenza ${scadStr}` : ""}`);
+      window.setTimeout(() => setToast(""), 4000);
+    } finally {
+      setOptExtending(false);
+    }
+  };
+
   const handleReleaseQuickOption = async (evt: CalendarEvent) => {
     if (!evt.quoteId) return;
-    if (!window.confirm(`Rilasciare l'opzione di ${evt.clientName}? Lo slot tornerà libero.`)) return;
+    if (!window.confirm(`Rilasciare l'opzione di ${evt.clientName}? Lo slot tornerà libero e la storia resterà in Scheda Cliente.`)) return;
     const res = await releaseQuickCalendarOptionAction(evt.quoteId);
     if (!res.success) {
       window.alert("Impossibile rilasciare l'opzione.");
       return;
     }
-    setEventsList((prev) => prev.filter((ev) => ev.id !== evt.id));
+    setEventsList((prev) =>
+      prev.filter((ev) => !(ev.id === evt.id || (ev.isQuickOption && evt.quoteId && ev.quoteId === evt.quoteId)))
+    );
     setSelectedEvent(null);
     setEditForm(null);
   };
@@ -5240,7 +5344,7 @@ export default function CalendarioClient({
                   </div>
                 </div>
 
-                <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+                <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center" }}>
                   <button
                     type="button"
                     onClick={() => router.push(buildContractFromOptionHref(selectedEvent))}
@@ -5250,11 +5354,47 @@ export default function CalendarioClient({
                   </button>
                   <button
                     type="button"
+                    disabled={optExtending}
+                    onClick={() => handleExtendQuickOption(selectedEvent, { addDays: 7 })}
+                    style={{ padding: "0.7rem 0.95rem", borderRadius: "12px", border: "1px solid #d8b4fe", background: "#f3e8ff", color: "#6b21a8", fontFamily: "inherit", fontSize: "0.88rem", fontWeight: 800, cursor: optExtending ? "wait" : "pointer" }}
+                  >
+                    ⏳ Proroga +7gg
+                  </button>
+                  <button
+                    type="button"
+                    disabled={optExtending}
+                    onClick={() => handleExtendQuickOption(selectedEvent, { addDays: 15 })}
+                    style={{ padding: "0.7rem 0.85rem", borderRadius: "12px", border: "1px solid #e9d5ff", background: "#ffffff", color: "#6b21a8", fontFamily: "inherit", fontSize: "0.84rem", fontWeight: 700, cursor: optExtending ? "wait" : "pointer" }}
+                  >
+                    +15gg
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleReleaseQuickOption(selectedEvent)}
                     style={{ padding: "0.7rem 1rem", borderRadius: "12px", border: "1px solid #fecaca", background: "#ffffff", color: "#b91c1c", fontFamily: "inherit", fontSize: "0.88rem", fontWeight: 700, cursor: "pointer" }}
                   >
                     🗑️ Rilascia Opzione
                   </button>
+                </div>
+
+                <div style={{ marginTop: "0.75rem", display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "0.78rem", color: "#78716c", fontWeight: 700 }}>Oppure imposta scadenza esatta:</span>
+                  <input
+                    type="date"
+                    value={optCustomExpiry}
+                    onChange={(e) => setOptCustomExpiry(e.target.value)}
+                    style={{ padding: "0.35rem 0.55rem", borderRadius: "8px", border: "1px solid #d6d3d1", fontSize: "0.82rem", background: "#fff" }}
+                  />
+                  {optCustomExpiry && (
+                    <button
+                      type="button"
+                      disabled={optExtending}
+                      onClick={() => handleExtendQuickOption(selectedEvent, { newExpiryIso: optCustomExpiry })}
+                      style={{ padding: "0.35rem 0.7rem", borderRadius: "8px", border: "1px solid #6b21a8", background: "#6b21a8", color: "#fff", fontSize: "0.8rem", fontWeight: 700, cursor: "pointer" }}
+                    >
+                      Applica
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -5986,6 +6126,15 @@ export default function CalendarioClient({
               </div>
 
               <div>
+                <span style={MODAL_LABEL}>Durata opzione</span>
+                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <ChoiceChip active={optScadenzaGiorni === 7} onClick={() => setOptScadenzaGiorni(7)}>⏳ 7 giorni (Standard)</ChoiceChip>
+                  <ChoiceChip active={optScadenzaGiorni === 14} onClick={() => setOptScadenzaGiorni(14)}>📅 14 giorni</ChoiceChip>
+                  <ChoiceChip active={optScadenzaGiorni === 15} onClick={() => setOptScadenzaGiorni(15)}>📅 15 giorni</ChoiceChip>
+                </div>
+              </div>
+
+              <div>
                 <label htmlFor="opt-note" style={MODAL_LABEL}>Note interne</label>
                 <textarea id="opt-note" value={optNote} onChange={(e) => setOptNote(e.target.value)} rows={2} style={{ ...MODAL_INPUT, fontWeight: 500, resize: "vertical" }} />
               </div>
@@ -6011,7 +6160,7 @@ export default function CalendarioClient({
                 disabled={optSaving}
                 style={{ flex: 1, padding: "0.85rem 1.2rem", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", border: "none", borderRadius: "12px", fontFamily: "inherit", fontWeight: 800, fontSize: "0.98rem", color: "#ffffff", cursor: optSaving ? "wait" : "pointer", opacity: optSaving ? 0.8 : 1, boxShadow: "0 6px 16px rgba(229,140,44,0.3)" }}
               >
-                {optSaving ? "Salvataggio…" : "⏳ Fissa Opzione 7gg"}
+                {optSaving ? "Salvataggio…" : `⏳ Fissa Opzione ${optScadenzaGiorni}gg`}
               </button>
             </div>
           </form>

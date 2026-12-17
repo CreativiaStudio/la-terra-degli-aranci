@@ -1,9 +1,13 @@
 "use server";
 
+import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import {
   saveQuickCalendarOptionLocal,
   getQuickCalendarOptionsLocal,
+  extendQuickCalendarOptionLocal,
+  releaseQuickCalendarOptionKeepHistoryLocal,
   deletePendingContractLocal,
   cancelCalendarEventLocal,
 } from "@/lib/localDb";
@@ -17,8 +21,24 @@ import {
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 
+async function assertAdminRole(): Promise<
+  | { ok: true; username: string }
+  | { ok: false; error: string }
+> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) {
+    return { ok: false, error: "Sessione non autenticata: esegui login come Admin." };
+  }
+  const session = await verifySessionToken(token).catch(() => null);
+  if (!session || session.role !== "admin") {
+    return { ok: false, error: "Accesso negato: azione consentita solo alla Direzione Admin." };
+  }
+  return { ok: true, username: session.username || "admin" };
+}
+
 /**
- * Fissa un'opzione veloce di 7 giorni dal calendario: solo contatto, data, turno e spazio,
+ * Fissa un'opzione veloce (default 7 giorni) dal calendario: solo contatto, data, turno e spazio,
  * senza prezzi né preventivi. Verifica la disponibilità prima di bloccare lo slot.
  */
 export async function saveQuickCalendarOptionAction(input: {
@@ -30,8 +50,12 @@ export async function saveQuickCalendarOptionAction(input: {
   turno: string;
   formula: string;
   note?: string;
+  scadenzaGiorni?: number;
+  scadenzaData?: string;
 }) {
   try {
+    const auth = await assertAdminRole();
+    if (!auth.ok) return { success: false as const, error: auth.error };
     const nome = String(input.nome || "").trim();
     const telefono = String(input.telefono || "").trim();
     const email = String(input.email || "").trim();
@@ -74,6 +98,15 @@ export async function saveQuickCalendarOptionAction(input: {
       };
     }
 
+    const scadenzaGiorni =
+      typeof input.scadenzaGiorni === "number" && Number.isFinite(input.scadenzaGiorni) && input.scadenzaGiorni > 0
+        ? Math.min(90, Math.round(input.scadenzaGiorni))
+        : 7;
+    const scadenzaData =
+      input.scadenzaData && /^\d{4}-\d{2}-\d{2}$/.test(String(input.scadenzaData).trim())
+        ? String(input.scadenzaData).trim()
+        : undefined;
+
     await hydrateStoreFromCloud();
     const { quoteId } = saveQuickCalendarOptionLocal({
       clientId: input.clientId ? String(input.clientId).trim() : undefined,
@@ -84,6 +117,8 @@ export async function saveQuickCalendarOptionAction(input: {
       turno,
       formula,
       note: String(input.note || "").trim() || undefined,
+      scadenzaGiorni,
+      scadenzaData,
     });
     await persistStoreToCloud();
     invalidateDataCache();
@@ -99,6 +134,8 @@ export async function saveQuickCalendarOptionAction(input: {
         turno,
         formula,
         note: String(input.note || "").trim() || undefined,
+        scadenzaGiorni,
+        scadenzaData,
       });
       gcalSynced = Boolean(gcalRes.synced);
     } catch {
@@ -106,6 +143,8 @@ export async function saveQuickCalendarOptionAction(input: {
     }
 
     revalidatePath("/admin/calendario");
+    revalidatePath("/admin/clienti");
+    revalidatePath("/admin/eventi");
 
     const option = getQuickCalendarOptionsLocal().find((o) => o.quoteId === quoteId) || null;
     return { success: true as const, quoteId, option, gcalSynced };
@@ -118,21 +157,102 @@ export async function saveQuickCalendarOptionAction(input: {
   }
 }
 
-/** Rilascia (elimina) un'opzione rapida liberando lo slot in calendario. */
+/** Proroga un'opzione rapida esistente nel CRM (+7gg/+15gg o data esatta) e riallinea la coppia GCal. */
+export async function extendQuickCalendarOptionAction(input: {
+  quoteId: string;
+  addDays?: number;
+  newExpiryIso?: string;
+}) {
+  try {
+    const auth = await assertAdminRole();
+    if (!auth.ok) return { success: false as const, error: auth.error };
+
+    const quoteId = String(input?.quoteId || "").trim();
+    if (!quoteId) return { success: false as const, error: "Identificativo opzione mancante." };
+
+    await hydrateStoreFromCloud();
+    const ext = extendQuickCalendarOptionLocal(quoteId, {
+      addDays: input.addDays,
+      newExpiryIso: input.newExpiryIso,
+      actor: auth.username,
+    });
+    if (!ext.ok) {
+      return { success: false as const, error: "Opzione non trovata." };
+    }
+    await persistStoreToCloud();
+    invalidateDataCache();
+
+    const opt = getQuickCalendarOptionsLocal().find((o) => o.quoteId === quoteId) || null;
+    if (opt) {
+      try {
+        await pushQuickOptionToGCal({
+          quoteId,
+          nome: opt.nome,
+          telefono: opt.telefono,
+          email: opt.email || undefined,
+          dataEvento: opt.data_evento,
+          turno: opt.turno,
+          formula: opt.formula,
+          note: opt.note || undefined,
+          opzioneScadenza: String(opt.scadenza).slice(0, 10),
+        });
+      } catch {
+        // Non bloccante
+      }
+    }
+
+    logActivity({
+      category: "EVENTI",
+      actor: auth.username,
+      action: "OPTION_PROROGATA",
+      message: `Opzione ${quoteId.slice(0, 12)} prorogata fino al ${String(ext.newExpiryIso || "").slice(0, 10)}`,
+      metadata: { quoteId, newExpiryIso: ext.newExpiryIso || null },
+    });
+
+    revalidatePath("/admin/calendario");
+    revalidatePath("/admin/clienti");
+    return { success: true as const, newExpiryIso: ext.newExpiryIso, option: opt };
+  } catch (error) {
+    console.error("Errore extendQuickCalendarOptionAction:", error);
+    return {
+      success: false as const,
+      error: error instanceof Error ? error.message : "Errore durante la proroga dell'opzione.",
+    };
+  }
+}
+
+/** Rilascia manualmente un'opzione rapida liberando lo slot e conservando la storia in CRM. */
 export async function releaseQuickCalendarOptionAction(quoteId: string) {
+  const auth = await assertAdminRole();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
   await hydrateStoreFromCloud();
-  const deleted = deletePendingContractLocal(quoteId);
+  const released =
+    releaseQuickCalendarOptionKeepHistoryLocal(quoteId, "Rilascio manuale da calendario") ||
+    deletePendingContractLocal(quoteId);
   await persistStoreToCloud();
   invalidateDataCache();
   try {
-    await deleteEntityFromGCal("option", quoteId);
+    await Promise.allSettled([
+      deleteEntityFromGCal("option_deadline", quoteId, { reason: "released" }),
+      deleteEntityFromGCal("option_slot", quoteId, { reason: "released" }),
+      deleteEntityFromGCal("option", quoteId, { reason: "released" }),
+    ]);
   } catch {
     // Non bloccante
   }
+  logActivity({
+    category: "EVENTI",
+    actor: auth.username,
+    action: "OPTION_RILASCIATA",
+    message: `Opzione ${quoteId.slice(0, 12)} rilasciata (storico CRM preservato).`,
+    metadata: { quoteId },
+  });
   revalidatePath("/admin/calendario");
   revalidatePath("/admin/contratti");
+  revalidatePath("/admin/clienti");
   revalidatePath("/admin");
-  return { success: deleted };
+  return { success: released };
 }
 
 /**
@@ -145,12 +265,17 @@ export async function cancelCalendarEventAction(input: {
   isQuickOption?: boolean;
 }) {
   try {
+    const auth = await assertAdminRole();
+    if (!auth.ok) return { success: false as const, error: auth.error };
+
     const quoteId = String(input?.quoteId || "").trim();
     if (!quoteId) return { success: false as const, error: "Identificativo evento mancante." };
 
     await hydrateStoreFromCloud();
     const cancelled = input.isQuickOption
-      ? deletePendingContractLocal(quoteId) || cancelCalendarEventLocal(quoteId, input.reason)
+      ? releaseQuickCalendarOptionKeepHistoryLocal(quoteId, input.reason) ||
+        deletePendingContractLocal(quoteId) ||
+        cancelCalendarEventLocal(quoteId, input.reason)
       : cancelCalendarEventLocal(quoteId, input.reason);
 
     if (!cancelled) {
@@ -161,7 +286,15 @@ export async function cancelCalendarEventAction(input: {
     invalidateDataCache();
 
     try {
-      await deleteEntityFromGCal(input.isQuickOption ? "option" : "contract", quoteId);
+      if (input.isQuickOption) {
+        await Promise.allSettled([
+          deleteEntityFromGCal("option_deadline", quoteId, { reason: "released" }),
+          deleteEntityFromGCal("option_slot", quoteId, { reason: "released" }),
+          deleteEntityFromGCal("option", quoteId, { reason: "released" }),
+        ]);
+      } else {
+        await deleteEntityFromGCal("contract", quoteId);
+      }
     } catch {
       // Non bloccante (in modalità Sola Lettura Google Calendar è comunque bloccato a monte)
     }

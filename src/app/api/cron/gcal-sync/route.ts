@@ -7,6 +7,7 @@ import {
 import { logActivity, logError } from "@/lib/blackbox";
 import { drainPendingR2Outbox } from "@/lib/documentVault";
 import { runSystemConnectionsHealthCheck } from "@/lib/systemHealthMonitor";
+import { runOptionLifecycleSweep } from "@/lib/optionLifecycleEngine";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,7 @@ export async function GET(req: NextRequest) {
 
     const auth = await getGCalAuthCloud();
     if (!auth.connected) {
+      const optionSweep = await runOptionLifecycleSweep({ now: new Date() }).catch(() => null);
       logError(
         "SISTEMA",
         "Google Calendar Cron",
@@ -33,6 +35,7 @@ export async function GET(req: NextRequest) {
         skipped: true,
         outboxDrain,
         health,
+        optionSweep,
         reason: "Google Calendar non connesso",
       });
     }
@@ -40,6 +43,7 @@ export async function GET(req: NextRequest) {
     const origin = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/+$/, "");
     await renewExpiringGCalWatchChannels(origin).catch(() => undefined);
     const syncRes = await syncGoogleCalendarLive({ force: true });
+    const optionSweep = await runOptionLifecycleSweep({ now: new Date() }).catch(() => null);
 
     if (!syncRes.success) {
       logError(
@@ -65,6 +69,7 @@ export async function GET(req: NextRequest) {
       anomaliesCount: syncRes.anomaliesCount ?? 0,
       outboxDrain,
       health,
+      optionSweep,
       error: syncRes.error,
       timestamp: new Date().toISOString(),
     });

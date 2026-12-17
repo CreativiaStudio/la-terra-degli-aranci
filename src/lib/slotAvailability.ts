@@ -13,6 +13,11 @@
 
 import { getAllQuotesLocal, getLocalStore } from "@/lib/localDb";
 import { isoToItalian, isValidDateParts } from "@/lib/dateInput";
+import {
+  classifyClientOptionQuote,
+  extractTargetDateFromDeadlineSummary,
+  isOptionDeadlineRecord,
+} from "@/lib/clientJourneyHelper";
 
 export type TipoEsclusiva = "esclusiva" | "semi_esclusiva";
 export type OptionStato = "attiva" | "in_prelazione" | "scaduta" | "convertita" | "rilasciata";
@@ -424,4 +429,52 @@ export function checkSlotAvailability(
   }
 
   return { available: true };
+}
+
+/**
+ * Controlla se una data evento futura risulta opzionata da una voce Google Calendar
+ * "Scadenza opzione ..." ancora attiva (non scaduta e non ancora convertita in evento).
+ */
+export function isOptionSlotBlockedByActiveGCalDeadline(
+  targetDateIso: string,
+  gcalEvents: any[],
+  confirmedQuotes: any[] = [],
+  todayIso?: string
+): { blocked: boolean; optionSummary?: string; expiryIso?: string } {
+  const cleanTarget = normalizeEventDate(targetDateIso);
+  if (!cleanTarget || !Array.isArray(gcalEvents) || gcalEvents.length === 0) {
+    return { blocked: false };
+  }
+  const refToday =
+    (todayIso && normalizeEventDate(todayIso)) || new Date().toISOString().slice(0, 10);
+
+  for (const ev of gcalEvents) {
+    if (!ev || !isOptionDeadlineRecord(ev)) continue;
+    const expiryIso = normalizeEventDate(ev.start || ev.data_evento || ev.start_at);
+    if (!expiryIso || expiryIso < refToday) continue;
+
+    const rawSummary = String(ev.gcal_raw_summary || ev.summary || ev.titolo || "").trim();
+    const extracted = extractTargetDateFromDeadlineSummary(rawSummary, expiryIso);
+    if (extracted !== cleanTarget) continue;
+
+    const clientId = String(ev.client_id || "").trim();
+    const clientConfirmed = clientId
+      ? (confirmedQuotes || []).filter((q) => String(q?.client_id || "").trim() === clientId)
+      : (confirmedQuotes || []);
+
+    const cls = classifyClientOptionQuote(
+      { ...ev, is_option_deadline: true, data_evento: expiryIso, summary: rawSummary },
+      clientConfirmed,
+      refToday
+    );
+    if (cls.outcome === "confirmed") continue;
+
+    return {
+      blocked: true,
+      optionSummary: rawSummary || undefined,
+      expiryIso,
+    };
+  }
+
+  return { blocked: false };
 }
