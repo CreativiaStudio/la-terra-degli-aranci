@@ -19,6 +19,7 @@ import {
   isOptionDeadlineRecord,
 } from "@/lib/clientJourneyHelper";
 import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
+import { getEmailTrackingForClient } from "@/lib/emailSes";
 import ClienteDettaglioClient from "./ClienteDettaglioClient";
 import type {
   ClienteDetail,
@@ -555,6 +556,12 @@ export default async function ClienteDettaglioPage({
     clienteDal,
   };
 
+  const initialEmailRecords = await getEmailTrackingForClient({
+    clientId: id,
+    quoteIds: ricevimenti.map((r) => r.id),
+    emails: [cliente.email, ...(cliente.emailSecondarie || [])],
+  }).catch(() => []);
+
   return (
     <ClienteDettaglioClient
       cliente={cliente}
@@ -562,6 +569,7 @@ export default async function ClienteDettaglioPage({
       esperienze={esperienze}
       timeline={timeline}
       metrics={metrics}
+      initialEmailRecords={initialEmailRecords}
       today={today}
     />
   );

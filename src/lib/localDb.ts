@@ -247,6 +247,54 @@ export interface GoogleCalendarAuth {
   gdrive_root_folder_id?: string;
 }
 
+export interface EmailOutboxRecord {
+  id: string;
+  messageId?: string;
+  dedupKey?: string;
+  provider: "aws_ses" | "simulated_demo";
+  status:
+    | "sent"
+    | "delivered"
+    | "opened"
+    | "clicked"
+    | "bounced"
+    | "complained"
+    | "rejected"
+    | "failed"
+    | "simulated_demo"
+    | "skipped_unconfigured";
+  to: string;
+  from: string;
+  replyTo?: string;
+  subject: string;
+  templateKey: string;
+  quoteId?: string;
+  clientId?: string;
+  is_demo?: boolean;
+  configurationSet?: string;
+  createdAt: string;
+  sentAt?: string;
+  deliveredAt?: string;
+  openedAt?: string;
+  openCount?: number;
+  clickedAt?: string;
+  clickCount?: number;
+  lastClickedUrl?: string;
+  bouncedAt?: string;
+  bounceReason?: string;
+  lastEventAt?: string;
+  error?: string;
+  actor?: string;
+}
+
+export interface EmailSuppressionRecord {
+  email: string;
+  reason: "bounce" | "complaint";
+  detail?: string;
+  createdAt: string;
+  messageId?: string;
+}
+
 export interface LocalStore {
   clients: any[];
   quotes: any[];
@@ -284,6 +332,10 @@ export interface LocalStore {
   google_calendar_sync_links?: Record<string, any>;
   /** Anomalie rilevate in sincronizzazione (es. evento eliminato su Google Calendar). */
   google_calendar_anomalies?: any[];
+  /** Registro invii email transazionali/automatici Amazon SES (escluso sito WordPress/Brevo). */
+  email_outbox?: EmailOutboxRecord[];
+  /** Indirizzi bloccati per bounce permanente o complaint SNS Amazon SES. */
+  email_suppressions?: Record<string, EmailSuppressionRecord>;
 }
 
 export function getStore(): LocalStore {

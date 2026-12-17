@@ -1,6 +1,10 @@
 'use server';
 
+import { cookies, headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
+import { checkBasicAuthAdminHeader, SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/session';
+import { sendSesEmail } from '@/lib/emailSes';
+import type { EmailOutboxRecord } from '@/lib/localDb';
 import {
   addClientExperienceLocal,
   createClientEventQuoteLocal,
@@ -787,6 +791,97 @@ export async function mergeClientIntoTargetAction(input: {
     return {
       success: false,
       error: err instanceof Error && err.message ? err.message : 'Errore durante unione profili.',
+    };
+  }
+}
+
+async function assertAdminRole(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const headerStore = await headers().catch(() => null);
+  const basic = checkBasicAuthAdminHeader(headerStore?.get('authorization') || null);
+  if (basic.validAdmin) return { ok: true };
+
+  const cookieStore = await cookies().catch(() => null);
+  const token = cookieStore?.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) {
+    return { ok: false, error: 'Sessione non autenticata: accesso consentito solo alla Direzione.' };
+  }
+  const session = await verifySessionToken(token).catch(() => null);
+  if (!session || session.role !== 'admin') {
+    return { ok: false, error: 'Accesso negato: azione consentita solo alla Direzione Admin.' };
+  }
+  return { ok: true };
+}
+
+/** Invia una comunicazione dalla Scheda Cliente CRM tramite Amazon SES Milano (`info@laterradegliaranci.it`). */
+export async function sendClientEmailSesAction(input: {
+  clientId: string;
+  toEmail: string;
+  subject: string;
+  bodyText: string;
+  templateKey: string;
+  recipientName?: string;
+  quoteId?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+}): Promise<{
+  success: boolean;
+  messageId?: string;
+  simulatedDemo?: boolean;
+  outboxEntry?: EmailOutboxRecord;
+  error?: string;
+}> {
+  try {
+    const auth = await assertAdminRole();
+    if (!auth.ok) return { success: false, error: auth.error };
+
+    const clientId = String(input?.clientId || '').trim();
+    const toEmail = String(input?.toEmail || '').trim();
+    const subject = String(input?.subject || '').trim();
+    const bodyText = String(input?.bodyText || '').trim();
+    if (!clientId) return { success: false, error: 'Cliente non specificato.' };
+    if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+      return { success: false, error: 'Indirizzo email destinatario non valido.' };
+    }
+    if (!subject || !bodyText) {
+      return { success: false, error: 'Oggetto e testo dell’email sono obbligatori.' };
+    }
+
+    const sesRes = await sendSesEmail({
+      to: toEmail,
+      subject,
+      text: bodyText,
+      recipientName: input.recipientName,
+      ctaLabel: input.ctaLabel,
+      ctaUrl: input.ctaUrl,
+      templateKey: `crm_${input.templateKey || 'custom'}`,
+      clientId,
+      quoteId: input.quoteId,
+      isDemo: isDemoEntity({ id: clientId, email: toEmail }) || isDemoEntity({ id: input.quoteId }),
+      actor: 'Direzione CRM',
+    });
+
+    if (!sesRes.success) {
+      return {
+        success: false,
+        outboxEntry: sesRes.entry,
+        error: sesRes.error || 'Invio email tramite Amazon SES non riuscito.',
+      };
+    }
+
+    revalidateCliente(clientId);
+    return {
+      success: true,
+      messageId: sesRes.messageId,
+      simulatedDemo: Boolean(sesRes.simulatedDemo),
+      outboxEntry: sesRes.entry,
+    };
+  } catch (err: any) {
+    logError('CLIENTI', 'Direzione CRM', 'CRM_EMAIL_SES_ERRORE', err, {
+      clientId: input?.clientId,
+    });
+    return {
+      success: false,
+      error: err?.message || 'Errore imprevisto durante invio email Amazon SES.',
     };
   }
 }

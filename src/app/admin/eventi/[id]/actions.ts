@@ -1,6 +1,9 @@
 'use server';
 
+import { cookies, headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
+import { checkBasicAuthAdminHeader, SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/session';
+import { sendSesEmail } from '@/lib/emailSes';
 import {
   getAllQuotesLocal,
   getQuoteLocal,
@@ -9,6 +12,7 @@ import {
   updateClientLocal,
   updateQuoteScheduleLocal,
   updateServiceTicketStatusLocal,
+  type EmailOutboxRecord,
 } from '@/lib/localDb';
 import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { checkVenueConflict } from '@/lib/eventStage';
@@ -306,6 +310,66 @@ export async function getCoccolaLogsForQuoteServer(quoteId: string): Promise<Coc
   return Array.isArray(sbMap?.[id]) ? sbMap![id] : [];
 }
 
+async function assertAdminRole(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const headerStore = await headers().catch(() => null);
+  const basic = checkBasicAuthAdminHeader(headerStore?.get('authorization') || null);
+  if (basic.validAdmin) return { ok: true };
+
+  const cookieStore = await cookies().catch(() => null);
+  const token = cookieStore?.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) {
+    return { ok: false, error: 'Sessione non autenticata: accesso consentito solo alla Direzione.' };
+  }
+  const session = await verifySessionToken(token).catch(() => null);
+  if (!session || session.role !== 'admin') {
+    return { ok: false, error: 'Accesso negato: azione consentita solo alla Direzione Admin.' };
+  }
+  return { ok: true };
+}
+
+async function recordCoccolaLogEntry(input: {
+  quoteId: string;
+  templateKey: CoccolaTemplateKey;
+  channel: 'whatsapp' | 'email' | 'copiato';
+}): Promise<CoccolaLogEntry> {
+  const quoteId = input.quoteId;
+  const isDemoTarget = isDemoEntity({ id: quoteId });
+  const currentMap = isDemoTarget
+    ? (((getStore() as any)?.coccola_logs as CoccolaLogsMap) || {})
+    : (await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null)) || {};
+  const entry: CoccolaLogEntry = {
+    id: `coc-${Date.now()}`,
+    quoteId,
+    templateKey: input.templateKey,
+    channel: input.channel,
+    sentAt: new Date().toISOString(),
+    sentBy: 'Direzione TDA',
+  };
+  const prevList = Array.isArray(currentMap[quoteId]) ? currentMap[quoteId] : [];
+  const nextMap: CoccolaLogsMap = {
+    ...currentMap,
+    [quoteId]: [entry, ...prevList].slice(0, 30),
+  };
+
+  if (isDemoTarget) {
+    const store = getStore() as any;
+    store.coccola_logs = nextMap;
+    saveStore(store);
+    await persistStoreToCloud(store, { skipSupabase: true }).catch(() => undefined);
+  } else {
+    const sbSafeMap: CoccolaLogsMap = Object.fromEntries(
+      Object.entries(nextMap).filter(([k]) => !isDemoEntity({ id: k }))
+    );
+    const res = await writeMetaPayloadToSupabase('coccola_logs', sbSafeMap);
+    if (!res.ok) {
+      console.warn('[eventi/actions] Avviso salvataggio coccola_logs su Supabase:', res.error);
+    }
+  }
+
+  revalidatePath(`/admin/eventi/${quoteId}`);
+  return entry;
+}
+
 /** Registra su Supabase EU (o locale/R2 per demo) l'invio di un'automazione "Coccola Cliente" (WhatsApp / Email). */
 export async function logCoccolaSentAction(input: {
   quoteId: string;
@@ -315,41 +379,11 @@ export async function logCoccolaSentAction(input: {
   try {
     const quoteId = String(input?.quoteId || '').trim();
     if (!quoteId) return { success: false, error: 'Evento non specificato.' };
-    const isDemoTarget = isDemoEntity({ id: quoteId });
-
-    const currentMap = isDemoTarget
-      ? (((getStore() as any)?.coccola_logs as CoccolaLogsMap) || {})
-      : (await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null)) || {};
-    const entry: CoccolaLogEntry = {
-      id: `coc-${Date.now()}`,
+    const entry = await recordCoccolaLogEntry({
       quoteId,
       templateKey: input.templateKey,
       channel: input.channel,
-      sentAt: new Date().toISOString(),
-      sentBy: 'Direzione TDA',
-    };
-    const prevList = Array.isArray(currentMap[quoteId]) ? currentMap[quoteId] : [];
-    const nextMap: CoccolaLogsMap = {
-      ...currentMap,
-      [quoteId]: [entry, ...prevList].slice(0, 30),
-    };
-
-    if (isDemoTarget) {
-      const store = getStore() as any;
-      store.coccola_logs = nextMap;
-      saveStore(store);
-      await persistStoreToCloud(store, { skipSupabase: true }).catch(() => undefined);
-    } else {
-      const sbSafeMap: CoccolaLogsMap = Object.fromEntries(
-        Object.entries(nextMap).filter(([k]) => !isDemoEntity({ id: k }))
-      );
-      const res = await writeMetaPayloadToSupabase('coccola_logs', sbSafeMap);
-      if (!res.ok) {
-        console.warn('[eventi/actions] Avviso salvataggio coccola_logs su Supabase:', res.error);
-      }
-    }
-
-    revalidatePath(`/admin/eventi/${quoteId}`);
+    });
     logActivity({
       category: 'EVENTI',
       actor: 'Direzione Roberto',
@@ -361,6 +395,85 @@ export async function logCoccolaSentAction(input: {
   } catch (err: any) {
     logError('EVENTI', 'Direzione Roberto', 'COCCOLA_ERRORE', err, { quoteId: input?.quoteId });
     return { success: false, error: err?.message || 'Errore tracciamento coccola.' };
+  }
+}
+
+/** Invia direttamente un'email "Coccola Cliente" dal gestionale via Amazon SES Milano (`info@laterradegliaranci.it`). */
+export async function sendCoccolaEmailSesAction(input: {
+  quoteId: string;
+  clientId?: string;
+  templateKey: CoccolaTemplateKey;
+  toEmail: string;
+  subject: string;
+  bodyText: string;
+  recipientName?: string;
+  ctaLabel?: string;
+  ctaUrl?: string;
+}): Promise<{
+  success: boolean;
+  entry?: CoccolaLogEntry;
+  outboxEntry?: EmailOutboxRecord;
+  messageId?: string;
+  simulatedDemo?: boolean;
+  error?: string;
+}> {
+  try {
+    const auth = await assertAdminRole();
+    if (!auth.ok) return { success: false, error: auth.error };
+
+    const quoteId = String(input?.quoteId || '').trim();
+    const toEmail = String(input?.toEmail || '').trim();
+    const subject = String(input?.subject || '').trim();
+    const bodyText = String(input?.bodyText || '').trim();
+    if (!quoteId) return { success: false, error: 'Evento non specificato.' };
+    if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(toEmail)) {
+      return { success: false, error: 'Indirizzo email cliente non valido o mancante.' };
+    }
+    if (!subject || !bodyText) {
+      return { success: false, error: 'Oggetto e testo dell’email sono obbligatori.' };
+    }
+
+    const sesRes = await sendSesEmail({
+      to: toEmail,
+      subject,
+      text: bodyText,
+      recipientName: input.recipientName,
+      ctaLabel: input.ctaLabel,
+      ctaUrl: input.ctaUrl,
+      templateKey: `coccola_${input.templateKey}`,
+      quoteId,
+      clientId: input.clientId,
+      isDemo: isDemoEntity({ id: quoteId, email: toEmail }) || isDemoEntity({ id: input.clientId }),
+      actor: 'Direzione TDA',
+    });
+
+    if (!sesRes.success) {
+      return {
+        success: false,
+        outboxEntry: sesRes.entry,
+        error: sesRes.error || 'Invio tramite Amazon SES non riuscito.',
+      };
+    }
+
+    const entry = await recordCoccolaLogEntry({
+      quoteId,
+      templateKey: input.templateKey,
+      channel: 'email',
+    });
+
+    return {
+      success: true,
+      entry,
+      outboxEntry: sesRes.entry,
+      messageId: sesRes.messageId,
+      simulatedDemo: Boolean(sesRes.simulatedDemo),
+    };
+  } catch (err: any) {
+    logError('EVENTI', 'Direzione TDA', 'COCCOLA_SES_ERRORE', err, { quoteId: input?.quoteId });
+    return {
+      success: false,
+      error: err?.message || 'Errore imprevisto durante invio email Amazon SES.',
+    };
   }
 }
 

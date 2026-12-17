@@ -3,6 +3,7 @@ import { BUCKET_NAME, executeR2Command } from "@/lib/r2";
 import { getGCalAuthCloud } from "@/lib/gcalCloudStore";
 import { getValidGCalAccessToken } from "@/lib/calendarSyncEngine";
 import { getDocumentVaultHealthSummary } from "@/lib/documentVault";
+import { checkSesHealth, getSesConfigSummary } from "@/lib/emailSes";
 import { getGoogleDriveBackupStatus } from "@/lib/gdriveBackup";
 import { isSupabasePrimaryEnabled, probeSupabaseRelationalSchema } from "@/lib/supabaseDb";
 import { logError } from "@/lib/blackbox";
@@ -20,9 +21,10 @@ export interface SystemConnectionsHealthReport {
     supabase: ServiceHealthStatus;
     gdrive: ServiceHealthStatus;
     gcal: ServiceHealthStatus;
+    ses: ServiceHealthStatus;
   };
   issues: Array<{
-    service: "r2" | "supabase" | "gdrive" | "gcal";
+    service: "r2" | "supabase" | "gdrive" | "gcal" | "ses";
     action: string;
     message: string;
   }>;
@@ -131,9 +133,24 @@ async function checkGCalHealth(): Promise<ServiceHealthStatus> {
   }
 }
 
+async function checkSesHealthSafe(): Promise<ServiceHealthStatus> {
+  if (
+    process.env.TDA_LOCAL_ONLY === "1" ||
+    process.env.NODE_ENV === "test" ||
+    !getSesConfigSummary().configured
+  ) {
+    return {
+      ok: true,
+      detail: "Amazon SES non configurato o check locale saltato",
+    };
+  }
+  const res = await checkSesHealth();
+  return { ok: res.ok, detail: res.detail };
+}
+
 /**
- * Esegue una verifica in tempo reale dei 4 collegamenti critici
- * (Cloudflare R2, Supabase EU, Google Drive/n8n e Google Calendar).
+ * Esegue una verifica in tempo reale dei collegamenti critici
+ * (Cloudflare R2, Supabase EU, Google Drive/n8n, Google Calendar e Amazon SES).
  * Se `logToBlackbox` è attivo (default true), registra automaticamente eventuali
  * anomalie nella Scatola Nera così vengono intercettate nella Campanella Notifiche.
  */
@@ -143,7 +160,7 @@ export async function runSystemConnectionsHealthCheck(options?: {
   const checkedAt = new Date().toISOString();
   const shouldLog = options?.logToBlackbox !== false;
 
-  const [r2Base, supabase, vaultHealth, gcal] = await Promise.all([
+  const [r2Base, supabase, vaultHealth, gcal, ses] = await Promise.all([
     checkR2Health(),
     checkSupabaseHealth(),
     getDocumentVaultHealthSummary().catch(() => ({
@@ -154,6 +171,7 @@ export async function runSystemConnectionsHealthCheck(options?: {
       gdriveFolderConfigured: false,
     })),
     checkGCalHealth(),
+    checkSesHealthSafe(),
   ]);
 
   const r2: ServiceHealthStatus = !r2Base.ok
@@ -167,11 +185,11 @@ export async function runSystemConnectionsHealthCheck(options?: {
 
   const gdrive = await checkGDriveHealth(vaultHealth.pendingGDriveOutboxCount);
 
-  const services = { r2, supabase, gdrive, gcal };
+  const services = { r2, supabase, gdrive, gcal, ses };
   const issues: SystemConnectionsHealthReport["issues"] = [];
 
   const mappings: Array<{
-    service: "r2" | "supabase" | "gdrive" | "gcal";
+    service: "r2" | "supabase" | "gdrive" | "gcal" | "ses";
     action: string;
     status: ServiceHealthStatus;
   }> = [
@@ -179,6 +197,7 @@ export async function runSystemConnectionsHealthCheck(options?: {
     { service: "supabase", action: "CONNESSIONE_SUPABASE_KO", status: supabase },
     { service: "gdrive", action: "CONNESSIONE_GDRIVE_KO", status: gdrive },
     { service: "gcal", action: "CONNESSIONE_GCAL_KO", status: gcal },
+    { service: "ses", action: "CONNESSIONE_SES_KO", status: ses },
   ];
 
   for (const item of mappings) {

@@ -4,11 +4,15 @@ import React, { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatEuro } from "@/lib/contractPayments";
+import type { EmailOutboxRecord } from "@/lib/localDb";
+import { buildClientEmailPresets } from "@/lib/emailTemplatePreview";
+import EmailComposerPreviewPanel from "@/components/admin/EmailComposerPreviewPanel";
 import {
   addClientExperienceAction,
   createEventForClientAction,
   deleteClientExperienceAction,
   mergeClientIntoTargetAction,
+  sendClientEmailSesAction,
   updateClientAction,
   updateClientPreferencesAction,
   type ClientiFormula,
@@ -123,6 +127,7 @@ interface ClienteDettaglioProps {
   esperienze: ClienteEsperienzaRow[];
   timeline?: ClienteTimelineItem[];
   metrics: ClienteMetrics;
+  initialEmailRecords?: EmailOutboxRecord[];
   today: string;
 }
 
@@ -130,11 +135,12 @@ interface ClienteDettaglioProps {
 /* Costanti & stili                                                    */
 /* ------------------------------------------------------------------ */
 
-type TabKey = "ricevimenti" | "location" | "memoria" | "anagrafica";
+type TabKey = "ricevimenti" | "location" | "email" | "memoria" | "anagrafica";
 
 const TABS: Array<{ key: TabKey; label: string; icon: string }> = [
   { key: "ricevimenti", label: "Ricevimenti Privati", icon: "💍" },
   { key: "location", label: "Eventi Location", icon: "🥂" },
+  { key: "email", label: "Notifiche & Email", icon: "📨" },
   { key: "memoria", label: "Memoria La Terra degli Aranci", icon: "🌿" },
   { key: "anagrafica", label: "Anagrafica & Fiscale", icon: "📇" },
 ];
@@ -669,6 +675,7 @@ export default function ClienteDettaglioClient({
   esperienze,
   timeline = [],
   metrics,
+  initialEmailRecords = [],
 }: ClienteDettaglioProps) {
   const router = useRouter();
   const [tab, setTab] = useState<TabKey>("ricevimenti");
@@ -721,6 +728,24 @@ export default function ClienteDettaglioClient({
   });
 
   const nomeCompleto = `${cliente.nome} ${cliente.cognome}`.trim() || "Cliente";
+
+  const salutoEmail = cliente.coniuge
+    ? `${cliente.nome || nomeCompleto} e ${cliente.coniuge}`
+    : cliente.nome || nomeCompleto;
+  const primaryRicevimento = ricevimenti[0];
+  const portalTargetId = primaryRicevimento?.id || cliente.id;
+  const emailPresets = buildClientEmailPresets({
+    saluto: salutoEmail,
+    clientPortalUrl: `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(portalTargetId)}`,
+    storicoPortalUrl: `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(portalTargetId)}&mode=storico`,
+    nextEventDate: primaryRicevimento?.data ? formatDate(primaryRicevimento.data) : undefined,
+  });
+  const emailOpenCount = initialEmailRecords.filter(
+    (r) => r.status === "opened" || r.status === "clicked" || Boolean(r.openedAt)
+  ).length;
+  const emailClickCount = initialEmailRecords.filter(
+    (r) => r.status === "clicked" || Boolean(r.clickedAt)
+  ).length;
 
   const contractDirectUrl = (() => {
     const params = new URLSearchParams();
@@ -1145,12 +1170,22 @@ export default function ClienteDettaglioClient({
           hint="Primo evento o registrazione"
           accent="#c9a24b"
         />
+        <StatCard
+          label="Email Tracciate"
+          value={String(initialEmailRecords.length)}
+          hint={`${emailOpenCount} aperte · ${emailClickCount} click`}
+          accent="#2563eb"
+        />
       </div>
 
       {/* Tab navigation */}
       <div className="tda-sym-tabs" style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "1.2rem" }}>
         {TABS.map((t) => {
           const active = tab === t.key;
+          const badge =
+            t.key === "email" && initialEmailRecords.length > 0
+              ? ` (${initialEmailRecords.length})`
+              : "";
           return (
             <button
               key={t.key}
@@ -1167,7 +1202,7 @@ export default function ClienteDettaglioClient({
                 fontSize: "0.86rem",
               }}
             >
-              {t.icon} {t.label}
+              {t.icon} {t.label}{badge}
             </button>
           );
         })}
@@ -1749,6 +1784,39 @@ export default function ClienteDettaglioClient({
             {pending ? "Salvataggio..." : "💾 Salva Modifiche Anagrafica"}
           </button>
         </form>
+      )}
+
+      {/* E) Notifiche Email Amazon SES, Anteprima Live Desktop/Mobile & Tracciamento */}
+      {tab === "email" && (
+        <EmailComposerPreviewPanel
+          title={`Notifiche Email & Tracciamento — ${nomeCompleto}`}
+          recipientEmail={cliente.email}
+          recipientName={salutoEmail}
+          clientId={cliente.id}
+          quoteId={primaryRicevimento?.id}
+          templates={emailPresets}
+          initialRecords={initialEmailRecords}
+          onSendSes={async ({ templateKey, subject, bodyText, toEmail, ctaLabel, ctaUrl }) => {
+            const res = await sendClientEmailSesAction({
+              clientId: cliente.id,
+              toEmail,
+              subject,
+              bodyText,
+              templateKey,
+              recipientName: salutoEmail,
+              quoteId: primaryRicevimento?.id,
+              ctaLabel,
+              ctaUrl,
+            });
+            return {
+              success: res.success,
+              messageId: res.messageId,
+              simulatedDemo: res.simulatedDemo,
+              outboxEntry: res.outboxEntry,
+              error: res.error,
+            };
+          }}
+        />
       )}
 
       {/* Modale Nuovo Ricevimento Privato */}

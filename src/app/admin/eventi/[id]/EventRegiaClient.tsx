@@ -14,7 +14,8 @@ import type {
   EventLedger,
   QuoteChange,
 } from "@/lib/eventLedger";
-import type { Quote, ServiceTicket } from "@/lib/localDb";
+import type { EmailOutboxRecord, Quote, ServiceTicket } from "@/lib/localDb";
+import EmailComposerPreviewPanel from "@/components/admin/EmailComposerPreviewPanel";
 import { getTurnoTime, checkVenueConflict } from "@/lib/eventStage";
 import type { EventStageInfo } from "@/lib/eventStage";
 import { getEventFreezeStatus, type EventFreezeStatus } from "@/lib/eventWindow";
@@ -33,6 +34,7 @@ import {
   updateServiceTicketStatusAction,
   logCoccolaSentAction,
   saveCoccolaCustomTextAction,
+  sendCoccolaEmailSesAction,
   reassignEventClientAction,
   updateEventCategoryAction,
   type CoccolaLogEntry,
@@ -62,6 +64,7 @@ interface EventRegiaClientProps {
   plannerNoteEntry?: PlannerNoteEntry | null;
   initialCoccolaLogs?: CoccolaLogEntry[];
   initialCoccolaCustomTexts?: CoccolaCustomTexts;
+  initialEmailRecords?: EmailOutboxRecord[];
   gcalWriteEnabled?: boolean;
   gcalEventUrl?: string | null;
 }
@@ -154,6 +157,7 @@ export default function EventRegiaClient({
   plannerNoteEntry = null,
   initialCoccolaLogs = [],
   initialCoccolaCustomTexts = {},
+  initialEmailRecords = [],
   gcalWriteEnabled = false,
   gcalEventUrl = null,
 }: EventRegiaClientProps) {
@@ -965,6 +969,7 @@ export default function EventRegiaClient({
             plannerNoteEntry={plannerNoteEntry}
             initialCoccolaLogs={initialCoccolaLogs}
             initialCoccolaCustomTexts={initialCoccolaCustomTexts}
+            initialEmailRecords={initialEmailRecords}
             isWedding={isWeddingEvent}
             onOpenReassign={() => {
               setReassignError("");
@@ -1297,6 +1302,7 @@ function PanoramicaTab({
   plannerNoteEntry,
   initialCoccolaLogs,
   initialCoccolaCustomTexts,
+  initialEmailRecords,
   isWedding,
   onOpenReassign,
   onCategoryUpdated,
@@ -1308,6 +1314,7 @@ function PanoramicaTab({
   plannerNoteEntry: PlannerNoteEntry | null;
   initialCoccolaLogs: CoccolaLogEntry[];
   initialCoccolaCustomTexts: CoccolaCustomTexts;
+  initialEmailRecords: EmailOutboxRecord[];
   isWedding: boolean;
   onOpenReassign: () => void;
   onCategoryUpdated: () => void;
@@ -1427,11 +1434,13 @@ function PanoramicaTab({
   const [coccolaCopied, setCoccolaCopied] = useState(false);
   const [savingCoccolaText, setSavingCoccolaText] = useState(false);
   const [coccolaSaveFeedback, setCoccolaSaveFeedback] = useState("");
+  const [coccolaSubjectByTab, setCoccolaSubjectByTab] = useState<Partial<Record<CoccolaTemplateKey, string>>>({});
 
   const coccolaText =
     draftCoccolaByTab[selectedCoccola] ??
     savedCustomTexts[selectedCoccola] ??
     activeTemplate.body;
+  const coccolaSubject = coccolaSubjectByTab[selectedCoccola] ?? activeTemplate.subject;
   const isCoccolaCustomizedForClient = Boolean(
     (savedCustomTexts[selectedCoccola] && savedCustomTexts[selectedCoccola]!.trim() !== activeTemplate.body.trim()) ||
       coccolaText.trim() !== activeTemplate.body.trim()
@@ -1695,48 +1704,34 @@ function PanoramicaTab({
       </div>
     </Panel>
 
-    {/* Modulo Automazioni "Coccola Cliente" Pre- & Post-Evento */}
-    <Panel title="Automazioni «Coccola Cliente» (Pre-Visita, Promemoria & Post-Evento)" icon="💌">
-      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "1rem" }}>
-        {coccolaTemplates.map((tpl) => {
-          const active = selectedCoccola === tpl.key;
-          const sentCount = coccolaLogs.filter((l) => l.templateKey === tpl.key).length;
-          const isCustomized = Boolean(
-            savedCustomTexts[tpl.key] && savedCustomTexts[tpl.key]!.trim() !== tpl.body.trim()
-          );
-          return (
-            <button
-              key={tpl.key}
-              type="button"
-              onClick={() => handleSelectCoccola(tpl.key)}
-              style={{
-                padding: "0.5rem 0.85rem",
-                borderRadius: "10px",
-                border: active ? "1.5px solid #e58c2c" : "1px solid #e6e1d8",
-                background: active ? "#fff7ed" : "#faf9f7",
-                color: active ? "#9a3412" : "#514d48",
-                fontWeight: active ? 700 : 600,
-                fontSize: "0.82rem",
-                cursor: "pointer",
-                fontFamily: "inherit",
-              }}
-            >
-              {tpl.label} {isCustomized ? "✏️" : ""} {sentCount > 0 ? `✅(${sentCount})` : ""}
-            </button>
-          );
-        })}
-      </div>
-
-      <div style={{ marginBottom: "0.75rem" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.4rem" }}>
-          <div style={{ fontSize: "0.76rem", fontWeight: 700, color: "#8a847c", textTransform: "uppercase" }}>
-            Messaggio per questo cliente ({activeTemplate.phase}) — personalizzabile e salvabile
-          </div>
+    {/* Modulo Automazioni "Coccola Cliente" Pre- & Post-Evento con Anteprima Estetica Desktop/Mobile & Tracking SES */}
+    <EmailComposerPreviewPanel
+      title="Automazioni «Coccola Cliente» (Pre-Visita, Promemoria & Post-Evento)"
+      recipientEmail={clientEmail}
+      recipientName={saluto}
+      clientId={quote.client_id ? String(quote.client_id) : undefined}
+      quoteId={quoteId}
+      templates={coccolaTemplates.map((t) => ({
+        ...t,
+        ctaLabel: t.key === "ringraziamento_post" ? "Apri Club Storico TDA" : "Apri la tua Area Riservata",
+        ctaUrl: t.key === "ringraziamento_post" ? storicoPortalUrl : clientPortalUrl,
+      }))}
+      initialRecords={initialEmailRecords}
+      selectedTemplateKey={selectedCoccola}
+      onSelectTemplate={(key) => handleSelectCoccola(key as CoccolaTemplateKey)}
+      subjectValue={coccolaSubject}
+      onSubjectChange={(nextSub) =>
+        setCoccolaSubjectByTab((prev) => ({ ...prev, [selectedCoccola]: nextSub }))
+      }
+      bodyValue={coccolaText}
+      onBodyChange={handleChangeCoccolaText}
+      topBadgesSlot={
+        <div style={{ display: "flex", gap: "0.45rem", alignItems: "center", flexWrap: "wrap" }}>
           <span
             style={{
               fontSize: "0.72rem",
               fontWeight: 700,
-              padding: "0.18rem 0.6rem",
+              padding: "0.2rem 0.6rem",
               borderRadius: "999px",
               background: isCoccolaCustomizedForClient ? "#eff6ff" : "#f5f5f4",
               color: isCoccolaCustomizedForClient ? "#1d4ed8" : "#57534e",
@@ -1746,90 +1741,121 @@ function PanoramicaTab({
             {isCoccolaCustomizedForClient ? "✏️ Personalizzato per questo cliente" : "📄 Testo standard preimpostato"}
           </span>
         </div>
-        <textarea
-          rows={8}
-          value={coccolaText}
-          onChange={(e) => handleChangeCoccolaText(e.target.value)}
-          style={{ ...inputStyle, resize: "vertical", lineHeight: 1.55, minHeight: "200px" }}
-        />
-      </div>
-
-      <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center", marginBottom: "0.6rem" }}>
-        <ActionButton
-          primary
-          onClick={() => handleSaveCoccolaForClient()}
-          disabled={savingCoccolaText}
-        >
-          {savingCoccolaText ? "Salvataggio..." : "💾 Salva per questo Cliente"}
-        </ActionButton>
-        {isCoccolaCustomizedForClient && (
+      }
+      onSendSes={async ({ templateKey, subject, bodyText, toEmail, ctaLabel, ctaUrl }) => {
+        const savedOrStandard = savedCustomTexts[selectedCoccola] ?? activeTemplate.body;
+        if (bodyText.trim() !== savedOrStandard.trim()) {
+          void saveCoccolaCustomTextAction({
+            quoteId,
+            templateKey: selectedCoccola,
+            text: bodyText.trim() === activeTemplate.body.trim() ? null : bodyText,
+          }).then((r) => {
+            if (r?.success && r.customTexts) {
+              setSavedCustomTexts(r.customTexts);
+            }
+          });
+        }
+        const res = await sendCoccolaEmailSesAction({
+          quoteId,
+          clientId: quote.client_id ? String(quote.client_id) : undefined,
+          templateKey: (templateKey as CoccolaTemplateKey) || selectedCoccola,
+          toEmail,
+          subject,
+          bodyText,
+          recipientName: saluto,
+          ctaLabel,
+          ctaUrl,
+        });
+        if (res.success && res.entry) {
+          setCoccolaLogs((prev) => [res.entry!, ...prev]);
+        }
+        return {
+          success: res.success,
+          messageId: res.messageId,
+          simulatedDemo: res.simulatedDemo,
+          outboxEntry: res.outboxEntry,
+          error: res.error,
+        };
+      }}
+      customActionsSlot={
+        <>
           <ActionButton
-            onClick={() => handleSaveCoccolaForClient(null)}
+            onClick={() => handleSaveCoccolaForClient()}
             disabled={savingCoccolaText}
           >
-            ↺ Ripristina Standard
+            {savingCoccolaText ? "Salvataggio..." : "💾 Salva per Cliente"}
           </ActionButton>
-        )}
-        {coccolaSaveFeedback && (
-          <span style={{ fontSize: "0.82rem", fontWeight: 700, color: coccolaSaveFeedback.startsWith("⚠️") ? "#b91c1c" : "#15803d" }}>
-            {coccolaSaveFeedback}
-          </span>
-        )}
-      </div>
 
-      <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center" }}>
-        <a
-          href={waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(coccolaText)}` : `https://wa.me/?text=${encodeURIComponent(coccolaText)}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => trackCoccola("whatsapp")}
-          style={{ ...actionLinkStyle, background: "#15803d", color: "#fff", border: "none" }}
-        >
-          💬 Invia su WhatsApp
-        </a>
+          {isCoccolaCustomizedForClient && (
+            <ActionButton
+              onClick={() => handleSaveCoccolaForClient(null)}
+              disabled={savingCoccolaText}
+            >
+              ↺ Standard
+            </ActionButton>
+          )}
 
-        <a
-          href={`mailto:${encodeURIComponent(clientEmail)}?subject=${encodeURIComponent(activeTemplate.subject)}&body=${encodeURIComponent(coccolaText)}`}
-          onClick={() => trackCoccola("email")}
-          style={{ ...actionLinkStyle, background: "#1e1b18", color: "#f6c177", border: "none" }}
-        >
-          ✉️ Apri Email
-        </a>
+          <a
+            href={waPhone ? `https://wa.me/${waPhone}?text=${encodeURIComponent(coccolaText)}` : `https://wa.me/?text=${encodeURIComponent(coccolaText)}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => trackCoccola("whatsapp")}
+            style={{ ...actionLinkStyle, background: "#15803d", color: "#fff", border: "none" }}
+          >
+            💬 WhatsApp
+          </a>
 
-        <ActionButton
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(coccolaText);
-              setCoccolaCopied(true);
-              setTimeout(() => setCoccolaCopied(false), 2500);
-              await trackCoccola("copiato");
-            } catch {
-              // ignore
-            }
-          }}
-        >
-          {coccolaCopied ? "✅ Copiato & Registrato" : "📋 Copia Testo"}
-        </ActionButton>
+          <a
+            href={`mailto:${encodeURIComponent(clientEmail)}?subject=${encodeURIComponent(coccolaSubject)}&body=${encodeURIComponent(coccolaText)}`}
+            onClick={() => trackCoccola("email")}
+            style={{ ...actionLinkStyle, background: "#1e1b18", color: "#f6c177", border: "none" }}
+          >
+            ✉️ Apri Email
+          </a>
 
-        <Link
-          href={`/cliente?id=${encodeURIComponent(quoteId)}&mode=storico`}
-          target="_blank"
-          style={{ ...actionLinkStyle, background: "#fffbeb", borderColor: "#fcd34d", color: "#92400e" }}
-        >
-          {isWedding ? "🏆 Anteprima Club Storico Sposi →" : "🏆 Anteprima Area Clienti / Club TDA →"}
-        </Link>
-      </div>
+          <ActionButton
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(coccolaText);
+                setCoccolaCopied(true);
+                setTimeout(() => setCoccolaCopied(false), 2500);
+                await trackCoccola("copiato");
+              } catch {
+                // ignore
+              }
+            }}
+          >
+            {coccolaCopied ? "✅ Copiato" : "📋 Copia"}
+          </ActionButton>
 
-      {coccolaLogs.length > 0 && (
-        <div style={{ marginTop: "1rem", paddingTop: "0.8rem", borderTop: "1px dashed #e6e1d8", fontSize: "0.8rem", color: "#6a6764" }}>
-          <strong>Cronologia Coccole registrate su Supabase:</strong>{" "}
-          {coccolaLogs.slice(0, 4).map((l) => {
-            const label = coccolaTemplates.find((t) => t.key === l.templateKey)?.phase || l.templateKey;
-            return `${label} (${l.channel} · ${formatDate(l.sentAt)})`;
-          }).join(" · ")}
-        </div>
-      )}
-    </Panel>
+          <Link
+            href={`/cliente?id=${encodeURIComponent(quoteId)}&mode=storico`}
+            target="_blank"
+            style={{ ...actionLinkStyle, background: "#fffbeb", borderColor: "#fcd34d", color: "#92400e" }}
+          >
+            {isWedding ? "🏆 Club Storico →" : "🏆 Club TDA →"}
+          </Link>
+        </>
+      }
+      extraFeedbackSlot={
+        <>
+          {coccolaSaveFeedback && (
+            <div style={{ fontSize: "0.8rem", fontWeight: 700, color: coccolaSaveFeedback.startsWith("⚠️") ? "#b91c1c" : "#15803d" }}>
+              {coccolaSaveFeedback}
+            </div>
+          )}
+          {coccolaLogs.length > 0 && (
+            <div style={{ paddingTop: "0.45rem", borderTop: "1px dashed #e6e1d8", fontSize: "0.76rem", color: "#6a6764" }}>
+              <strong>Cronologia Coccole registrate:</strong>{" "}
+              {coccolaLogs.slice(0, 4).map((l) => {
+                const label = coccolaTemplates.find((t) => t.key === l.templateKey)?.phase || l.templateKey;
+                return `${label} (${l.channel} · ${formatDate(l.sentAt)})`;
+              }).join(" · ")}
+            </div>
+          )}
+        </>
+      }
+    />
     </div>
   );
 }

@@ -119,9 +119,15 @@ test("EventRegiaClient removes fake 1500 caparra fallback, Ilaria Pellegrino, an
   assert.match(regiaSrc, /Note Condivise Event \/ Wedding Planner/);
   assert.match(regiaSrc, /Richieste Cliente/);
   assert.match(regiaSrc, /WhatsApp Cliente/);
-  assert.match(regiaSrc, /rows=\{8\}/);
-  assert.match(regiaSrc, /minHeight:\s*"200px"/);
+  assert.match(regiaSrc, /EmailComposerPreviewPanel/);
   assert.match(regiaSrc, /saveCoccolaCustomTextAction/);
+
+  const emailPanelSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/components/admin/EmailComposerPreviewPanel.tsx"),
+    "utf8"
+  );
+  assert.match(emailPanelSrc, /rows=\{(?:8|9)\}/);
+  assert.match(emailPanelSrc, /minHeight:\s*"200px"/);
 });
 
 test("clientJourneyHelper: Carmine Preziosi option deadlines stay in Storia Cliente while keeping 1 confirmed event", () => {

@@ -25,6 +25,7 @@ import { getQuoteChangesHistory } from "@/app/preventivi/modifica/actions";
 import { buildGoogleCalendarEventUrl } from "@/lib/gcalUrl";
 import { getPlannerNotesMapServer, type PlannerNotesMap } from "@/app/planner/actions";
 import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
+import { getEmailTrackingForClient } from "@/lib/emailSes";
 import {
   getCoccolaLogsForQuoteServer,
   getCoccolaCustomTextsForQuoteServer,
@@ -213,6 +214,12 @@ export default async function EventRegiaPage({
     totale_calcolato: q.totale_calcolato,
   }));
 
+  const initialEmailRecords = await getEmailTrackingForClient({
+    clientId: quote.client_id ? String(quote.client_id) : undefined,
+    quoteIds: [String(quote.id)],
+    emails: quote.clients?.email ? [String(quote.clients.email)] : [],
+  }).catch(() => []);
+
   return (
     <EventRegiaClient
       quote={quote}
@@ -232,6 +239,7 @@ export default async function EventRegiaPage({
       plannerNoteEntry={plannerNoteEntry}
       initialCoccolaLogs={coccolaLogs}
       initialCoccolaCustomTexts={coccolaCustomTexts}
+      initialEmailRecords={initialEmailRecords}
       gcalWriteEnabled={gcalWriteEnabled}
       gcalEventUrl={gcalEventUrl}
     />
