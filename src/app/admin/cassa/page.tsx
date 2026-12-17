@@ -5,6 +5,7 @@ import { getMergedRealQuotes } from "@/lib/gcalProjection";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { computeEventLedger, splitGross } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
+import { isDemoEntity, matchesContractRecordForQuote } from "@/lib/demoRolePlay";
 import CassaClient, {
   type CassaTab,
   type CassaEventoRow,
@@ -37,11 +38,7 @@ function formulaLabel(quote: any): string {
 }
 
 function matchesSignedContract(record: any, quote: any): boolean {
-  const qid = String(record?.quote_id || record?.preventivo || record?.quoteId || "").toLowerCase();
-  if (!qid) return false;
-  const id = String(quote?.id || "").toLowerCase();
-  if (!id) return false;
-  return qid === id || id.startsWith(qid) || qid.startsWith(id) || qid.startsWith(id.slice(0, 8));
+  return matchesContractRecordForQuote(record, quote);
 }
 
 /** Totale lordo di una riga servizio in centesimi (coerente con eventLedger). */
@@ -152,12 +149,7 @@ export default async function CassaPage({
     const tipoLabel = q.tipo_evento === "wedding" ? "Matrimonio" : "Privato";
     const dataEvento = onlyDate(q.data_evento) || null;
 
-    const isDemo = Boolean(
-      q?.is_demo ||
-      q?.clients?.is_demo ||
-      String(q?.id || "").startsWith("quote-demo-") ||
-      String(q?.client_id || "").startsWith("client-demo-")
-    );
+    const isDemo = isDemoEntity(q) || isDemoEntity(q?.clients);
 
     eventOptions.push({
       id: String(q.id || ""),
@@ -281,6 +273,7 @@ export default async function CassaPage({
   let incSS = 0;
   let incIov = 0;
   for (const e of eventi) {
+    if (e.is_demo) continue;
     spSS += e.spettanza.santo_stefano;
     spIov += e.spettanza.iovino;
     incSS += e.incassato_per.santo_stefano;

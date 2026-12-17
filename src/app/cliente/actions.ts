@@ -17,8 +17,15 @@ import { getClientSessionFromCookie, verifyDiaryShareToken } from "@/lib/magicLi
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import { saveWeddingDiaryCloud, getOpenDayLeadAndDiary } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { getEventFreezeStatus } from "@/lib/eventWindow";
 import { invalidateDataCache } from "@/lib/dataHelper";
 import { findProjectedGCalQuoteById } from "@/lib/gcalProjection";
+import {
+  getQuoteByIdFromSupabase,
+  isSupabasePrimaryEnabled,
+  upsertServiceTicketsToSupabase,
+} from "@/lib/supabaseDb";
+import { isDemoEntity, isDemoRoleAuthorizedForTarget } from "@/lib/demoRolePlay";
 
 /**
  * Payload del Wedding Diary.
@@ -70,13 +77,27 @@ export async function saveWeddingDiaryAction(data: SaveWeddingDiaryPayload): Pro
     const staffSession = staffCookie ? await verifySessionToken(staffCookie) : null;
     const isAdmin = staffSession?.role === "admin";
 
+    const isDemoDiary = isDemoEntity({ client_id: data.client_id });
     const isAuthorized =
       isAdmin ||
       Boolean(clientSession && clientSession.clientId === data.client_id) ||
-      Boolean(data.shareToken && verifyDiaryShareToken(data.client_id, data.shareToken));
+      Boolean(data.shareToken && verifyDiaryShareToken(data.client_id, data.shareToken)) ||
+      (!clientSession &&
+        isDemoDiary &&
+        isDemoRoleAuthorizedForTarget({
+          role: staffSession?.role,
+          sessionClientId: staffSession?.clientId,
+          quoteOrClient: { id: data.client_id, client_id: data.client_id, is_demo: true },
+        }));
 
     if (!isAuthorized) {
       return { success: false, error: "Accesso non autorizzato: sessione non valida per questo diario" };
+    }
+
+    if (isDemoDiary) {
+      const updated = saveWeddingDiaryLocal({ ...data, is_demo: true });
+      await persistStoreToCloud().catch(() => undefined);
+      return { success: true, data: updated };
     }
 
     // Sincronizzazione atomica persistente su Cloudflare R2 con supporto field-level patch
@@ -99,13 +120,26 @@ export async function getWeddingDiaryAction(clientId: string, shareToken?: strin
     const staffSession = staffCookie ? await verifySessionToken(staffCookie) : null;
     const isAdmin = staffSession?.role === "admin";
 
+    const isDemoDiary = isDemoEntity({ client_id: clientId });
     const isAuthorized =
       isAdmin ||
       Boolean(clientSession && clientSession.clientId === clientId) ||
-      Boolean(shareToken && verifyDiaryShareToken(clientId, shareToken));
+      Boolean(shareToken && verifyDiaryShareToken(clientId, shareToken)) ||
+      (!clientSession &&
+        isDemoDiary &&
+        isDemoRoleAuthorizedForTarget({
+          role: staffSession?.role,
+          sessionClientId: staffSession?.clientId,
+          quoteOrClient: { id: clientId, client_id: clientId, is_demo: true },
+        }));
 
     if (!isAuthorized) {
       return { success: false, data: null, error: "Non autorizzato" };
+    }
+
+    if (isDemoDiary) {
+      await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+      return { success: true, data: getWeddingDiaryLocal(clientId) };
     }
 
     const cloud = await getOpenDayLeadAndDiary(clientId);
@@ -120,11 +154,76 @@ export interface SubmitServiceTicketPayload {
   quoteId: string;
   servizi: ServiceTicketItem[];
   noteSposi?: string;
+  kind?: "servizi" | "comunicazione";
 }
 
 export type SubmitServiceTicketResult =
   | { success: true; ticket: ServiceTicket }
   | { success: false; error: string };
+
+async function resolveClientActionAuth() {
+  const clientSession = await getClientSessionFromCookie();
+  const cookieStore = await cookies();
+  const staffCookie = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const staffSession = staffCookie ? await verifySessionToken(staffCookie) : null;
+  const role = staffSession?.role || null;
+  return { clientSession, staffSession, role };
+}
+
+function isCallerAuthorizedForQuoteAction(
+  quote: Record<string, any>,
+  auth: {
+    clientSession: { email: string; clientId?: string } | null;
+    staffSession: { role: string; clientId?: string } | null;
+    role: string | null;
+  }
+): boolean {
+  if (auth.role === "admin") return true;
+  if (auth.role === "segreteria" || auth.role === "planner") return false;
+
+  const isClientRole =
+    auth.role === "wedding" || auth.role === "privato" || auth.role === "storico";
+  if (!isClientRole && !auth.clientSession) return false;
+
+  const qId = String(quote.id || "").trim().toLowerCase();
+  const qClientId = String(quote.client_id || quote.clients?.id || "").trim().toLowerCase();
+  const qEntityId = String(quote.tda_entity_id || "").trim().toLowerCase();
+
+  for (const cidRaw of [auth.staffSession?.clientId, auth.clientSession?.clientId]) {
+    const cid = String(cidRaw || "").trim().toLowerCase();
+    if (!cid) continue;
+    if (cid === qId || (qClientId && cid === qClientId) || (qEntityId && cid === qEntityId)) {
+      return true;
+    }
+  }
+
+  const magicEmail = String(auth.clientSession?.email || "").trim().toLowerCase();
+  if (magicEmail) {
+    const emails = [
+      quote.clients?.email,
+      quote.email,
+      quote.client_email,
+      ...(Array.isArray(quote.clients?.email_secondarie) ? quote.clients.email_secondarie : []),
+      ...(Array.isArray(quote.clients?.all_emails) ? quote.clients.all_emails : []),
+    ]
+      .map((e) => String(e || "").trim().toLowerCase())
+      .filter(Boolean);
+    if (emails.includes(magicEmail)) return true;
+  }
+
+  if (
+    !auth.clientSession &&
+    isDemoRoleAuthorizedForTarget({
+      role: auth.role,
+      sessionClientId: auth.staffSession?.clientId,
+      quoteOrClient: quote,
+    })
+  ) {
+    return true;
+  }
+
+  return false;
+}
 
 /**
  * Invia un Ticket Richiesta Servizi dall'Area Clienti: collega i servizi
@@ -138,14 +237,46 @@ export async function submitServiceTicketAction(
     const quoteId = String(payload?.quoteId || "").trim();
     if (!quoteId) return { success: false, error: "quoteId mancante" };
 
-    await hydrateStoreFromCloud();
+    const auth = await resolveClientActionAuth();
+    if (auth.role === "segreteria" || auth.role === "planner") {
+      return { success: false, error: "Accesso non autorizzato" };
+    }
+    const isClientRole =
+      auth.role === "wedding" || auth.role === "privato" || auth.role === "storico";
+    if (auth.role !== "admin" && !isClientRole && !auth.clientSession) {
+      return { success: false, error: "Accesso non autorizzato: sessione richiesta" };
+    }
+
+    await hydrateStoreFromCloud({ scopes: ["r2", "tickets"] });
     const store = getLocalStore();
     const quote =
       getQuoteLocal(quoteId) ||
       (store.quotes || []).find((q: any) => String(q?.id) === quoteId) ||
-      (await findProjectedGCalQuoteById(quoteId)) ||
+      (isSupabasePrimaryEnabled() && !isDemoEntity({ id: quoteId })
+        ? await getQuoteByIdFromSupabase(quoteId).catch(() => null)
+        : null) ||
+      (await findProjectedGCalQuoteById(quoteId).catch(() => null)) ||
       null;
     if (!quote) return { success: false, error: "Preventivo non trovato" };
+
+    if (!isCallerAuthorizedForQuoteAction(quote, auth)) {
+      return { success: false, error: "Accesso non autorizzato per questo evento" };
+    }
+
+    const requestedServices = Array.isArray(payload?.servizi) ? payload.servizi : [];
+    const ticketKind =
+      payload?.kind || (requestedServices.length > 0 ? "servizi" : "comunicazione");
+    if (requestedServices.length > 0 || ticketKind !== "comunicazione") {
+      const freeze = getEventFreezeStatus((quote as any)?.data_evento);
+      if (freeze.isFrozen) {
+        return {
+          success: false,
+          error: freeze.isPast
+            ? "Questo evento si è già svolto: le richieste di modifica servizi sono chiuse."
+            : "A meno di 10 giorni dall'evento l'Estratto Conto è definitivo e congelato per ordini cucina e fornitori: non è più possibile richiedere variazioni servizi. Utilizza la categoria Logistica per comunicazioni urgenti.",
+        };
+      }
+    }
 
     const client =
       (quote as any)?.clients ||
@@ -157,20 +288,26 @@ export async function submitServiceTicketAction(
       (quote as any)?.client_name ||
       "Cliente";
 
+    const canonicalQuoteId = String((quote as any)?.id || quoteId);
+    const isDemoTarget = isDemoEntity(quote);
     const ticket = createServiceTicketLocal({
-      quote_id: quoteId,
+      quote_id: canonicalQuoteId,
       client_id: (quote as any)?.client_id || client?.id,
       client_name: clientName,
       client_email: client?.email || (quote as any)?.email || undefined,
       client_phone: client?.telefono || (quote as any)?.telefono || undefined,
       event_date: (quote as any)?.data_evento,
       tipo_evento: (quote as any)?.tipo_evento,
-      servizi: Array.isArray(payload?.servizi) ? payload.servizi : [],
+      servizi: ticketKind === "comunicazione" ? [] : requestedServices,
       note_sposi: payload?.noteSposi,
       status: "nuovo",
-    });
+      ...(isDemoTarget ? { is_demo: true } : {}),
+    } as any);
 
-    await persistStoreToCloud();
+    if (!isDemoTarget && !isDemoEntity(ticket)) {
+      await upsertServiceTicketsToSupabase([ticket]).catch(() => undefined);
+    }
+    await persistStoreToCloud().catch(() => undefined);
     invalidateDataCache();
     dispatchServiceTicketNotification(ticket).catch((err) =>
       console.error("Errore notifica ticket servizi:", err)
@@ -178,14 +315,36 @@ export async function submitServiceTicketAction(
 
     revalidatePath("/cliente");
     revalidatePath("/admin/eventi");
-    revalidatePath(`/admin/eventi/${quoteId}`);
+    revalidatePath(`/admin/eventi/${canonicalQuoteId}`);
     return { success: true, ticket };
   } catch (error: any) {
     return { success: false, error: error?.message || "Errore durante l'invio del ticket" };
   }
 }
 
-/** Ticket Richiesta Servizi collegati a una quote. */
+/** Ticket Richiesta Servizi collegati a una quote (solo Direzione o cliente proprietario). */
 export async function getServiceTicketsForQuoteAction(quoteId: string) {
-  return getServiceTicketsForQuoteLocal(quoteId);
+  const cleanId = String(quoteId || "").trim();
+  if (!cleanId) return [];
+  const auth = await resolveClientActionAuth();
+  const isClientRole =
+    auth.role === "wedding" || auth.role === "privato" || auth.role === "storico";
+  if (auth.role !== "admin" && !isClientRole && !auth.clientSession) {
+    return [];
+  }
+  await hydrateStoreFromCloud({ scopes: ["tickets"] }).catch(() => undefined);
+  const store = getLocalStore();
+  const quote =
+    getQuoteLocal(cleanId) ||
+    (store.quotes || []).find((q: any) => String(q?.id) === cleanId) ||
+    (isSupabasePrimaryEnabled() && !isDemoEntity({ id: cleanId })
+      ? await getQuoteByIdFromSupabase(cleanId).catch(() => null)
+      : null) ||
+    (await findProjectedGCalQuoteById(cleanId).catch(() => null)) ||
+    null;
+  if (!quote) return [];
+  if (!isCallerAuthorizedForQuoteAction(quote, auth)) {
+    return [];
+  }
+  return getServiceTicketsForQuoteLocal(String(quote.id || cleanId));
 }

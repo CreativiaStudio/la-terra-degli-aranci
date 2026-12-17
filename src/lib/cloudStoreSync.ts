@@ -16,12 +16,16 @@ import {
   upsertQuotesToSupabase,
   upsertServiceTicketsToSupabase,
 } from "./supabaseDb";
+import { isDemoEntity } from "./demoRolePlay";
 
 const STORE_VAULT_KEY = "store/data_store.enc.json";
-const HYDRATE_TTL_MS = 120_000;
+const HYDRATE_TTL_MS = 180_000;
 const ERROR_LOG_THROTTLE_MS = 10 * 60_000;
 
+export type CloudHydrateScope = "r2" | "appointments" | "payments" | "tickets" | "extra_quotes";
+
 let lastHydratedAt = 0;
+const scopeHydratedAt: Partial<Record<CloudHydrateScope, number>> = {};
 let hydrateInFlight: Promise<void> | null = null;
 const lastSyncErrorLogAt = new Map<string, number>();
 
@@ -42,49 +46,101 @@ function isCloudSyncDisabled(): boolean {
  * per appuntamenti, incassi, ticket e preventivi extra) con fallback/integrazione
  * sul backup cifrato AES-256-GCM su Cloudflare R2 per contratti/blog/variazioni.
  */
-export async function hydrateStoreFromCloud(options?: { force?: boolean }): Promise<void> {
+export async function hydrateStoreFromCloud(options?: {
+  force?: boolean;
+  scopes?: CloudHydrateScope[];
+}): Promise<void> {
   if (isCloudSyncDisabled()) return;
+  const requestedScopes: CloudHydrateScope[] =
+    Array.isArray(options?.scopes) && options.scopes.length > 0
+      ? options.scopes
+      : ["r2", "appointments", "payments", "tickets", "extra_quotes"];
   const now = Date.now();
-  if (!options?.force && now - lastHydratedAt < HYDRATE_TTL_MS) return;
+  const isFullScope = requestedScopes.length === 5;
+  if (!options?.force) {
+    if (isFullScope && now - lastHydratedAt < HYDRATE_TTL_MS) return;
+    const allFresh = requestedScopes.every(
+      (sc) => now - (scopeHydratedAt[sc] || 0) < HYDRATE_TTL_MS
+    );
+    if (allFresh) return;
+  }
   if (hydrateInFlight) return hydrateInFlight;
+
+  const want = new Set<CloudHydrateScope>(requestedScopes);
+  const needR2 = want.has("r2") && (options?.force || now - (scopeHydratedAt.r2 || 0) >= HYDRATE_TTL_MS);
+  const needAppts =
+    want.has("appointments") &&
+    (options?.force || now - (scopeHydratedAt.appointments || 0) >= HYDRATE_TTL_MS);
+  const needPayments =
+    want.has("payments") && (options?.force || now - (scopeHydratedAt.payments || 0) >= HYDRATE_TTL_MS);
+  const needTickets =
+    want.has("tickets") && (options?.force || now - (scopeHydratedAt.tickets || 0) >= HYDRATE_TTL_MS);
+  const needExtra =
+    want.has("extra_quotes") &&
+    (options?.force || now - (scopeHydratedAt.extra_quotes || 0) >= HYDRATE_TTL_MS);
 
   hydrateInFlight = (async () => {
     try {
-      // 1. Legge backup cifrato R2 (contratti firmati, blog, diari, fallback pre-migrazione)
+      // 1. Legge backup cifrato R2 ($0 egress Supabase) solo se richiesto nello scope
       let cloudStore: Partial<LocalStore> | null = null;
-      try {
-        const res = await executeR2Command<any>(
-          new GetObjectCommand({
-            Bucket: BUCKET_NAME,
-            Key: STORE_VAULT_KEY,
-          })
-        );
-        const body = await res?.Body?.transformToString?.("utf-8");
-        if (body) {
-          cloudStore = decryptVaultJson<Partial<LocalStore>>(JSON.parse(body));
-        }
-      } catch (err: any) {
-        if (!(err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404)) {
-          console.warn("[cloudStoreSync] Avviso idratazione R2:", err?.message || err);
+      if (needR2) {
+        try {
+          const res = await executeR2Command<any>(
+            new GetObjectCommand({
+              Bucket: BUCKET_NAME,
+              Key: STORE_VAULT_KEY,
+            })
+          );
+          const body = await res?.Body?.transformToString?.("utf-8");
+          if (body) {
+            cloudStore = decryptVaultJson<Partial<LocalStore>>(JSON.parse(body));
+          }
+          scopeHydratedAt.r2 = Date.now();
+        } catch (err: any) {
+          if (!(err?.name === "NoSuchKey" || err?.Code === "NoSuchKey" || err?.$metadata?.httpStatusCode === 404)) {
+            console.warn("[cloudStoreSync] Avviso idratazione R2:", err?.message || err);
+          }
         }
       }
 
-      // 2. Legge tabelle operative primarie da Supabase PostgreSQL EU (se attive)
+      // 2. Legge SOLO le tabelle operative Supabase richieste dallo scope
       let sbAppointments = null;
       let sbPayments = null;
       let sbTickets = null;
       let sbExtraQuotes = null;
 
-      if (isSupabasePrimaryEnabled()) {
+      if (isSupabasePrimaryEnabled() && (needAppts || needPayments || needTickets || needExtra)) {
         [sbAppointments, sbPayments, sbTickets, sbExtraQuotes] = await Promise.all([
-          fetchAllAppointmentsFromSupabase().catch(() => null),
-          fetchAllPaymentsFromSupabase().catch(() => null),
-          fetchAllServiceTicketsFromSupabase().catch(() => null),
-          fetchAllExtraQuotesFromSupabase().catch(() => null),
+          needAppts ? fetchAllAppointmentsFromSupabase().catch(() => null) : Promise.resolve(null),
+          needPayments ? fetchAllPaymentsFromSupabase().catch(() => null) : Promise.resolve(null),
+          needTickets ? fetchAllServiceTicketsFromSupabase().catch(() => null) : Promise.resolve(null),
+          needExtra ? fetchAllExtraQuotesFromSupabase().catch(() => null) : Promise.resolve(null),
         ]);
+        const doneAt = Date.now();
+        if (needAppts) scopeHydratedAt.appointments = doneAt;
+        if (needPayments) scopeHydratedAt.payments = doneAt;
+        if (needTickets) scopeHydratedAt.tickets = doneAt;
+        if (needExtra) scopeHydratedAt.extra_quotes = doneAt;
       }
 
       const local = getStore();
+      const mergePreservingDemo = <T = any>(sbArr: T[] | null | undefined, baseArr: T[] | undefined): T[] => {
+        const sbReal = Array.isArray(sbArr) ? sbArr.filter((x) => !isDemoEntity(x)) : [];
+        const baseDemo = Array.isArray(baseArr) ? baseArr.filter((x) => isDemoEntity(x)) : [];
+        const byId = new Map<string, T>();
+        const anon: T[] = [];
+        for (const item of [...sbReal, ...baseDemo]) {
+          const id = String((item as any)?.id || "");
+          if (id) byId.set(id, item);
+          else anon.push(item);
+        }
+        return [...Array.from(byId.values()), ...anon];
+      };
+      const baseAppts = cloudStore && Array.isArray(cloudStore.appointments) ? cloudStore.appointments : local.appointments;
+      const basePayments = cloudStore && Array.isArray(cloudStore.payments) ? cloudStore.payments : local.payments;
+      const baseTickets = cloudStore && Array.isArray(cloudStore.service_tickets) ? cloudStore.service_tickets : local.service_tickets;
+      const baseExtra = cloudStore && Array.isArray(cloudStore.extra_quotes) ? cloudStore.extra_quotes : local.extra_quotes;
+
       const merged: LocalStore = {
         ...local,
         ...(cloudStore && Array.isArray(cloudStore.clients) ? { clients: cloudStore.clients } : {}),
@@ -98,14 +154,21 @@ export async function hydrateStoreFromCloud(options?: { force?: boolean }): Prom
         ...(cloudStore && Array.isArray(cloudStore.service_tickets) ? { service_tickets: cloudStore.service_tickets } : {}),
         ...(cloudStore && Array.isArray(cloudStore.extra_quotes) ? { extra_quotes: cloudStore.extra_quotes } : {}),
         ...(cloudStore && Array.isArray(cloudStore.final_contracts) ? { final_contracts: cloudStore.final_contracts } : {}),
-        // Supabase EU prevale sempre sulle collezioni relazionali quando la tabella dedicata è attiva
-        ...(Array.isArray(sbAppointments) && sbAppointments.length > 0 ? { appointments: sbAppointments } : {}),
-        ...(Array.isArray(sbPayments) && sbPayments.length > 0 ? { payments: sbPayments } : {}),
-        ...(Array.isArray(sbTickets) && sbTickets.length > 0 ? { service_tickets: sbTickets } : {}),
-        ...(Array.isArray(sbExtraQuotes) && sbExtraQuotes.length > 0 ? { extra_quotes: sbExtraQuotes } : {}),
+        ...(Array.isArray(sbAppointments) && sbAppointments.length > 0
+          ? { appointments: mergePreservingDemo(sbAppointments, baseAppts) }
+          : {}),
+        ...(Array.isArray(sbPayments) && sbPayments.length > 0
+          ? { payments: mergePreservingDemo(sbPayments, basePayments) }
+          : {}),
+        ...(Array.isArray(sbTickets) && sbTickets.length > 0
+          ? { service_tickets: mergePreservingDemo(sbTickets, baseTickets) }
+          : {}),
+        ...(Array.isArray(sbExtraQuotes) && sbExtraQuotes.length > 0
+          ? { extra_quotes: mergePreservingDemo(sbExtraQuotes, baseExtra) }
+          : {}),
       };
       saveStore(merged);
-      lastHydratedAt = Date.now();
+      if (isFullScope) lastHydratedAt = Date.now();
     } catch (err: any) {
       console.warn("[cloudStoreSync] Avviso idratazione cloud:", err?.message || err);
     } finally {
@@ -120,32 +183,84 @@ export async function hydrateStoreFromCloud(options?: { force?: boolean }): Prom
  * Persiste le entità relazionali su Supabase PostgreSQL EU (Source of Truth primaria)
  * e aggiorna lo snapshot di backup cifrato AES-256-GCM GDPR su Cloudflare R2.
  */
-export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{ ok: boolean; error?: string }> {
+export async function persistStoreToCloud(
+  storeOverride?: LocalStore,
+  options?: { skipSupabase?: boolean; authoritativeDemoState?: boolean }
+): Promise<{ ok: boolean; error?: string }> {
   if (isCloudSyncDisabled()) return { ok: true };
   try {
-    const store = storeOverride || getStore();
+    // Su istanze cold serverless evita che persistStoreToCloud sovrascriva lo snapshot R2
+    // prima che i contratti/diari/modifiche siano stati idratati dal vault.
+    let store = storeOverride || getStore();
+    if (!storeOverride && !scopeHydratedAt.r2) {
+      try {
+        const res = await executeR2Command<any>(
+          new GetObjectCommand({ Bucket: BUCKET_NAME, Key: STORE_VAULT_KEY })
+        );
+        const body = await res?.Body?.transformToString?.("utf-8");
+        const cloudStore = body ? decryptVaultJson<Partial<LocalStore>>(JSON.parse(body)) : null;
+        if (cloudStore) {
+          const mergeById = (cloudArr: any[] = [], localArr: any[] = []) => {
+            const byId = new Map<string, any>();
+            for (const item of cloudArr) {
+              if (options?.authoritativeDemoState && isDemoEntity(item)) continue;
+              if (item?.id) byId.set(String(item.id), item);
+            }
+            const anon: any[] = [];
+            for (const item of localArr) {
+              if (item?.id) byId.set(String(item.id), item);
+              else if (item) anon.push(item);
+            }
+            return [...Array.from(byId.values()), ...anon];
+          };
+          store = {
+            ...store,
+            clients: mergeById(cloudStore.clients, store.clients),
+            quotes: mergeById(cloudStore.quotes, store.quotes),
+            signed_contracts: mergeById(cloudStore.signed_contracts, store.signed_contracts),
+            wedding_diaries: mergeById(cloudStore.wedding_diaries, store.wedding_diaries),
+            quote_changes: mergeById(cloudStore.quote_changes, store.quote_changes),
+            blog_posts: mergeById(cloudStore.blog_posts, store.blog_posts),
+            service_tickets: mergeById(cloudStore.service_tickets, store.service_tickets),
+            final_contracts: mergeById(cloudStore.final_contracts, store.final_contracts),
+          };
+          saveStore(store);
+        }
+        scopeHydratedAt.r2 = Date.now();
+      } catch {
+        // se R2 assente o vuoto, prosegue con lo store corrente
+      }
+    }
 
     // 1. Scrittura Primaria su Supabase PostgreSQL EU in ordine FK-safe (clients -> quotes -> figlie)
-    if (isSupabasePrimaryEnabled()) {
+    // Isolamento tassativo is_demo: nessuna entità demo deve mai essere scritta su Supabase PostgreSQL EU.
+    if (isSupabasePrimaryEnabled() && !options?.skipSupabase) {
       try {
-        if (Array.isArray(store.clients) && store.clients.length > 0) {
-          await upsertClientsToSupabase(store.clients);
+        const realClients = (store.clients || []).filter((c: any) => !isDemoEntity(c));
+        const realQuotes = (store.quotes || []).filter((q: any) => !isDemoEntity(q));
+        const realAppointments = (store.appointments || []).filter((a: any) => !isDemoEntity(a));
+        const realPayments = (store.payments || []).filter((p: any) => !isDemoEntity(p));
+        const realTickets = (store.service_tickets || []).filter((t: any) => !isDemoEntity(t));
+        const realExtraQuotes = (store.extra_quotes || []).filter((eq: any) => !isDemoEntity(eq));
+
+        if (realClients.length > 0) {
+          await upsertClientsToSupabase(realClients);
         }
-        if (Array.isArray(store.quotes) && store.quotes.length > 0) {
-          await upsertQuotesToSupabase(store.quotes);
+        if (realQuotes.length > 0) {
+          await upsertQuotesToSupabase(realQuotes);
         }
         await Promise.all([
-          Array.isArray(store.appointments) && store.appointments.length > 0
-            ? upsertAppointmentsToSupabase(store.appointments)
+          realAppointments.length > 0
+            ? upsertAppointmentsToSupabase(realAppointments)
             : Promise.resolve(),
-          Array.isArray(store.payments) && store.payments.length > 0
-            ? upsertPaymentsToSupabase(store.payments)
+          realPayments.length > 0
+            ? upsertPaymentsToSupabase(realPayments)
             : Promise.resolve(),
-          Array.isArray(store.service_tickets) && store.service_tickets.length > 0
-            ? upsertServiceTicketsToSupabase(store.service_tickets)
+          realTickets.length > 0
+            ? upsertServiceTicketsToSupabase(realTickets)
             : Promise.resolve(),
-          Array.isArray(store.extra_quotes) && store.extra_quotes.length > 0
-            ? upsertExtraQuotesToSupabase(store.extra_quotes)
+          realExtraQuotes.length > 0
+            ? upsertExtraQuotesToSupabase(realExtraQuotes)
             : Promise.resolve(),
         ]);
       } catch (sbErr: any) {
@@ -196,7 +311,9 @@ export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{
         CacheControl: "no-store",
       })
     );
-    lastHydratedAt = Date.now();
+    const now = Date.now();
+    lastHydratedAt = now;
+    scopeHydratedAt.r2 = now;
     return { ok: true };
   } catch (err: any) {
     console.warn("[cloudStoreSync] Avviso salvataggio cloud:", err?.message || err);
@@ -207,4 +324,7 @@ export async function persistStoreToCloud(storeOverride?: LocalStore): Promise<{
 
 export function invalidateCloudStoreHydration(): void {
   lastHydratedAt = 0;
+  for (const key of Object.keys(scopeHydratedAt) as CloudHydrateScope[]) {
+    delete scopeHydratedAt[key];
+  }
 }

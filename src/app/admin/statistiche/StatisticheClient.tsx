@@ -628,8 +628,8 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                   style={{ width: "100%", padding: "0.45rem 0.6rem", borderRadius: "8px", border: "1px solid #cbd5e1", fontSize: "0.84rem", background: "#fff" }}
                 >
                   <option value="all">Confermati + Opzioni</option>
-                  <option value="confermato">✓ Solo Confermati</option>
-                  <option value="opzione_verbale">? Solo Opzioni Verbali</option>
+                  <option value="confermato">✓ Solo Confermati (incl. ? senza acconto)</option>
+                  <option value="opzione_verbale">⏳ Solo Opzioni</option>
                 </select>
               </div>
               <div>
@@ -861,13 +861,31 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                               fontWeight: 800,
                               padding: "0.22rem 0.55rem",
                               borderRadius: "999px",
-                              background: e.isVerbalOption ? "#fffbeb" : "#f0fdf4",
-                              color: e.isVerbalOption ? "#b45f0c" : "#166534",
-                              border: `1px solid ${e.isVerbalOption ? "#fde68a" : "#bbf7d0"}`,
+                              background: e.isVerbalOption
+                                ? "#fffbeb"
+                                : e.isUnpaidConfirmation
+                                  ? "#fff7ed"
+                                  : "#f0fdf4",
+                              color: e.isVerbalOption
+                                ? "#b45f0c"
+                                : e.isUnpaidConfirmation
+                                  ? "#9a3412"
+                                  : "#166534",
+                              border: `1px solid ${
+                                e.isVerbalOption
+                                  ? "#fde68a"
+                                  : e.isUnpaidConfirmation
+                                    ? "#fdba74"
+                                    : "#bbf7d0"
+                              }`,
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {e.isVerbalOption ? "? Opzione" : "✓ Confermato"}
+                            {e.isVerbalOption
+                              ? "⏳ Opzione"
+                              : e.isUnpaidConfirmation
+                                ? "✓ Confermato (?)"
+                                : "✓ Confermato"}
                           </span>
                         </td>
                         <td style={{ padding: "0.75rem 0.7rem", textAlign: "right", whiteSpace: "nowrap" }}>
@@ -1289,7 +1307,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.86rem", marginBottom: "0.3rem" }}>
                     <strong style={{ color: "#1e1b18" }}>{sp.label}</strong>
                     <span style={{ color: "#475569" }}>
-                      <strong>{sp.count}</strong> ({sp.pct}%) · ✓{sp.confermati} ?{sp.opzioni}
+                      <strong>{sp.count}</strong> ({sp.pct}%) · ✓{sp.confermati} ⏳{sp.opzioni}
                     </span>
                   </div>
                   <div style={{ height: "9px", background: "#f1f5f9", borderRadius: "999px", overflow: "hidden" }}>

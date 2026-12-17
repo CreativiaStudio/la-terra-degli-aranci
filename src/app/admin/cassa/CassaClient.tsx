@@ -3,6 +3,7 @@
 import React, { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { formatEuro } from "@/lib/contractPayments";
+import { computeCassaGlobalBreakdown } from "@/lib/cassaTotals";
 import { recordPaymentAction } from "./paymentActions";
 
 /* ------------------------------------------------------------------ */
@@ -403,107 +404,11 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
     };
   }, [selectedEvent, payments]);
 
-  // Calcolo analitico globale (tutti gli eventi dell'azienda)
-  const ripartizioneGlobale = useMemo(() => {
-    const validPays = payments.filter((p) => p.stato === "valido");
-
-    let ssOffSp = 0;
-    let iovOffSp = 0;
-    for (const ev of eventi) {
-      ssOffSp += ev.spettanza.santo_stefano;
-      iovOffSp += ev.spettanza.iovino;
-    }
-    const totOffSp = ssOffSp + iovOffSp;
-
-    const ssOffInc = validPays
-      .filter((p) => p.incassato_da === "santo_stefano" && isOfficialPayment(p))
-      .reduce((sum, p) => sum + p.importo_cents, 0);
-    const iovOffInc = validPays
-      .filter((p) => p.incassato_da === "iovino" && isOfficialPayment(p))
-      .reduce((sum, p) => sum + p.importo_cents, 0);
-    const totOffInc = ssOffInc + iovOffInc;
-
-    const ssOffRes = Math.max(0, ssOffSp - ssOffInc);
-    const iovOffRes = Math.max(0, iovOffSp - iovOffInc);
-    const totOffRes = Math.max(0, totOffSp - totOffInc);
-
-    let ssExtSp = 0;
-    let iovExtSp = 0;
-    for (const ev of eventi) {
-      const eq = ev.extra_quote;
-      const eqSS = eq?.totale_santo_stefano ? Math.round(eq.totale_santo_stefano * 100) : 0;
-      const eqIov = eq?.totale_iovino ? Math.round(eq.totale_iovino * 100) : 0;
-      ssExtSp += eqSS;
-      iovExtSp += eqIov;
-    }
-
-    const ssExtInc = validPays
-      .filter((p) => p.incassato_da === "santo_stefano" && isExtraPayment(p))
-      .reduce((sum, p) => sum + p.importo_cents, 0);
-    const iovExtInc = validPays
-      .filter((p) => p.incassato_da === "iovino" && isExtraPayment(p))
-      .reduce((sum, p) => sum + p.importo_cents, 0);
-    const totExtInc = ssExtInc + iovExtInc;
-
-    ssExtSp = Math.max(ssExtSp, ssExtInc);
-    iovExtSp = Math.max(iovExtSp, iovExtInc);
-    const totExtSp = ssExtSp + iovExtSp;
-
-    const ssExtRes = Math.max(0, ssExtSp - ssExtInc);
-    const iovExtRes = Math.max(0, iovExtSp - iovExtInc);
-    const totExtRes = Math.max(0, totExtSp - totExtInc);
-
-    const ssTotSp = ssOffSp + ssExtSp;
-    const iovTotSp = iovOffSp + iovExtSp;
-    const totGlobaleSp = totOffSp + totExtSp;
-
-    const ssTotInc = ssOffInc + ssExtInc;
-    const iovTotInc = iovOffInc + iovExtInc;
-    const totGlobaleInc = totOffInc + totExtInc;
-
-    const ssTotRes = ssOffRes + ssExtRes;
-    const iovTotRes = iovOffRes + iovExtRes;
-    const totGlobaleRes = totOffRes + totExtRes;
-
-    const deltaOffSS = ssOffInc - ssOffSp;
-    const conguaglioUfficiale =
-      deltaOffSS > 0
-        ? { da: "santo_stefano" as const, a: "iovino" as const, importo_cents: deltaOffSS }
-        : deltaOffSS < 0
-        ? { da: "iovino" as const, a: "santo_stefano" as const, importo_cents: Math.abs(deltaOffSS) }
-        : null;
-
-    const deltaExtSS = ssExtInc - ssExtSp;
-    const conguaglioExtra =
-      deltaExtSS > 0
-        ? { da: "santo_stefano" as const, a: "iovino" as const, importo_cents: deltaExtSS }
-        : deltaExtSS < 0
-        ? { da: "iovino" as const, a: "santo_stefano" as const, importo_cents: Math.abs(deltaExtSS) }
-        : null;
-
-    const deltaNettoSS = ssTotInc - ssTotSp;
-    const conguaglioNetto =
-      deltaNettoSS > 0
-        ? { da: "santo_stefano" as const, a: "iovino" as const, importo_cents: deltaNettoSS }
-        : deltaNettoSS < 0
-        ? { da: "iovino" as const, a: "santo_stefano" as const, importo_cents: Math.abs(deltaNettoSS) }
-        : null;
-
-    return {
-      ssOffSp, iovOffSp, totOffSp,
-      ssOffInc, iovOffInc, totOffInc,
-      ssOffRes, iovOffRes, totOffRes,
-      ssExtSp, iovExtSp, totExtSp,
-      ssExtInc, iovExtInc, totExtInc,
-      ssExtRes, iovExtRes, totExtRes,
-      ssTotSp, iovTotSp, totGlobaleSp,
-      ssTotInc, iovTotInc, totGlobaleInc,
-      ssTotRes, iovTotRes, totGlobaleRes,
-      conguaglioUfficiale,
-      conguaglioExtra,
-      conguaglioNetto,
-    };
-  }, [eventi, payments]);
+  // Calcolo analitico globale (tutti gli eventi reali dell'azienda, is_demo esclusi)
+  const ripartizioneGlobale = useMemo(
+    () => computeCassaGlobalBreakdown(eventi, payments),
+    [eventi, payments]
+  );
 
   const selectEvento = (id: string) => {
     setSelectedEventId(id);
@@ -516,12 +421,12 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
   const [incassoOpen, setIncassoOpen] = useState(false);
 
   const officialPayments = useMemo(
-    () => payments.filter((p) => isOfficialPayment(p)),
+    () => payments.filter((p) => !p.is_demo && isOfficialPayment(p)),
     [payments]
   );
 
   const extraPayments = useMemo(
-    () => payments.filter((p) => isExtraPayment(p)),
+    () => payments.filter((p) => !p.is_demo && isExtraPayment(p)),
     [payments]
   );
 
@@ -653,6 +558,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
   const scadenze = useMemo(() => {
     const list: Array<{ evento: CassaEventoRow; rata: CassaRateRow }> = [];
     for (const ev of eventi) {
+      if (ev.is_demo) continue;
       for (const rata of ev.rate) {
         if (rata.stato !== "saldata") list.push({ evento: ev, rata });
       }
@@ -680,6 +586,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
     ];
     const lines = [header];
     for (const ev of eventi) {
+      if (ev.is_demo) continue;
       lines.push([
         ev.sposi,
         ev.data_evento || "",
@@ -1937,7 +1844,7 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
 
               {/* Rendicontazione Globale Ufficiale */}
               {(() => {
-                const validOfficialPayments = payments.filter((p) => p.stato === "valido" && isOfficialPayment(p));
+                const validOfficialPayments = payments.filter((p) => !p.is_demo && p.stato === "valido" && isOfficialPayment(p));
                 const ssOfficial = validOfficialPayments
                   .filter((p) => p.incassato_da === "santo_stefano")
                   .reduce((sum, p) => sum + p.importo_cents, 0);

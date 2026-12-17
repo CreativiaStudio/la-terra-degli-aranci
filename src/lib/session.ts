@@ -133,3 +133,38 @@ export async function verifySessionToken(
     return null;
   }
 }
+
+/** Verifica credenziali HTTP Basic Auth amministratore in modo condiviso tra middleware e API route. */
+export function checkBasicAuthAdminHeader(basicAuthHeader: string | null): {
+  provided: boolean;
+  validAdmin: boolean;
+} {
+  if (!basicAuthHeader || !basicAuthHeader.startsWith('Basic ')) {
+    return { provided: false, validAdmin: false };
+  }
+  try {
+    const authValue = basicAuthHeader.split(' ')[1];
+    const [user, pwd] = atob(authValue).split(':');
+    const expectedUser = process.env.ADMIN_USERNAME || 'admin';
+    const expectedPwd = process.env.ADMIN_PASSWORD || 'Roberto2026!';
+    return {
+      provided: true,
+      validAdmin: user === expectedUser && pwd === expectedPwd,
+    };
+  } catch {
+    return { provided: true, validAdmin: false };
+  }
+}
+
+/** Risolve il ruolo staff autenticato lato server da cookie HMAC o Basic Auth admin. */
+export async function resolveStaffRoleFromRequest(req: {
+  cookies: { get(name: string): { value: string } | undefined };
+  headers: { get(name: string): string | null };
+}): Promise<UserRole | null> {
+  const basic = checkBasicAuthAdminHeader(req.headers.get('authorization'));
+  if (basic.validAdmin) return 'admin';
+  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  if (!token) return null;
+  const session = await verifySessionToken(token);
+  return session?.role || null;
+}

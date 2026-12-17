@@ -20,10 +20,11 @@ export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
 export default async function PlannerPage() {
-  await hydrateStoreFromCloud();
+  await hydrateStoreFromCloud({ scopes: ["r2", "tickets", "extra_quotes"] });
   const diaries = getAllWeddingDiariesLocal();
+  const apptWindowStart = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
   const [appointments, quotesBase, supabaseClients, openDayData, gcalClientsData, plannerNotesMap] = await Promise.all([
-    getMergedRealAppointments(getAllAppointmentsLocal()),
+    getMergedRealAppointments(getAllAppointmentsLocal(), { windowStartIso: apptWindowStart }),
     getQuotesFast().catch(() => []),
     getClientsFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),

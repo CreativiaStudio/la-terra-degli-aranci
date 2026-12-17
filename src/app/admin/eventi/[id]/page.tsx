@@ -3,9 +3,15 @@ import { getQuotesFast } from "@/lib/dataHelper";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { findProjectedGCalQuoteById, getMergedRealQuotes } from "@/lib/gcalProjection";
 import {
+  collectPaymentsForEvent,
+  isQuestionMarkUnpaidEvent,
+  mergePaymentsDeduplicated,
+} from "@/lib/gcalSmartParser";
+import { fetchPaymentsForQuoteIdsFromSupabase } from "@/lib/supabaseDb";
+import {
+  getAllPaymentsLocal,
   getAllQuotesLocal,
   getLocalStore,
-  getPaymentsForQuoteLocal,
   getQuoteChangesForQuoteLocal,
   getQuoteLocal,
   getServiceTicketsForQuoteLocal,
@@ -15,8 +21,10 @@ import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import { isGCalWriteEnabled } from "@/lib/calendarSyncEngine";
 import { getGCalAuthCloud } from "@/lib/gcalCloudStore";
+import { getQuoteChangesHistory } from "@/app/preventivi/modifica/actions";
 import { buildGoogleCalendarEventUrl } from "@/lib/gcalUrl";
 import { getPlannerNotesMapServer, type PlannerNotesMap } from "@/app/planner/actions";
+import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
 import {
   getCoccolaLogsForQuoteServer,
   getCoccolaCustomTextsForQuoteServer,
@@ -93,7 +101,7 @@ export default async function EventRegiaPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ tab?: string }>;
 }) {
-  await hydrateStoreFromCloud();
+  await hydrateStoreFromCloud({ scopes: ["r2", "tickets"] });
   const { id } = await params;
   const { tab } = await searchParams;
   const validTabs = ["panoramica", "servizi", "ticket", "cassa", "diario", "ospiti"];
@@ -117,23 +125,42 @@ export default async function EventRegiaPage({
   const fullId = String(quote.id || "").toLowerCase();
   const shortId = fullId.slice(0, 8);
 
-  const matchesQuote = (record: any): boolean => {
-    const qid = String(record?.quote_id || record?.preventivo || record?.quoteId || "").toLowerCase();
-    if (!qid) return false;
-    return qid === fullId || fullId.startsWith(qid) || qid.startsWith(fullId) || qid.startsWith(shortId);
-  };
+  const matchesQuote = (record: any): boolean =>
+    matchesContractRecordForQuote(record, fullId);
 
   const signedContracts = (store.signed_contracts || []).filter(Boolean);
   const finalContracts = (store.final_contracts || []).filter(Boolean);
   const signedRecord = signedContracts.find(matchesQuote) || null;
   const finalRecord = finalContracts.find(matchesQuote) || null;
 
-  const isSigned = quote.status === "firmato" || Boolean(signedRecord);
+  const statusLower = String(quote.status || "").trim().toLowerCase();
+  const isTerminalQuote =
+    statusLower === "annullato" ||
+    statusLower === "archiviato" ||
+    statusLower === "rifiutato" ||
+    statusLower === "opzione_convertita";
+  const isUnpaidQ = !isTerminalQuote && isQuestionMarkUnpaidEvent(quote);
+  const isSigned =
+    !isTerminalQuote && (statusLower === "firmato" || Boolean(signedRecord) || isUnpaidQ);
   const contractPdfUrl =
     signedRecord?.pdf_url || finalRecord?.pdf_url || finalRecord?.contract_pdf_url || null;
 
-  const payments = getPaymentsForQuoteLocal(quote.id);
-  const changes = getQuoteChangesForQuoteLocal(quote.id);
+  const candidatePaymentIds = [
+    quote.id,
+    (quote as any).gcal_id,
+    (quote as any).gcal_id ? `gcal-ev-${(quote as any).gcal_id}` : null,
+    (quote as any).tda_entity_id,
+  ];
+  const sbPayments = await fetchPaymentsForQuoteIdsFromSupabase(
+    candidatePaymentIds.filter((v): v is string => Boolean(v))
+  ).catch(() => null);
+  const allMergedPayments = mergePaymentsDeduplicated(getAllPaymentsLocal(), sbPayments);
+  const payments = collectPaymentsForEvent(allMergedPayments, candidatePaymentIds);
+  const hasValidPayment = payments.some(
+    (p: any) => p && p.stato !== "annullato" && Number(p.importo_cents) > 0
+  );
+  const awaitingDeposit = isUnpaidQ && !hasValidPayment;
+  const changes = await getQuoteChangesHistory(quote.id).catch(() => getQuoteChangesForQuoteLocal(quote.id));
   const tickets = getServiceTicketsForQuoteLocal(quote.id);
   const confirmedChanges = changes.filter((c: any) => c.status === "confermato");
   const pendingChanges = changes.filter((c: any) => c.status === "pending");
@@ -199,6 +226,7 @@ export default async function EventRegiaPage({
       conflictQuotes={conflictQuotes}
       contractPdfUrl={contractPdfUrl}
       isSigned={isSigned}
+      awaitingDeposit={awaitingDeposit}
       hasPendingOption={hasPendingOption}
       initialTab={initialTab}
       plannerNoteEntry={plannerNoteEntry}

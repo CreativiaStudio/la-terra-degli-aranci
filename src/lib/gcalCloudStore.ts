@@ -65,6 +65,9 @@ export interface GCalCloudSyncState {
   syncLinks: Record<string, GCalSyncLink>;
   anomalies: GCalSyncAnomaly[];
   syncWindowMinIso?: string;
+  syncTokens?: Record<string, string>;
+  syncCursors?: Record<string, string>;
+  crystallizedBeforeDate?: string;
   manualOverrides?: Record<string, ManualEventOverride>;
 }
 
@@ -378,6 +381,15 @@ async function readGCalSyncStateUnlocked(): Promise<GCalCloudSyncState> {
           : {},
       anomalies: Array.isArray(cloudState.anomalies) ? cloudState.anomalies : [],
       ...(cloudState.syncWindowMinIso ? { syncWindowMinIso: cloudState.syncWindowMinIso } : {}),
+      ...(cloudState.syncTokens && typeof cloudState.syncTokens === "object"
+        ? { syncTokens: cloudState.syncTokens }
+        : {}),
+      ...(cloudState.syncCursors && typeof cloudState.syncCursors === "object"
+        ? { syncCursors: cloudState.syncCursors }
+        : {}),
+      ...(cloudState.crystallizedBeforeDate
+        ? { crystallizedBeforeDate: cloudState.crystallizedBeforeDate }
+        : {}),
       ...(cloudState.manualOverrides && typeof cloudState.manualOverrides === "object"
         ? { manualOverrides: cloudState.manualOverrides }
         : {}),
@@ -388,7 +400,9 @@ async function readGCalSyncStateUnlocked(): Promise<GCalCloudSyncState> {
   return buildStateFromLocal();
 }
 
-async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<void> {
+async function writeGCalSyncStateUnlocked(
+  state: GCalCloudSyncState
+): Promise<{ supabaseOk: boolean; supabaseErrors: string[] }> {
   const normalized: GCalCloudSyncState = {
     version: 1,
     updatedAt: new Date().toISOString(),
@@ -397,16 +411,25 @@ async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<vo
     syncLinks: state.syncLinks || {},
     anomalies: Array.isArray(state.anomalies) ? state.anomalies : [],
     ...(state.syncWindowMinIso ? { syncWindowMinIso: state.syncWindowMinIso } : {}),
+    ...(state.syncTokens && typeof state.syncTokens === "object" ? { syncTokens: state.syncTokens } : {}),
+    ...(state.syncCursors && typeof state.syncCursors === "object"
+      ? { syncCursors: state.syncCursors }
+      : {}),
+    ...(state.crystallizedBeforeDate ? { crystallizedBeforeDate: state.crystallizedBeforeDate } : {}),
     ...(state.manualOverrides && typeof state.manualOverrides === "object"
       ? { manualOverrides: state.manualOverrides }
       : {}),
   };
+  let supabaseOk = true;
+  let supabaseErrors: string[] = [];
   mirrorStateToLocal(normalized);
   if (!isLocalOnlyMode()) {
     // 1. Scrittura Primaria ACID su Supabase PostgreSQL EU (clienti -> eventi/quotes -> appuntamenti -> gcal_events)
     if (isSupabasePrimaryEnabled()) {
       try {
         const sbReport = await syncGCalStateToSupabase(normalized);
+        supabaseOk = Boolean(sbReport.ok);
+        supabaseErrors = Array.isArray(sbReport.errors) ? [...sbReport.errors] : [];
         if (!sbReport.ok && sbReport.errors.length > 0) {
           const snippet = sbReport.errors.slice(0, 3).join(" | ");
           console.warn("[gcalCloudStore] Avvisi parziali sync Supabase:", snippet);
@@ -423,6 +446,8 @@ async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<vo
             .catch(() => undefined);
         }
       } catch (err: any) {
+        supabaseOk = false;
+        supabaseErrors = [err?.message || "errore_sync_supabase"];
         console.warn("[gcalCloudStore] Avviso scrittura primaria Supabase:", err?.message || err);
         void import("./blackbox")
           .then(({ logError }) =>
@@ -435,6 +460,7 @@ async function writeGCalSyncStateUnlocked(state: GCalCloudSyncState): Promise<vo
     await writeEncryptedToR2(GCAL_STATE_KEY, normalized);
     cachedGCalStateCloud = { data: normalized, ts: Date.now() };
   }
+  return { supabaseOk, supabaseErrors };
 }
 
 /** Legge stato di sincronizzazione Google Calendar (eventi, clienti, link, anomalie) con cache 60s + deduplica concorrente. */
@@ -469,16 +495,105 @@ export async function saveGCalSyncStateCloud(state: GCalCloudSyncState): Promise
   });
 }
 
-/** Esegue una mutazione atomica protetta da mutex sullo stato cloud di sincronizzazione. */
-export async function mutateGCalSyncStateCloud<T>(
+/** Esegue una mutazione atomica protetta da mutex sullo stato cloud, esponendo anche l'esito Supabase ACID. */
+export async function mutateGCalSyncStateCloudWithReport<T>(
   fn: (state: GCalCloudSyncState) => Promise<T> | T
-): Promise<T> {
+): Promise<{ result: T; supabaseOk: boolean; supabaseErrors: string[] }> {
   return stateMutex.runExclusive(async () => {
     cachedGCalStateCloud = null;
     const state = await readGCalSyncStateUnlocked();
     const result = await fn(state);
-    await writeGCalSyncStateUnlocked(state);
-    return result;
+    const report = await writeGCalSyncStateUnlocked(state);
+    return { result, supabaseOk: report.supabaseOk, supabaseErrors: report.supabaseErrors };
+  });
+}
+
+/** Esegue una mutazione atomica protetta da mutex sullo stato cloud di sincronizzazione. */
+export async function mutateGCalSyncStateCloud<T>(
+  fn: (state: GCalCloudSyncState) => Promise<T> | T
+): Promise<T> {
+  const out = await mutateGCalSyncStateCloudWithReport(fn);
+  return out.result;
+}
+
+/**
+ * Aggiorna in modo incrementale lo specchio locale e il backup cifrato R2 (`gcal/sync_state.enc.json`, $0 egress)
+ * applicando solo il delta di eventi/clienti/cancellazioni già persistiti su Supabase, senza riscaricare tabelle.
+ */
+export async function patchGCalStateMirrorLocalAndR2(delta: {
+  upsertedEvents: GoogleCalendarEvent[];
+  upsertedClients: any[];
+  deletedGcalIds: string[];
+  syncLinks?: Record<string, GCalSyncLink>;
+  anomalies?: GCalSyncAnomaly[];
+  syncTokens?: Record<string, string>;
+  syncCursors?: Record<string, string>;
+  crystallizedBeforeDate?: string;
+}): Promise<GCalCloudSyncState> {
+  return stateMutex.runExclusive(async () => {
+    const baseState = cachedGCalStateCloud?.data
+      ? { ...cachedGCalStateCloud.data }
+      : isLocalOnlyMode()
+        ? buildStateFromLocal()
+        : (await readEncryptedFromR2<GCalCloudSyncState>(GCAL_STATE_KEY)) || buildStateFromLocal();
+
+    const deletedSet = new Set(
+      (delta.deletedGcalIds || []).map((id) => String(id || "").trim()).filter(Boolean)
+    );
+
+    const eventsMap = new Map<string, GoogleCalendarEvent>();
+    for (const ev of baseState.events || []) {
+      if (!ev) continue;
+      const gid = String(ev.gcal_id || ev.id || "").trim();
+      if (gid) eventsMap.set(gid, ev);
+    }
+    for (const ev of delta.upsertedEvents || []) {
+      if (!ev) continue;
+      const gid = String(ev.gcal_id || ev.id || "").trim();
+      if (gid) eventsMap.set(gid, ev);
+    }
+    for (const delId of deletedSet) {
+      eventsMap.delete(delId);
+    }
+
+    const clientsMap = new Map<string, any>();
+    for (const c of baseState.clients || []) {
+      if (c?.id) clientsMap.set(String(c.id), c);
+    }
+    for (const c of delta.upsertedClients || []) {
+      if (!c?.id) continue;
+      const prev = clientsMap.get(String(c.id));
+      clientsMap.set(String(c.id), prev ? { ...prev, ...c } : c);
+    }
+
+    const nextState: GCalCloudSyncState = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      events: Array.from(eventsMap.values()).sort((a, b) =>
+        String(a.start || "").localeCompare(String(b.start || ""))
+      ),
+      clients: Array.from(clientsMap.values()),
+      syncLinks: delta.syncLinks || baseState.syncLinks || {},
+      anomalies: delta.anomalies || baseState.anomalies || [],
+      ...(baseState.syncWindowMinIso ? { syncWindowMinIso: baseState.syncWindowMinIso } : {}),
+      ...(delta.syncTokens || baseState.syncTokens
+        ? { syncTokens: { ...(baseState.syncTokens || {}), ...(delta.syncTokens || {}) } }
+        : {}),
+      ...(delta.syncCursors || baseState.syncCursors
+        ? { syncCursors: { ...(baseState.syncCursors || {}), ...(delta.syncCursors || {}) } }
+        : {}),
+      ...(delta.crystallizedBeforeDate || baseState.crystallizedBeforeDate
+        ? { crystallizedBeforeDate: delta.crystallizedBeforeDate || baseState.crystallizedBeforeDate }
+        : {}),
+      ...(baseState.manualOverrides ? { manualOverrides: baseState.manualOverrides } : {}),
+    };
+
+    mirrorStateToLocal(nextState);
+    if (!isLocalOnlyMode()) {
+      await writeEncryptedToR2(GCAL_STATE_KEY, nextState).catch(() => undefined);
+    }
+    cachedGCalStateCloud = { data: nextState, ts: Date.now() };
+    return nextState;
   });
 }
 

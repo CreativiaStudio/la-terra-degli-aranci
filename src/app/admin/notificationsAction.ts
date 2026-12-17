@@ -21,8 +21,9 @@ import { computeDiaryProgress } from "@/app/cliente/components/weddingDiaryField
 import { createDiaryShareToken } from "@/lib/magicLinkAuth";
 import { formatEuro } from "@/lib/contractPayments";
 import { getServiceSupabase } from "@/lib/supabase";
-import { fetchAllPaymentsFromSupabase, isSupabasePrimaryEnabled } from "@/lib/supabaseDb";
+import { fetchPaymentsForQuoteIdsFromSupabase, isSupabasePrimaryEnabled } from "@/lib/supabaseDb";
 import type { Payment } from "@/lib/eventLedger";
+import { addSafeContractKey, isQuoteIdMatch } from "@/lib/demoRolePlay";
 import {
   buildOptionExpiryNotifications,
   type OptionAlertGCalInput,
@@ -102,7 +103,7 @@ async function getCachedLiveOptionAlertInputs(todayIso: string) {
           .select(
             "id,gcal_id,client_id,summary,start_at,is_verbal_confirmation,is_option_deadline,client_nome,client_cognome,client_telefono,location,gcal_updated_at,imported_at"
           )
-          .or("is_verbal_confirmation.eq.true,is_option_deadline.eq.true")
+          .eq("is_option_deadline", true)
           .gte("start_at", minus61Iso),
         sb
           .from("quotes")
@@ -147,7 +148,7 @@ async function getCachedLivePaymentAlertInputs(): Promise<LivePaymentAlertInputs
   paymentAlertsInFlight = (async () => {
     try {
       const sb = getServiceSupabase();
-      const [pricedRes, sbPayments, changesRes] = await Promise.all([
+      const [pricedRes, changesRes] = await Promise.all([
         sb
           .from("quotes")
           .select(
@@ -155,7 +156,6 @@ async function getCachedLivePaymentAlertInputs(): Promise<LivePaymentAlertInputs
           )
           .or("prezzo.gt.0,totale_calcolato.gt.0,importo_caparra.gt.0,importo_secondo_acconto.gt.0")
           .limit(500),
-        fetchAllPaymentsFromSupabase().catch(() => null),
         sb
           .from("quote_changes")
           .select("id,quote_id,status,totale_before,totale_after,created_at,confirmed_at")
@@ -164,8 +164,16 @@ async function getCachedLivePaymentAlertInputs(): Promise<LivePaymentAlertInputs
       ]);
 
       const pricedQuotes = Array.isArray(pricedRes.data) ? (pricedRes.data as PaymentAlertQuoteLike[]) : [];
-      const payments = Array.isArray(sbPayments) ? sbPayments : [];
       const quoteChanges = Array.isArray(changesRes.data) ? changesRes.data : [];
+
+      const pricedQuoteIds = Array.from(
+        new Set(
+          [
+            ...pricedQuotes.map((q) => String(q.id || "").trim()),
+            ...quoteChanges.map((ch: any) => String(ch?.quote_id || "").trim()),
+          ].filter(Boolean)
+        )
+      );
 
       const clientIds = Array.from(
         new Set(
@@ -175,19 +183,27 @@ async function getCachedLivePaymentAlertInputs(): Promise<LivePaymentAlertInputs
         )
       );
 
-      const clientsById = new Map<string, any>();
-      if (clientIds.length > 0) {
-        for (let i = 0; i < clientIds.length; i += 200) {
-          const chunk = clientIds.slice(i, i + 200);
-          const { data: cRows } = await sb
-            .from("clients")
-            .select("id,nome,cognome,ragione_sociale,telefono")
-            .in("id", chunk);
-          for (const c of cRows || []) {
-            if (c?.id) clientsById.set(String(c.id), c);
+      const [sbPayments, clientsById] = await Promise.all([
+        fetchPaymentsForQuoteIdsFromSupabase(pricedQuoteIds).catch(() => null),
+        (async () => {
+          const map = new Map<string, any>();
+          if (clientIds.length > 0) {
+            for (let i = 0; i < clientIds.length; i += 200) {
+              const chunk = clientIds.slice(i, i + 200);
+              const { data: cRows } = await sb
+                .from("clients")
+                .select("id,nome,cognome,ragione_sociale,telefono")
+                .in("id", chunk);
+              for (const c of cRows || []) {
+                if (c?.id) map.set(String(c.id), c);
+              }
+            }
           }
-        }
-      }
+          return map;
+        })(),
+      ]);
+
+      const payments = Array.isArray(sbPayments) ? sbPayments : [];
 
       const data: LivePaymentAlertInputs = {
         quotes: pricedQuotes,
@@ -278,11 +294,7 @@ function resolveQuoteName(store: LocalStore, quoteId: string, fallback = "Client
   const search = String(quoteId || "").trim().toLowerCase();
   if (!search) return fallback;
 
-  const quote = getQuotes(store).find((q) => {
-    const id = String(q?.id || "").trim().toLowerCase();
-    if (!id) return false;
-    return id === search || id.startsWith(search) || search.startsWith(id);
-  });
+  const quote = getQuotes(store).find((q) => isQuoteIdMatch(q?.id, search));
 
   const client =
     quote?.clients ||
@@ -368,7 +380,7 @@ function resolveDiaryLink(store: LocalStore, diary: any): string {
 export async function getAdminNotificationsAction(): Promise<AdminNotification[]> {
   const todayIso = new Date().toISOString().slice(0, 10);
   if (process.env.NODE_ENV !== "test") {
-    await hydrateStoreFromCloud().catch(() => undefined);
+    await hydrateStoreFromCloud({ scopes: ["r2", "tickets"] }).catch(() => undefined);
   }
   const [store, cloudState, liveOptionInputs, livePaymentInputs] = await Promise.all([
     Promise.resolve(getStore()),
@@ -419,7 +431,7 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
     if (!quoteId) continue;
 
     const key = quoteId.toLowerCase();
-    signedQuoteIds.add(key);
+    addSafeContractKey(signedQuoteIds, quoteId);
 
     const signedAt = signed.firmato_il || signed.signed_at || signed.created_at;
     if (!isRecent(signedAt, RECENT_DAYS)) continue;
@@ -450,11 +462,9 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
     if (!quoteId) continue;
     const key = quoteId.toLowerCase();
 
-    const alreadyCovered = Array.from(signedQuoteIds).some(
-      (id) =>
-        id === key ||
-        (id.length >= 8 && key.length >= 8 && (id.startsWith(key) || key.startsWith(id)))
-    );
+    const checkKeys = new Set<string>();
+    addSafeContractKey(checkKeys, quoteId);
+    const alreadyCovered = [...checkKeys].some((k) => signedQuoteIds.has(k));
     if (alreadyCovered) continue;
 
     const signedAt = quote.signed_at || quote.data_firma || quote.updated_at || quote.created_at;

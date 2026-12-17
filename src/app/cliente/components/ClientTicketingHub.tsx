@@ -2,11 +2,13 @@
 
 import React, { useState, useEffect } from "react";
 import { submitServiceTicketAction, getServiceTicketsForQuoteAction } from "../actions";
+import { getEventFreezeStatus } from "@/lib/eventWindow";
 import type { ServiceTicket } from "@/lib/localDb";
 
 interface ClientTicketingHubProps {
   quoteId: string;
   clientName?: string;
+  eventDate?: string | null;
   lang?: "it" | "en";
   isHistorical?: boolean;
   initialTickets?: ServiceTicket[];
@@ -57,13 +59,19 @@ const STATUS_BADGE: Record<
 export default function ClientTicketingHub({
   quoteId,
   clientName = "Sposi",
+  eventDate = null,
   lang = "it",
   isHistorical = false,
   initialTickets = [],
 }: ClientTicketingHubProps) {
   const isEng = lang === "en";
+  const freezeStatus = getEventFreezeStatus(eventDate);
+  const isFrozen = freezeStatus.isFrozen;
+  const freezeDateIt = freezeStatus.freezeDateIso
+    ? freezeStatus.freezeDateIso.split("-").reverse().join("/")
+    : null;
   const [tickets, setTickets] = useState<ServiceTicket[]>(initialTickets);
-  const [category, setCategory] = useState<string>(TICKET_CATEGORIES[0].id);
+  const [category, setCategory] = useState<string>(isFrozen ? "logistica" : TICKET_CATEGORIES[0].id);
   const [subject, setSubject] = useState<string>("");
   const [message, setMessage] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
@@ -92,18 +100,23 @@ export default function ClientTicketingHub({
     const catObj = TICKET_CATEGORIES.find((c) => c.id === category);
     const catLabel = isEng ? catObj?.labelEn || category : catObj?.labelIt || category;
 
+    const isServiceRequest = category === "servizi" && !isFrozen;
+
     try {
       const res = await submitServiceTicketAction({
         quoteId,
-        servizi: [
-          {
-            id: `req-${Date.now()}`,
-            nome: subject.trim(),
-            categoria: catLabel.replace(/^[^\wÀ-ÿ]+\s*/, ""),
-            azione: "variazione",
-            note: message.trim(),
-          },
-        ],
+        kind: isServiceRequest ? "servizi" : "comunicazione",
+        servizi: isServiceRequest
+          ? [
+              {
+                id: `req-${Date.now()}`,
+                nome: subject.trim(),
+                categoria: catLabel.replace(/^[^\wÀ-ÿ]+\s*/, ""),
+                azione: "variazione",
+                note: message.trim(),
+              },
+            ]
+          : [],
         noteSposi: `[${catLabel}] ${subject.trim()}\n${message.trim()}`,
       });
 
@@ -182,6 +195,25 @@ export default function ClientTicketingHub({
         </div>
 
         {/* Form Apertura Nuovo Ticket */}
+        {isFrozen && (
+          <div
+            style={{
+              marginBottom: "1rem",
+              padding: "0.85rem 1.1rem",
+              borderRadius: "12px",
+              background: "#fffbeb",
+              border: "1px solid #fcd34d",
+              color: "#92400e",
+              fontSize: "0.88rem",
+              lineHeight: 1.5,
+            }}
+          >
+            🔒{" "}
+            {isEng
+              ? `Service changes are frozen (-10 days before event${freezeDateIt ? `, since ${freezeDateIt}` : ""}) for kitchen & supplier orders. Urgent communications on logistics, schedule, or administration remain open below.`
+              : `A meno di 10 giorni dall'evento${freezeDateIt ? ` (dal ${freezeDateIt})` : ""} le modifiche ai servizi sono congelate per chiusura ordini fornitori. Restano pienamente attive le comunicazioni urgenti su logistica, orari e amministrazione.`}
+          </div>
+        )}
         <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "1rem", background: "#faf8f5", padding: "1.5rem", borderRadius: "16px", border: "1px solid #eee7de" }}>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "1rem" }}>
             <div>
@@ -193,11 +225,15 @@ export default function ClientTicketingHub({
                 onChange={(e) => setCategory(e.target.value)}
                 style={{ width: "100%", padding: "0.75rem 0.9rem", borderRadius: "10px", border: "1px solid #ded7cd", background: "#ffffff", fontSize: "0.92rem", fontFamily: "inherit" }}
               >
-                {TICKET_CATEGORIES.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {isEng ? c.labelEn : c.labelIt}
-                  </option>
-                ))}
+                {TICKET_CATEGORIES.map((c) => {
+                  const disabledOpt = isFrozen && c.id === "servizi";
+                  return (
+                    <option key={c.id} value={c.id} disabled={disabledOpt}>
+                      {isEng ? c.labelEn : c.labelIt}
+                      {disabledOpt ? (isEng ? " (Frozen -10d)" : " (Congelato -10gg)") : ""}
+                    </option>
+                  );
+                })}
               </select>
             </div>
             <div>

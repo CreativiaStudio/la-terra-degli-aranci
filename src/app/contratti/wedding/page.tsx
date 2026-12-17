@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import WeddingForm from "./WeddingForm";
 import { generateSignature } from "@/lib/crypto";
 import { getQuotesFast } from "@/lib/dataHelper";
+import { findUniqueQuoteByIdOrPrefix } from "@/lib/demoRolePlay";
 import { readMetaPayloadFromSupabase } from "@/lib/supabaseDb";
 import {
   resolveTurno,
@@ -42,7 +43,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ [
 
   // Cerca il preventivo e il cliente collegato per precompilare automaticamente i dati
   const quotes = await getQuotesFast();
-  const matchingQuote = quotes.find(q => q.id.toLowerCase().startsWith(preventivo.toLowerCase()));
+  const matchingQuote = findUniqueQuoteByIdOrPrefix(quotes, preventivo);
   const quoteMeta = matchingQuote?.id
     ? await readMetaPayloadFromSupabase<{ clausola_allergie?: string }>(`quote_meta:${matchingQuote.id}`).catch(() => null)
     : null;

@@ -8,6 +8,9 @@
  *  - `extra_quotes` & `service_tickets` (Supabase EU — servizi extra realmente venduti/richiesti)
  */
 
+import { isQuestionMarkUnpaidEvent } from "./gcalSmartParser";
+import { isDemoEntity } from "./demoRolePlay";
+
 export type StatCategoryKey =
   | "wedding"
   | "comunione"
@@ -46,6 +49,7 @@ export interface StatEventRow {
   turnoLabel: string;
   stato: "confermato" | "opzione_verbale";
   isVerbalOption: boolean;
+  isUnpaidConfirmation?: boolean;
   isAmici: boolean;
   telefono?: string;
   note?: string;
@@ -299,7 +303,7 @@ export function computeRealStatistics(input: {
   const events: StatEventRow[] = [];
 
   for (const q of input.quotes || []) {
-    if (!q || !q.id) continue;
+    if (!q || !q.id || isDemoEntity(q)) continue;
     const id = String(q.id);
     if (seenQuoteIds.has(id)) continue;
     if (String(q.event_kind || "").toLowerCase() === "interno" || String(q.event_kind || "").toLowerCase() === "appuntamento") {
@@ -311,16 +315,17 @@ export function computeRealStatistics(input: {
     const year = Number(iso.slice(0, 4));
     const month = Number(iso.slice(5, 7));
     const dayOfMonth = Number(iso.slice(8, 10));
-    if (!Number.isFinite(year) || year < 2020 || year > 2035) continue;
+    if (!Number.isFinite(year) || year < 2013 || year > 2035) continue;
 
     seenQuoteIds.add(id);
 
     const isAmici = Boolean(q.is_amici || String(q.event_kind || "").toLowerCase() === "amici");
     const statusLow = String(q.status || "").toLowerCase();
+    const isUnpaidConfirmation = !isAmici && isQuestionMarkUnpaidEvent(q);
     const isVerbal =
       !isAmici &&
-      (Boolean(q.is_verbal_confirmation) ||
-        Boolean(q.is_option_deadline) ||
+      !isUnpaidConfirmation &&
+      (Boolean(q.is_option_deadline) ||
         String(q.event_kind || "").toLowerCase() === "opzione" ||
         statusLow === "opzione" ||
         statusLow === "bozza" ||
@@ -369,6 +374,7 @@ export function computeRealStatistics(input: {
       turnoLabel: turno === "cena" ? "🌙 Cena" : "☀️ Pranzo",
       stato: isVerbal ? "opzione_verbale" : "confermato",
       isVerbalOption: isVerbal,
+      isUnpaidConfirmation,
       isAmici,
       telefono: q.clients?.telefono ? String(q.clients.telefono) : undefined,
       note: String(q.note_pulite || q.gcal_raw_summary || "").trim() || undefined,
@@ -392,14 +398,14 @@ export function computeRealStatistics(input: {
   const seenApptIds = new Set<string>();
   const appointments: StatAppointmentRow[] = [];
   for (const a of input.appointments || []) {
-    if (!a || !a.id) continue;
+    if (!a || !a.id || isDemoEntity(a)) continue;
     const id = String(a.id);
     if (seenApptIds.has(id)) continue;
     const iso = cleanIsoDate(a.dataAppuntamento || a.data_appuntamento || a.dataOra || a.data_ora);
     if (!iso) continue;
     const year = Number(iso.slice(0, 4));
     const month = Number(iso.slice(5, 7));
-    if (!Number.isFinite(year) || year < 2020 || year > 2035) continue;
+    if (!Number.isFinite(year) || year < 2013 || year > 2035) continue;
 
     seenApptIds.add(id);
     const clientId = a.client_id ? String(a.client_id) : null;
@@ -480,16 +486,19 @@ export function computeRealStatistics(input: {
     else extraCounter.set(key, { descrizione: clean, conteggio: 1, fonte });
   };
   for (const q of input.quotes || []) {
+    if (!q || isDemoEntity(q)) continue;
     if (Array.isArray(q?.items)) {
       for (const it of q.items) bumpExtra(it?.descrizione, "contratto");
     }
   }
   for (const eq of input.extraQuotes || []) {
+    if (!eq || isDemoEntity(eq)) continue;
     if (Array.isArray(eq?.items)) {
       for (const it of eq.items) bumpExtra(it?.descrizione, "extra");
     }
   }
   for (const t of input.tickets || []) {
+    if (!t || isDemoEntity(t)) continue;
     if (Array.isArray(t?.servizi)) {
       for (const s of t.servizi) bumpExtra(s?.descrizione, "ticket");
     }

@@ -6,6 +6,7 @@ import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync
 import { getQuotesFast, invalidateDataCache } from '@/lib/dataHelper';
 import { logActivity, logError } from '@/lib/blackbox';
 import { deleteEntityFromGCal, pushContractToGCal } from '@/lib/calendarSyncEngine';
+import { isDemoEntity } from '@/lib/demoRolePlay';
 
 /**
  * Annulla un contratto in attesa di firma (libera la data opzionata).
@@ -27,16 +28,19 @@ export async function deletePendingContractAction(quoteId: string) {
     const preventivo = String(quoteId || '').slice(0, 8);
 
     const localSuccess = deletePendingContractLocal(quoteId);
+    const isDemoTarget = isDemoEntity(quote) || isDemoEntity({ id: quoteId });
     let supabaseSuccess = false;
 
-    // Eliminazione primaria su Supabase EU
-    try {
-      const { getServiceSupabase } = await import('@/lib/supabase');
-      const supabase = getServiceSupabase();
-      const { error } = await supabase.from('quotes').delete().eq('id', quote?.id || quoteId);
-      if (!error) supabaseSuccess = true;
-    } catch {
-      // ignore
+    // Eliminazione primaria su Supabase EU (mai su record demo)
+    if (!isDemoTarget) {
+      try {
+        const { getServiceSupabase } = await import('@/lib/supabase');
+        const supabase = getServiceSupabase();
+        const { error } = await supabase.from('quotes').delete().eq('id', quote?.id || quoteId);
+        if (!error) supabaseSuccess = true;
+      } catch {
+        // ignore
+      }
     }
 
     const success = localSuccess || supabaseSuccess;
@@ -109,36 +113,39 @@ export async function countersignContractAction(quoteId: string, updatedData?: R
     const preventivo = String(targetQuoteId).slice(0, 8);
 
     const localSuccess = countersignContractLocal(quoteId, updatedData);
+    const isDemoTarget = isDemoEntity(quote) || isDemoEntity({ id: targetQuoteId });
     let supabaseSuccess = false;
     const nowIso = new Date().toISOString();
 
-    try {
-      const { getServiceSupabase } = await import('@/lib/supabase');
-      const supabase = getServiceSupabase();
-      const { error } = await supabase
-        .from('quotes')
-        .update({ status: 'firmato', data_firma: nowIso, updated_at: nowIso })
-        .eq('id', targetQuoteId);
-      if (!error) supabaseSuccess = true;
+    if (!isDemoTarget) {
+      try {
+        const { getServiceSupabase } = await import('@/lib/supabase');
+        const supabase = getServiceSupabase();
+        const { error } = await supabase
+          .from('quotes')
+          .update({ status: 'firmato', data_firma: nowIso, updated_at: nowIso })
+          .eq('id', targetQuoteId);
+        if (!error) supabaseSuccess = true;
 
-      const clientId = String(quote?.client_id || quote?.clients?.id || '').trim();
-      if (clientId && updatedData && typeof updatedData === 'object') {
-        const clientPatch: Record<string, any> = { updated_at: nowIso };
-        if (updatedData.nome) clientPatch.nome = String(updatedData.nome).trim();
-        if (updatedData.cognome) clientPatch.cognome = String(updatedData.cognome).trim();
-        if (updatedData.telefono) clientPatch.telefono = String(updatedData.telefono).trim();
-        if (updatedData.email) clientPatch.email = String(updatedData.email).trim();
-        if (updatedData.partnerNome) {
-          const fullPartner = [updatedData.partnerNome, updatedData.partnerCognome].filter(Boolean).join(' ').trim();
-          clientPatch.partner = fullPartner;
-          clientPatch.sposera_nome = fullPartner;
+        const clientId = String(quote?.client_id || quote?.clients?.id || '').trim();
+        if (clientId && updatedData && typeof updatedData === 'object') {
+          const clientPatch: Record<string, any> = { updated_at: nowIso };
+          if (updatedData.nome) clientPatch.nome = String(updatedData.nome).trim();
+          if (updatedData.cognome) clientPatch.cognome = String(updatedData.cognome).trim();
+          if (updatedData.telefono) clientPatch.telefono = String(updatedData.telefono).trim();
+          if (updatedData.email) clientPatch.email = String(updatedData.email).trim();
+          if (updatedData.partnerNome) {
+            const fullPartner = [updatedData.partnerNome, updatedData.partnerCognome].filter(Boolean).join(' ').trim();
+            clientPatch.partner = fullPartner;
+            clientPatch.sposera_nome = fullPartner;
+          }
+          if (updatedData.codiceFiscale) clientPatch.codice_fiscale = String(updatedData.codiceFiscale).trim();
+          if (updatedData.residenza) clientPatch.citta = String(updatedData.residenza).trim();
+          await supabase.from('clients').update(clientPatch).eq('id', clientId);
         }
-        if (updatedData.codiceFiscale) clientPatch.codice_fiscale = String(updatedData.codiceFiscale).trim();
-        if (updatedData.residenza) clientPatch.citta = String(updatedData.residenza).trim();
-        await supabase.from('clients').update(clientPatch).eq('id', clientId);
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
 
     const success = localSuccess || supabaseSuccess;

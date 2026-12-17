@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { SERVICES_CATALOG, type ServiceCatalogItem } from "@/lib/servicesCatalog";
+import { getEventFreezeStatus } from "@/lib/eventWindow";
 import {
   submitServiceTicketAction,
   getServiceTicketsForQuoteAction,
@@ -11,6 +12,7 @@ import type { ServiceTicket, ServiceTicketItem } from "@/lib/localDb";
 interface ClientServiceWishlistProps {
   quoteId: string;
   quoteItems?: any[];
+  eventDate?: string | null;
   lang?: "it" | "en";
   isPastEvent?: boolean;
 }
@@ -81,10 +83,16 @@ const CATEGORY_OPTIONS: { key: CategoryFilter; it: string; en: string }[] = [
 export default function ClientServiceWishlist({
   quoteId,
   quoteItems = [],
+  eventDate = null,
   lang = "it",
   isPastEvent = false,
 }: ClientServiceWishlistProps) {
   const isEng = lang === "en";
+  const freezeStatus = getEventFreezeStatus(eventDate);
+  const isServiceLocked = Boolean(isPastEvent || freezeStatus.isFrozen);
+  const freezeDateIt = freezeStatus.freezeDateIso
+    ? freezeStatus.freezeDateIso.split("-").reverse().join("/")
+    : null;
 
   const [tickets, setTickets] = useState<ServiceTicket[]>([]);
   const [selectedServices, setSelectedServices] = useState<ServiceTicketItem[]>([]);
@@ -234,7 +242,7 @@ export default function ClientServiceWishlist({
   }, [selectedCategory, searchTerm]);
 
   const handleSubmit = async () => {
-    if (submitting || isPastEvent) return;
+    if (submitting || isServiceLocked) return;
 
     if (selectedServices.length === 0 && !noteSposi.trim()) {
       setErrorMessage(
@@ -385,24 +393,54 @@ export default function ClientServiceWishlist({
           </div>
         )}
 
-        {isPastEvent && (
+        {isServiceLocked ? (
           <div
             style={{
               marginTop: "1rem",
-              padding: "0.85rem 1.1rem",
+              padding: "0.9rem 1.15rem",
               borderRadius: "12px",
-              background: "#ffffff",
-              border: "1px solid #e2e8f0",
-              color: "#475569",
+              background: isPastEvent || freezeStatus.isPast ? "#ffffff" : "#fffbeb",
+              border: isPastEvent || freezeStatus.isPast ? "1px solid #e2e8f0" : "1px solid #fcd34d",
+              color: isPastEvent || freezeStatus.isPast ? "#475569" : "#92400e",
               fontSize: "0.92rem",
+              lineHeight: 1.5,
             }}
           >
-            ℹ️{" "}
-            {isEng
-              ? "This event has already taken place: requests are closed. Contact us for your next celebration."
-              : "Questo evento si è già svolto: le richieste sono chiuse. Contattateci per il prossimo evento."}
+            {isPastEvent || freezeStatus.isPast ? (
+              <>
+                ℹ️{" "}
+                {isEng
+                  ? "This event has already taken place: requests are closed. Contact us for your next celebration."
+                  : "Questo evento si è già svolto: le richieste sono chiuse. Contattateci per il prossimo evento."}
+              </>
+            ) : (
+              <>
+                🔒{" "}
+                {isEng
+                  ? `Service edits frozen (-10 days before event${freezeDateIt ? `, since ${freezeDateIt}` : ""}): confirmed items are locked for kitchen and supplier orders. Download your Final Statement PDF above or use Concierge for urgent logistics.`
+                  : `Estratto Conto Definitivo (-10 giorni dall'evento${freezeDateIt ? `, dal ${freezeDateIt}` : ""}): i servizi sono congelati in via definitiva per chiudere gli ordini di cucina e fornitori. Per urgenze logistiche usate lo Sportello Concierge.`}
+              </>
+            )}
           </div>
-        )}
+        ) : freezeDateIt ? (
+          <div
+            style={{
+              marginTop: "0.9rem",
+              padding: "0.65rem 1rem",
+              borderRadius: "10px",
+              background: "#f0fdf4",
+              border: "1px solid #bbf7d0",
+              color: "#166534",
+              fontSize: "0.85rem",
+              fontWeight: 600,
+            }}
+          >
+            🗓️{" "}
+            {isEng
+              ? `Service change requests accepted up to ${freezeDateIt} (-10 days), subject to Management approval and Allegato B signature.`
+              : `Richieste modifica servizi aperte fino al ${freezeDateIt} (-10 giorni dall'evento), previa approvazione della Direzione e firma Allegato B.`}
+          </div>
+        ) : null}
       </div>
 
       {/* STORICO TICKET INVIATI */}
@@ -841,21 +879,21 @@ export default function ClientServiceWishlist({
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={submitting || isPastEvent}
+              disabled={submitting || isServiceLocked}
               style={{
                 padding: "0.95rem 1.9rem",
                 borderRadius: "12px",
                 border: "none",
                 background:
-                  submitting || isPastEvent
+                  submitting || isServiceLocked
                     ? "#e6d9c8"
                     : "linear-gradient(135deg, #e58c2c 0%, #d17a22 100%)",
-                color: submitting || isPastEvent ? "#9a8a74" : "#ffffff",
+                color: submitting || isServiceLocked ? "#9a8a74" : "#ffffff",
                 fontWeight: 700,
                 fontSize: "0.95rem",
-                cursor: submitting || isPastEvent ? "not-allowed" : "pointer",
+                cursor: submitting || isServiceLocked ? "not-allowed" : "pointer",
                 boxShadow:
-                  submitting || isPastEvent ? "none" : "0 8px 20px rgba(229,140,44,0.35)",
+                  submitting || isServiceLocked ? "none" : "0 8px 20px rgba(229,140,44,0.35)",
                 fontFamily: "inherit",
               }}
             >
@@ -1098,7 +1136,7 @@ export default function ClientServiceWishlist({
                     <button
                       type="button"
                       onClick={() => (selected ? removeService(item.id) : addService(item))}
-                      disabled={isPastEvent}
+                      disabled={isServiceLocked}
                       style={{
                         marginTop: "0.2rem",
                         padding: "0.65rem 1rem",
@@ -1106,13 +1144,13 @@ export default function ClientServiceWishlist({
                         border: selected ? "1px solid #e58c2c" : "none",
                         background: selected
                           ? "#fff8ee"
-                          : isPastEvent
+                          : isServiceLocked
                           ? "#f1ede6"
                           : "linear-gradient(135deg, #e58c2c 0%, #d17a22 100%)",
-                        color: selected ? "#b8761f" : isPastEvent ? "#9a8a74" : "#ffffff",
+                        color: selected ? "#b8761f" : isServiceLocked ? "#9a8a74" : "#ffffff",
                         fontWeight: 700,
                         fontSize: "0.88rem",
-                        cursor: isPastEvent ? "not-allowed" : "pointer",
+                        cursor: isServiceLocked ? "not-allowed" : "pointer",
                         fontFamily: "inherit",
                       }}
                     >

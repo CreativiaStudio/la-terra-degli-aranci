@@ -18,6 +18,7 @@
  */
 
 import type { Quote } from "./localDb";
+import { isQuestionMarkUnpaidEvent } from "./gcalSmartParser";
 
 /* ------------------------------------------------------------------ */
 /* Tipi                                                                */
@@ -171,6 +172,7 @@ function isArchivedStatus(status: string): boolean {
 
 function hasOption(quote: Partial<Quote>): boolean {
   const anyQuote = quote as Record<string, any>;
+  if (isQuestionMarkUnpaidEvent(anyQuote)) return false;
   const op = anyQuote.opzione;
   if (op && typeof op === "object" && op.attiva === true) return true;
   const fase = str(anyQuote.fase_contratto).toLowerCase();
@@ -206,7 +208,11 @@ export function deriveEventStage(
   if (isArchivedStatus(status)) {
     stage = "archiviato";
   } else {
-    const signed = ctx.isSigned === true || status === "firmato" || Boolean(signedAt);
+    const signed =
+      ctx.isSigned === true ||
+      status === "firmato" ||
+      Boolean(signedAt) ||
+      isQuestionMarkUnpaidEvent(anyQuote);
 
     if (signed) {
       if (dataEvento && dataEvento < today) {

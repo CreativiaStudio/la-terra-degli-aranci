@@ -3,6 +3,7 @@ import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
 import { getStore } from "@/lib/localDb";
 import { formatClientCode, isUnknownOrDirtyClientName } from "@/lib/gcalSmartParser";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { isSupabasePrimaryEnabled, searchClientsFromSupabase } from "@/lib/supabaseDb";
 
 export const dynamic = "force-dynamic";
 
@@ -22,8 +23,7 @@ export interface ClientSearchItem {
 
 /**
  * Ricerca leggera clienti CRM (protetta da middleware admin):
- * alimenta i modali "Cambia / Riassocia Cliente" su Dettaglio Evento
- * e "Unisci Profilo Duplicato" su Scheda Cliente senza egress extra su Supabase.
+ * interroga solo Postgres mirato quando Supabase è attivo (0 full scan / 0 hydrateStoreFromCloud).
  */
 export async function GET(req: NextRequest) {
   try {
@@ -32,25 +32,39 @@ export async function GET(req: NextRequest) {
     const limitParam = Number(req.nextUrl.searchParams.get("limit") || 25);
     const limit = Number.isFinite(limitParam) ? Math.min(50, Math.max(5, limitParam)) : 25;
 
-    await hydrateStoreFromCloud().catch(() => undefined);
-    const [sbClients, quotes] = await Promise.all([
-      getClientsFast().catch(() => []),
-      getQuotesFast().catch(() => []),
-    ]);
-
-    const store = getStore();
     const poolMap = new Map<string, any>();
-    for (const c of sbClients || []) {
-      if (c?.id) poolMap.set(String(c.id), c);
-    }
-    for (const c of store.clients || []) {
-      if (c?.id && !poolMap.has(String(c.id))) poolMap.set(String(c.id), c);
+    const eventsCountByClient = new Map<string, number>();
+
+    if (isSupabasePrimaryEnabled()) {
+      const sbSearch = await searchClientsFromSupabase(q, limit).catch(() => null);
+      if (sbSearch) {
+        for (const c of sbSearch.clients) {
+          if (c?.id) poolMap.set(String(c.id), c);
+        }
+        for (const [cid, count] of sbSearch.eventsCountByClient.entries()) {
+          eventsCountByClient.set(cid, count);
+        }
+      }
     }
 
-    const eventsCountByClient = new Map<string, number>();
-    for (const qt of quotes || []) {
-      const cid = String(qt?.client_id || "").trim();
-      if (cid) eventsCountByClient.set(cid, (eventsCountByClient.get(cid) || 0) + 1);
+    if (poolMap.size === 0 && !isSupabasePrimaryEnabled()) {
+      await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+      const [sbClients, quotes] = await Promise.all([
+        getClientsFast().catch(() => []),
+        getQuotesFast().catch(() => []),
+      ]);
+
+      const store = getStore();
+      for (const c of sbClients || []) {
+        if (c?.id) poolMap.set(String(c.id), c);
+      }
+      for (const c of store.clients || []) {
+        if (c?.id && !poolMap.has(String(c.id))) poolMap.set(String(c.id), c);
+      }
+      for (const qt of quotes || []) {
+        const cid = String(qt?.client_id || "").trim();
+        if (cid) eventsCountByClient.set(cid, (eventsCountByClient.get(cid) || 0) + 1);
+      }
     }
 
     const results: ClientSearchItem[] = [];

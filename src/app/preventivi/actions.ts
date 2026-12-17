@@ -4,20 +4,26 @@ import { getServiceSupabase } from "@/lib/supabase";
 import { updateQuoteStatusLocal, getQuoteLocal } from "@/lib/localDb";
 import { uploadJsonToR2 } from "@/lib/r2";
 import { invalidateDataCache } from "@/lib/dataHelper";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 import { revalidatePath } from "next/cache";
 
 export async function acceptQuote(quoteId: string) {
-  try {
-    const supabase = getServiceSupabase();
-    const { error } = await supabase
-      .from('quotes')
-      .update({ status: 'accettato' })
-      .eq('id', quoteId);
-
-    if (error) throw error;
-  } catch (error: any) {
-    console.warn("Supabase fallback accettazione locale:", error?.message || error);
+  const isDemo = isDemoEntity({ id: quoteId });
+  if (isDemo) {
     updateQuoteStatusLocal(quoteId, 'accettato');
+  } else {
+    try {
+      const supabase = getServiceSupabase();
+      const { error } = await supabase
+        .from('quotes')
+        .update({ status: 'accettato' })
+        .eq('id', quoteId);
+
+      if (error) throw error;
+    } catch (error: any) {
+      console.warn("Supabase fallback accettazione locale:", error?.message || error);
+      updateQuoteStatusLocal(quoteId, 'accettato');
+    }
   }
 
   // Backup aggiornamento stato accettato su Cloudflare R2

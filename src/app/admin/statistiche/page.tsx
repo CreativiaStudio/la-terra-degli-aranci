@@ -8,6 +8,7 @@ import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getStore } from "@/lib/localDb";
 import { computeRealStatistics, getTodayIsoRome } from "@/lib/statisticheEngine";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 import StatisticheClient from "./StatisticheClient";
 
 export const revalidate = 0;
@@ -46,7 +47,7 @@ export default async function StatistichePage() {
     extraQuotes,
     tickets,
     openDayCount: Array.isArray(openDayData?.openDayClients) ? openDayData.openDayClients.length : 0,
-    totalClientsCount: Array.isArray(clients) ? clients.length : 0,
+    totalClientsCount: Array.isArray(clients) ? clients.filter((c) => !isDemoEntity(c)).length : 0,
     referenceDateIso: getTodayIsoRome(),
   });
 

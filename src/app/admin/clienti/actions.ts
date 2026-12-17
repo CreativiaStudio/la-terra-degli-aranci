@@ -30,6 +30,7 @@ import {
 } from '@/lib/supabaseDb';
 import { persistStoreToCloud } from '@/lib/cloudStoreSync';
 import { logActivity, logError } from '@/lib/blackbox';
+import { getSafeQuoteUrlRef, isDemoEntity } from '@/lib/demoRolePlay';
 
 /**
  * Risolve un cliente dall'anagrafica primaria (Supabase EU -> store locale -> GCal)
@@ -158,31 +159,35 @@ export async function createEventForClientAction(
       return { success: false, error: 'Cliente non trovato nella rubrica.' };
     }
 
-    // Scrittura primaria ACID su Supabase EU (prima cliente FK parent, poi evento/quote)
-    await upsertClientsToSupabase([client]).catch((e: any) =>
-      console.warn('Avviso sync Supabase client padre:', e?.message || e)
-    );
-    await upsertQuotesToSupabase([
-      {
-        id: saved.quoteId,
-        client_id: clientId,
-        tipo_evento: tipoEvento,
-        data_evento: dataEvento,
-        turno,
-        tipo_esclusiva: isEsclusiva ? 'esclusiva' : 'semi_esclusiva',
-        formula_opzione: formula,
-        spazi_riservati: spazi,
-        prezzo: 0,
-        totale_calcolato: 0,
-        status: 'opzione',
-        source: 'admin_clienti',
-        items: [],
-      },
-    ]).catch((e: any) =>
-      console.warn('Avviso sync Supabase nuova quote evento:', e?.message || e)
-    );
+    const isDemoTarget = isDemoEntity(client) || isDemoEntity({ id: saved.quoteId });
 
-    await persistStoreToCloud().catch(() => undefined);
+    // Scrittura primaria ACID su Supabase EU (mai su record demo)
+    if (!isDemoTarget) {
+      await upsertClientsToSupabase([client]).catch((e: any) =>
+        console.warn('Avviso sync Supabase client padre:', e?.message || e)
+      );
+      await upsertQuotesToSupabase([
+        {
+          id: saved.quoteId,
+          client_id: clientId,
+          tipo_evento: tipoEvento,
+          data_evento: dataEvento,
+          turno,
+          tipo_esclusiva: isEsclusiva ? 'esclusiva' : 'semi_esclusiva',
+          formula_opzione: formula,
+          spazi_riservati: spazi,
+          prezzo: 0,
+          totale_calcolato: 0,
+          status: 'opzione',
+          source: 'admin_clienti',
+          items: [],
+        },
+      ]).catch((e: any) =>
+        console.warn('Avviso sync Supabase nuova quote evento:', e?.message || e)
+      );
+    }
+
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoTarget }).catch(() => undefined);
     invalidateDataCache();
     invalidateGCalProjectionCache();
 
@@ -195,7 +200,7 @@ export async function createEventForClientAction(
     // Prezzo ancora da concordare: il contratto viene aperto in modalità firma,
     // così la Direzione completa gli importi nella scheda di creazione.
     const prezzo = '0';
-    const preventivo = saved.quoteId.slice(0, 8);
+    const preventivo = getSafeQuoteUrlRef(saved.quoteId);
     const sig = generateSignature(prezzo, preventivo);
     const tipoContratto = tipoEvento === 'eventi' ? 'eventi' : 'wedding';
     const contractUrl = `/contratti/${tipoContratto}?prezzo=${prezzo}&preventivo=${preventivo}&sig=${sig}`;
@@ -498,6 +503,8 @@ export async function purgeDemoDataAction(): Promise<{
 }> {
   try {
     const res = purgeAllDemoData();
+    await persistStoreToCloud(undefined, { skipSupabase: true, authoritativeDemoState: true }).catch(() => undefined);
+    invalidateDataCache();
     revalidatePath('/admin/clienti');
     revalidatePath('/admin/cassa');
     revalidatePath('/admin/contratti');

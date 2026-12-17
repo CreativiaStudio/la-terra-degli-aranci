@@ -6,6 +6,14 @@ import { generateSignature } from '@/lib/crypto';
 import { SEMI_ESCLUSIVA_FORMULE } from '@/lib/contractMeta';
 import { saveContractToVault } from '@/lib/contractVault';
 import type { Payment } from '@/lib/eventLedger';
+import {
+  addSafeContractKey,
+  findUniqueQuoteByIdOrPrefix,
+  getSafeQuoteUrlRef,
+  isDemoEntity,
+  isQuoteIdMatch,
+  type DemoSeedBundle,
+} from '@/lib/demoRolePlay';
 
 /**
  * Re-export dei tipi contabili di riferimento, per permettere ai moduli di
@@ -65,6 +73,7 @@ export interface Appointment {
   created_at: string;
   /** Timestamp dell'ultima modifica ai dati dell'appuntamento. */
   updated_at?: string;
+  is_demo?: boolean;
 }
 
 /**
@@ -176,7 +185,8 @@ export interface GoogleCalendarEvent {
   sotto_tipo_evento?: string;
   start: string;
   end: string;
-  is_verbal_confirmation: boolean; // true se inizia con '?' o scadenza opzione
+  is_verbal_confirmation: boolean; // true se inizia con '?' (Conferma senza acconto — evento reale, NON opzione)
+  is_unpaid_confirmation?: boolean;
   /** true se è un promemoria di scadenza opzione (non blocca fisicamente la data di scadenza). */
   is_option_deadline?: boolean;
   client_id?: string;
@@ -230,6 +240,8 @@ export interface GoogleCalendarAuth {
     expiration: number;
   }>;
   webhook_token?: string;
+  sync_tokens?: Record<string, string>;
+  sync_cursors?: Record<string, string>;
   scope?: string;
   gdrive_enabled?: boolean;
   gdrive_root_folder_id?: string;
@@ -479,7 +491,7 @@ export function updateQuoteStatusLocal(id: string, status: string) {
 
 export function updateQuoteStatusLocalByPrefix(prefix: string, status: string) {
   const store = getStore();
-  const quote = store.quotes.find(q => q.id.toLowerCase().startsWith(prefix.toLowerCase()));
+  const quote = findUniqueQuoteByIdOrPrefix(store.quotes || [], prefix);
   if (quote) {
     quote.status = status;
     quote.updated_at = new Date().toISOString();
@@ -748,6 +760,7 @@ export function updateQuoteItemsAndTotalLocal(quoteId: string, items: any[], tot
   if (!quote) return false;
   quote.items = items;
   quote.totale_calcolato = totale;
+  quote.prezzo = totale;
   quote.updated_at = new Date().toISOString();
   saveStore(store);
   return true;
@@ -755,7 +768,7 @@ export function updateQuoteItemsAndTotalLocal(quoteId: string, items: any[], tot
 
 export function freezeInstallmentsLocalByPrefix(prefix: string, caparra: number, secondoAcconto: number) {
   const store = getStore();
-  const quote = store.quotes.find(q => q.id.toLowerCase().startsWith(prefix.toLowerCase()));
+  const quote = findUniqueQuoteByIdOrPrefix(store.quotes || [], prefix);
   if (!quote) return false;
   if (quote.importo_caparra != null || quote.importo_secondo_acconto != null) return false;
   quote.importo_caparra = caparra;
@@ -771,12 +784,14 @@ export function createQuoteChangeLocal(data: {
   items_after: any[];
   totale_before: number;
   totale_after: number;
+  is_demo?: boolean;
 }) {
   const store = getStore();
   if (!store.quote_changes) store.quote_changes = [];
 
+  const demo = isDemoEntity(data);
   const entry = {
-    id: crypto.randomUUID(),
+    id: demo ? `change-demo-${crypto.randomUUID()}` : crypto.randomUUID(),
     quote_id: data.quote_id,
     initiated_by: data.initiated_by,
     items_before: data.items_before,
@@ -787,7 +802,8 @@ export function createQuoteChangeLocal(data: {
     firma_disegnata: '',
     pdf_url: '',
     created_at: new Date().toISOString(),
-    confirmed_at: null
+    confirmed_at: null,
+    ...(demo ? { is_demo: true } : {}),
   };
 
   store.quote_changes.push(entry);
@@ -835,11 +851,12 @@ export function saveSignedContractLocal(payload: any) {
 
   const quoteId = payload.preventivo || payload.quote_id || "";
   const index = store.signed_contracts.findIndex(
-    sc => sc.quote_id && sc.quote_id.toLowerCase().startsWith(quoteId.toLowerCase())
+    sc => sc && (isQuoteIdMatch(sc.quote_id, quoteId) || isQuoteIdMatch(sc.preventivo, quoteId))
   );
+  const demo = Boolean(payload.is_demo) || isDemoEntity(payload) || isDemoEntity({ id: quoteId });
 
   const entry = {
-    id: index >= 0 ? store.signed_contracts[index].id : crypto.randomUUID(),
+    id: index >= 0 ? store.signed_contracts[index].id : demo ? `sc-demo-${crypto.randomUUID()}` : crypto.randomUUID(),
     quote_id: quoteId,
     tipoContratto: payload.tipoContratto || "wedding",
     lingua: payload.lingua || "it",
@@ -848,7 +865,8 @@ export function saveSignedContractLocal(payload: any) {
     firma_disegnata: payload.firma_disegnata || "",
     firma_disegnata_clausole: payload.firma_disegnata_clausole || "",
     pdf_url: payload.pdf_url || "",
-    signed_at: payload.signed_at || new Date().toISOString()
+    signed_at: payload.signed_at || new Date().toISOString(),
+    ...(demo ? { is_demo: true } : {}),
   };
 
   if (index >= 0) {
@@ -1027,9 +1045,11 @@ export function recordPaymentLocal(
   const store = getStore();
   if (!store.payments) store.payments = [];
 
+  const demo = isDemoEntity(payment);
   const entry: Payment = {
     ...payment,
-    id: crypto.randomUUID(),
+    ...(demo ? { is_demo: true } : {}),
+    id: demo ? `pay-demo-${crypto.randomUUID()}` : crypto.randomUUID(),
     stato: 'valido',
     created_at: new Date().toISOString(),
   };
@@ -1346,11 +1366,13 @@ export function saveAdminQuickQuoteLocal(payload: AdminQuickQuotePayload) {
   const secondoAcconto =
     payload.importo_secondo_acconto ?? Math.min(3000, Math.max(0, prezzo - caparra));
 
-  const quoteId = crypto.randomUUID();
+  const isDemo = isDemoEntity(client);
+  const quoteId = isDemo ? `quote-demo-${crypto.randomUUID()}` : crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
   const quote = {
     id: quoteId,
+    ...(isDemo ? { is_demo: true } : {}),
     client_id: client.id,
     tipo_evento: payload.tipo_evento === "wedding" ? "wedding" : "eventi",
     tipo_cliente: tipoCliente,
@@ -1427,11 +1449,13 @@ export function createClientEventQuoteLocal(payload: ExistingClientEventPayload)
   const secondoAcconto =
     payload.importo_secondo_acconto ?? Math.min(3000, Math.max(0, prezzo - caparra));
 
-  const quoteId = crypto.randomUUID();
+  const isDemo = isDemoEntity(client);
+  const quoteId = isDemo ? `quote-demo-${crypto.randomUUID()}` : crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
   const quote = {
     id: quoteId,
+    ...(isDemo ? { is_demo: true } : {}),
     client_id: client.id,
     tipo_evento: payload.tipo_evento === "wedding" ? "wedding" : "eventi",
     tipo_cliente: client.tipo_cliente === "azienda" ? "azienda" : "privato",
@@ -1768,10 +1792,7 @@ function collectContractKeys(records: any[] | undefined, keys: Set<string>) {
   (records || []).forEach((record) => {
     if (!record) return;
     [record.quote_id, record.preventivo, record.quoteId].forEach((value) => {
-      if (!value) return;
-      const key = String(value).toLowerCase();
-      keys.add(key);
-      keys.add(key.slice(0, 8));
+      addSafeContractKey(keys, value);
     });
   });
 }
@@ -1840,8 +1861,13 @@ export function getPendingContractsLocal(): PendingContractLocal[] {
 
   const isSigned = (q: any): boolean => {
     if (q.status === 'firmato') return true;
-    const candidates = [q.id, q.preventivo, q.id ? String(q.id).slice(0, 8) : ''];
-    return candidates.some((value) => value && signedKeys.has(String(value).toLowerCase()));
+    const keysToCheck = new Set<string>();
+    addSafeContractKey(keysToCheck, q.id);
+    addSafeContractKey(keysToCheck, q.preventivo);
+    for (const candidate of keysToCheck) {
+      if (signedKeys.has(candidate)) return true;
+    }
+    return false;
   };
 
   const isPending = (q: any): boolean =>
@@ -1865,7 +1891,7 @@ export function getPendingContractsLocal(): PendingContractLocal[] {
       ? [client.nome, client.cognome].filter(Boolean).join(' ').trim() || 'Cliente'
       : 'Cliente';
 
-    const preventivo = String(q.id).slice(0, 8);
+    const preventivo = getSafeQuoteUrlRef(q.id);
     const prezzo = Number(q.prezzo ?? q.totale ?? q.totale_calcolato ?? 0);
     const caparra = Number(q.importo_caparra ?? Math.min(1500, prezzo));
     const secondoAcconto = Number(q.importo_secondo_acconto ?? 0) || 0;
@@ -1943,14 +1969,7 @@ export function deletePendingContractLocal(quoteId: string): boolean {
   const search = String(quoteId || '').trim().toLowerCase();
   if (!search) return false;
 
-  // Un id può essere passato per intero o come prefisso (numero preventivo a 8
-  // caratteri). Il match è bidirezionale: id esatto, id che inizia con la
-  // ricerca, oppure ricerca che inizia con l'id.
-  const matches = (value: any): boolean => {
-    const qid = String(value || '').trim().toLowerCase();
-    if (!qid) return false;
-    return qid === search || qid.startsWith(search) || search.startsWith(qid);
-  };
+  const matches = (value: any): boolean => isQuoteIdMatch(value, search);
 
   let removed = false;
 
@@ -2893,55 +2912,122 @@ export function saveGoogleCalendarAuthLocal(auth: GoogleCalendarAuth): void {
   saveStore(store);
 }
 
+function matchesDemoReplaceKey(item: any, keyLower: string): boolean {
+  if (!item || !keyLower) return false;
+  const fields = [item.id, item.quote_id, item.client_id, item.preventivo, item.quoteId];
+  return fields.some((v) => String(v || '').toLowerCase().includes(keyLower));
+}
+
 /**
- * Rimuove in modo sicuro TUTTI i dati demo (is_demo: true o id demo-* / client-demo-* / quote-demo-* / pay-demo-* / extra-demo-*),
+ * Inserisce o sostituisce in modo idempotente uno scenario (o pacchetto) Role Play Demo
+ * su TUTTE le collezioni dello store locale senza mai intaccare i record reali.
+ */
+export function upsertDemoBundleLocal(
+  bundle: DemoSeedBundle,
+  replaceKeyMatch?: string
+): { insertedClients: number; insertedQuotes: number } {
+  const store = getStore();
+  const keyLower = String(replaceKeyMatch || '').trim().toLowerCase();
+
+  const bundleClientIds = new Set((bundle.clients || []).map((c) => String(c.id).toLowerCase()));
+  const bundleQuoteIds = new Set((bundle.quotes || []).map((q) => String(q.id).toLowerCase()));
+  const bundleApptIds = new Set((bundle.appointments || []).map((a) => String(a.id).toLowerCase()));
+  const bundlePayIds = new Set((bundle.payments || []).map((p) => String(p.id).toLowerCase()));
+  const bundleTicketIds = new Set((bundle.service_tickets || []).map((t) => String(t.id).toLowerCase()));
+  const bundleExtraIds = new Set((bundle.extra_quotes || []).map((e) => String(e.id).toLowerCase()));
+  const bundleContractIds = new Set((bundle.signed_contracts || []).map((s) => String(s.id || s.quote_id).toLowerCase()));
+  const bundleChangeIds = new Set((bundle.quote_changes || []).map((c) => String(c.id).toLowerCase()));
+
+  const keepItem = (item: any, exactIds?: Set<string>): boolean => {
+    if (!item) return false;
+    if (keyLower && matchesDemoReplaceKey(item, keyLower)) return false;
+    const itemIdLower = String(item.id || '').toLowerCase();
+    if (exactIds && itemIdLower && exactIds.has(itemIdLower)) return false;
+    const qidLower = String(item.quote_id || item.preventivo || item.quoteId || '').toLowerCase();
+    if (qidLower && bundleQuoteIds.has(qidLower)) return false;
+    const cidLower = String(item.client_id || '').toLowerCase();
+    if (cidLower && bundleClientIds.has(cidLower)) return false;
+    return true;
+  };
+
+  store.clients = (store.clients || []).filter((c) => keepItem(c, bundleClientIds));
+  store.quotes = (store.quotes || []).filter((q) => keepItem(q, bundleQuoteIds));
+  store.appointments = (store.appointments || []).filter((a) => keepItem(a, bundleApptIds));
+  store.payments = (store.payments || []).filter((p) => keepItem(p, bundlePayIds));
+  store.service_tickets = (store.service_tickets || []).filter((t) => keepItem(t, bundleTicketIds));
+  store.extra_quotes = (store.extra_quotes || []).filter((e) => keepItem(e, bundleExtraIds));
+  store.signed_contracts = (store.signed_contracts || []).filter((s) => keepItem(s, bundleContractIds));
+  store.final_contracts = (store.final_contracts || []).filter((f) => keepItem(f));
+  store.quote_changes = (store.quote_changes || []).filter((ch) => keepItem(ch, bundleChangeIds));
+  store.wedding_diaries = (store.wedding_diaries || []).filter((d) => keepItem(d));
+
+  store.clients.push(...(bundle.clients || []));
+  store.quotes.push(...(bundle.quotes || []));
+  store.appointments.push(...(bundle.appointments || []));
+  store.payments.push(...(bundle.payments || []));
+  store.service_tickets.push(...(bundle.service_tickets || []));
+  store.extra_quotes.push(...(bundle.extra_quotes || []));
+  store.signed_contracts.push(...(bundle.signed_contracts || []));
+  store.quote_changes.push(...(bundle.quote_changes || []));
+  store.wedding_diaries.push(...(bundle.wedding_diaries || []));
+
+  saveStore(store);
+  return {
+    insertedClients: (bundle.clients || []).length,
+    insertedQuotes: (bundle.quotes || []).length,
+  };
+}
+
+/**
+ * Rimuove in modo sicuro TUTTI i dati demo (`isDemoEntity`) su tutte le 10 collezioni,
  * preservando AL 100% i lead reali dell'Open Day (client-od-*) e tutti i dati storici non demo.
  */
 export function purgeAllDemoData(): {
   removedClients: number;
   removedQuotes: number;
+  removedAppointments: number;
   removedPayments: number;
+  removedTickets: number;
   removedExtraQuotes: number;
   removedContracts: number;
+  removedChanges: number;
+  removedDiaries: number;
 } {
   const store = getStore();
-  const isDemoItem = (item: any): boolean => {
-    if (!item) return false;
-    if (item.is_demo === true) return true;
-    const id = String(item.id || item.quote_id || '');
-    if (
-      id.startsWith('demo-') ||
-      id.startsWith('client-demo-') ||
-      id.startsWith('quote-demo-') ||
-      id.startsWith('pay-demo-') ||
-      id.startsWith('extra-demo-')
-    ) {
-      return true;
-    }
-    if (Array.isArray(item.tags) && item.tags.includes('DEMO')) return true;
-    return false;
-  };
 
   const initialClients = (store.clients || []).length;
   const initialQuotes = (store.quotes || []).length;
+  const initialAppts = (store.appointments || []).length;
   const initialPayments = (store.payments || []).length;
+  const initialTickets = (store.service_tickets || []).length;
   const initialExtra = (store.extra_quotes || []).length;
-  const initialContracts = (store.signed_contracts || []).length;
+  const initialContracts = (store.signed_contracts || []).length + (store.final_contracts || []).length;
+  const initialChanges = (store.quote_changes || []).length;
+  const initialDiaries = (store.wedding_diaries || []).length;
 
-  store.clients = (store.clients || []).filter((c) => !isDemoItem(c));
-  store.quotes = (store.quotes || []).filter((q) => !isDemoItem(q));
-  store.payments = (store.payments || []).filter((p) => !isDemoItem(p));
-  store.extra_quotes = (store.extra_quotes || []).filter((eq) => !isDemoItem(eq));
-  store.signed_contracts = (store.signed_contracts || []).filter((sc) => !isDemoItem(sc));
+  store.clients = (store.clients || []).filter((c) => !isDemoEntity(c));
+  store.quotes = (store.quotes || []).filter((q) => !isDemoEntity(q));
+  store.appointments = (store.appointments || []).filter((a) => !isDemoEntity(a));
+  store.payments = (store.payments || []).filter((p) => !isDemoEntity(p));
+  store.service_tickets = (store.service_tickets || []).filter((t) => !isDemoEntity(t));
+  store.extra_quotes = (store.extra_quotes || []).filter((eq) => !isDemoEntity(eq));
+  store.signed_contracts = (store.signed_contracts || []).filter((sc) => !isDemoEntity(sc));
+  store.final_contracts = (store.final_contracts || []).filter((fc) => !isDemoEntity(fc));
+  store.quote_changes = (store.quote_changes || []).filter((ch) => !isDemoEntity(ch));
+  store.wedding_diaries = (store.wedding_diaries || []).filter((wd) => !isDemoEntity(wd));
 
   saveStore(store);
 
   return {
     removedClients: initialClients - store.clients.length,
     removedQuotes: initialQuotes - store.quotes.length,
+    removedAppointments: initialAppts - store.appointments.length,
     removedPayments: initialPayments - store.payments.length,
+    removedTickets: initialTickets - store.service_tickets.length,
     removedExtraQuotes: initialExtra - store.extra_quotes.length,
-    removedContracts: initialContracts - store.signed_contracts.length,
+    removedContracts: initialContracts - (store.signed_contracts.length + store.final_contracts.length),
+    removedChanges: initialChanges - store.quote_changes.length,
+    removedDiaries: initialDiaries - store.wedding_diaries.length,
   };
 }
 
@@ -2956,9 +3042,11 @@ export function countersignContractLocal(quoteId: string, updatedData?: Record<s
   const search = String(quoteId || '').toLowerCase().trim();
   const preventivo = search.slice(0, 8);
 
-  const quote = (store.quotes || []).find(
-    (q: any) => q && (String(q.id).toLowerCase() === search || String(q.id).toLowerCase().startsWith(preventivo))
-  );
+  const quote =
+    (store.quotes || []).find((q: any) => q && String(q.id).toLowerCase() === search) ||
+    (!search.startsWith('quote-') && preventivo.length >= 6
+      ? (store.quotes || []).find((q: any) => q && String(q.id).toLowerCase().startsWith(preventivo))
+      : undefined);
 
   if (quote) {
     quote.status = 'firmato';
@@ -2980,9 +3068,13 @@ export function countersignContractLocal(quoteId: string, updatedData?: Record<s
   }
 
   if (!store.signed_contracts) store.signed_contracts = [];
-  const signedIdx = store.signed_contracts.findIndex(
-    (sc: any) => sc && (String(sc.quote_id).toLowerCase() === search || String(sc.quote_id).toLowerCase().startsWith(preventivo) || String(sc.preventivo).toLowerCase() === preventivo)
-  );
+  const signedIdx = store.signed_contracts.findIndex((sc: any) => {
+    if (!sc) return false;
+    const scQid = String(sc.quote_id || '').toLowerCase();
+    const scPrev = String(sc.preventivo || '').toLowerCase();
+    if (scQid === search || scPrev === search) return true;
+    return !search.startsWith('quote-') && (scQid.startsWith(preventivo) || scPrev === preventivo);
+  });
   if (signedIdx >= 0) {
     store.signed_contracts[signedIdx].status = 'firmato';
     store.signed_contracts[signedIdx].in_attesa_controfirma = false;

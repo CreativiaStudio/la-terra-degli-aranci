@@ -20,6 +20,11 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import {
+  addSafeContractKey,
+  isQuoteIdMatch,
+  matchesContractRecordForQuote,
+} from '@/lib/demoRolePlay';
 
 const VAULT_DIRNAME = 'data_backups';
 const CONTRACTS_DIRNAME = 'contracts';
@@ -177,11 +182,7 @@ export async function syncSignedContractsToVault(): Promise<{ exported: number }
     for (const contract of signedRecords) {
       if (!contract) continue;
       for (const value of [contract.quote_id, contract.preventivo, contract.quoteId]) {
-        if (!value) continue;
-        const key = String(value).trim().toLowerCase();
-        if (!key) continue;
-        signedKeys.add(key);
-        signedKeys.add(key.slice(0, 8));
+        addSafeContractKey(signedKeys, value);
       }
     }
 
@@ -196,38 +197,19 @@ export async function syncSignedContractsToVault(): Promise<{ exported: number }
             .toLowerCase() === id
       );
       if (exact) return exact;
-      return (
-        signedRecords.find((sc) => {
-          if (!sc) return false;
-          const key = String(sc.quote_id || sc.preventivo || sc.quoteId || '')
-            .trim()
-            .toLowerCase();
-          if (!key || key.length < 8 || id.length < 8) return false;
-          return id.startsWith(key) || key.startsWith(id);
-        }) || null
-      );
+      return signedRecords.find((sc) => matchesContractRecordForQuote(sc, id)) || null;
     };
 
     const records: Array<{ quoteId: string; data: any; source: string }> = [];
     const covered = new Set<string>();
 
-    /**
-     * Confronto id firmato tollerante ma senza falsi positivi: match esatto,
-     * oppure prefisso bidirezionale solo se entrambe le stringhe hanno almeno
-     * 8 caratteri (evita collisioni tra id brevi come 'quote-de…').
-     */
     const isSignedByRecord = (quoteId: string): boolean => {
-      const id = String(quoteId || '').trim().toLowerCase();
-      if (!id) return false;
-      if (signedKeys.has(id)) return true;
-      return signedRecords.some((sc) => {
-        if (!sc) return false;
-        const key = String(sc.quote_id || sc.preventivo || sc.quoteId || '')
-          .trim()
-          .toLowerCase();
-        if (!key || key.length < 8 || id.length < 8) return false;
-        return id.startsWith(key) || key.startsWith(id);
-      });
+      const candidates = new Set<string>();
+      addSafeContractKey(candidates, quoteId);
+      for (const c of candidates) {
+        if (signedKeys.has(c)) return true;
+      }
+      return signedRecords.some((sc) => matchesContractRecordForQuote(sc, quoteId));
     };
 
     for (const q of store.quotes || []) {
@@ -256,9 +238,7 @@ export async function syncSignedContractsToVault(): Promise<{ exported: number }
         .trim()
         .toLowerCase();
       if (!key) continue;
-      const alreadyCovered = [...covered].some(
-        (id) => id === key || (id.length >= 8 && key.length >= 8 && (id.startsWith(key) || key.startsWith(id)))
-      );
+      const alreadyCovered = [...covered].some((id) => isQuoteIdMatch(id, key));
       if (alreadyCovered) continue;
       records.push({
         quoteId: String(sc.quote_id || sc.preventivo || sc.quoteId),

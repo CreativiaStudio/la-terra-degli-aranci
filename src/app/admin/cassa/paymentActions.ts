@@ -18,7 +18,9 @@ import {
 } from '@/lib/eventLedger';
 import { logActivity, logError } from '@/lib/blackbox';
 import { hydrateStoreFromCloud, persistStoreToCloud } from '@/lib/cloudStoreSync';
-import { findProjectedGCalQuoteById } from '@/lib/gcalProjection';
+import { invalidateDataCache } from '@/lib/dataHelper';
+import { findProjectedGCalQuoteById, invalidateGCalProjectionCache } from '@/lib/gcalProjection';
+import { isDemoEntity } from '@/lib/demoRolePlay';
 
 /** Payload di registrazione di un incasso reale. */
 export interface RecordPaymentPayload {
@@ -54,9 +56,14 @@ export interface CancelPaymentResult {
  */
 function revalidateEvent(quoteId?: string): void {
   revalidatePath('/admin');
+  revalidatePath('/admin/calendario');
+  revalidatePath('/segreteria');
   revalidatePath('/admin/cassa');
   revalidatePath('/admin/eventi');
   revalidatePath('/admin/eventi-cassa');
+  revalidatePath('/admin/clienti');
+  revalidatePath('/admin/clienti/[id]', 'page');
+  revalidatePath('/admin/statistiche');
   if (quoteId) revalidatePath(`/admin/eventi/${quoteId}`);
   revalidatePath('/cliente');
 }
@@ -149,9 +156,12 @@ export async function recordPaymentAction(
       riferimento: payload.riferimento,
       note: payload.note,
       registrato_da: String(payload.registrato_da || 'admin').trim() || 'admin',
+      ...(isDemoEntity(existingQuote) ? { is_demo: true } : {}),
     });
 
     await persistStoreToCloud();
+    invalidateDataCache();
+    invalidateGCalProjectionCache();
     revalidateEvent(quoteId);
 
     logActivity({
@@ -210,7 +220,9 @@ export async function cancelPaymentAction(
     }
 
     await persistStoreToCloud();
-    revalidateEvent();
+    invalidateDataCache();
+    invalidateGCalProjectionCache();
+    revalidateEvent(existing?.quote_id);
 
     logActivity({
       category: 'CASSA',

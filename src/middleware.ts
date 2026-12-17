@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { verifySessionToken, SESSION_COOKIE_NAME, UserRole } from '@/lib/session';
+import {
+  checkBasicAuthAdminHeader,
+  verifySessionToken,
+  SESSION_COOKIE_NAME,
+  UserRole,
+} from '@/lib/session';
 
 const CLIENT_COOKIE_NAME = 'tda_client_session';
 
@@ -60,25 +65,9 @@ export async function middleware(req: NextRequest) {
   const { pathname, search } = req.nextUrl;
 
   // 1. Verifica HTTP Basic Auth per retrocompatibilità e automazioni admin
-  const basicAuth = req.headers.get('authorization');
-  let isBasicAuthAdmin = false;
-  let basicAuthProvided = false;
-
-  if (basicAuth && basicAuth.startsWith('Basic ')) {
-    basicAuthProvided = true;
-    try {
-      const authValue = basicAuth.split(' ')[1];
-      const [user, pwd] = atob(authValue).split(':');
-      const expectedUser = process.env.ADMIN_USERNAME || 'admin';
-      const expectedPwd = process.env.ADMIN_PASSWORD || 'Roberto2026!';
-
-      if (user === expectedUser && pwd === expectedPwd) {
-        isBasicAuthAdmin = true;
-      }
-    } catch {
-      // Ignora credenziali malformate
-    }
-  }
+  const basicCheck = checkBasicAuthAdminHeader(req.headers.get('authorization'));
+  const isBasicAuthAdmin = basicCheck.validAdmin;
+  const basicAuthProvided = basicCheck.provided;
 
   // 2. Estrai e verifica token di sessione da cookie (Staff & Client Magic Link)
   const sessionCookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
@@ -153,6 +142,22 @@ export async function middleware(req: NextRequest) {
     }
 
     return redirectToLogin();
+  }
+
+  // 5b. Protezione /api/calendario-window (ammessi esclusivamente admin e segreteria)
+  if (pathname.startsWith('/api/calendario-window')) {
+    if (currentRole === 'admin' || currentRole === 'segreteria') {
+      const requestHeaders = new Headers(req.headers);
+      requestHeaders.set('x-user-role', currentRole);
+      if (currentRole === 'segreteria') {
+        requestHeaders.set('x-financial-data-access', 'blocked');
+      }
+      return NextResponse.next({ request: { headers: requestHeaders } });
+    }
+    return NextResponse.json(
+      { error: 'Accesso Negato: Autorizzazione staff calendario richiesta' },
+      { status: isStaffOrUserAuthenticated ? 403 : 401 }
+    );
   }
 
   // 6. Protezione /segreteria/:path* (ammessi segreteria e admin)
@@ -246,6 +251,26 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // 10b. Protezione /api/estratto-conto (ammessi admin o client intestatario; segreteria/planner -> 403)
+  if (pathname.startsWith('/api/estratto-conto')) {
+    const isClientRole = currentRole === 'wedding' || currentRole === 'privato' || currentRole === 'storico';
+    if (currentRole === 'segreteria' || currentRole === 'planner') {
+      return NextResponse.json(
+        { error: 'Accesso Negato: Estratto Conto riservato a Direzione e Clienti' },
+        { status: 403 }
+      );
+    }
+    if (currentRole === 'admin' || isClientRole || clientSession) {
+      const requestHeaders = new Headers(req.headers);
+      requestHeaders.set('x-user-role', currentRole || 'wedding');
+      return NextResponse.next({ request: { headers: requestHeaders } });
+    }
+    return NextResponse.json(
+      { error: 'Accesso Negato: Sessione richiesta' },
+      { status: 401 }
+    );
+  }
+
   // 11. Protezione avvio OAuth Google Calendar (/api/auth/google) -> solo admin
   if (pathname === '/api/auth/google') {
     if (currentRole !== 'admin') {
@@ -277,11 +302,14 @@ export const config = {
     '/',
     '/admin/:path*',
     '/api/admin/:path*',
+    '/api/calendario-window',
+    '/api/calendario-window/:path*',
     '/segreteria/:path*',
     '/planner/:path*',
     '/cliente/:path*',
     '/preventivi/:path*',
     '/api/ai-concierge',
+    '/api/estratto-conto',
     '/api/auth/google',
     '/api/cron/:path*',
     '/login',

@@ -40,7 +40,10 @@ export default async function CalendarioPage({
     }
   }
 
-  const data = await loadCalendarioPageData({ includeFinancials: true });
+  const data = await loadCalendarioPageData({
+    includeFinancials: true,
+    centerMonth: initialMonth,
+  });
 
   return (
     <CalendarioClient
@@ -58,6 +61,8 @@ export default async function CalendarioPage({
       gcalWriteEnabled={data.gcalWriteEnabled}
       initialBannerMessage={gcalBannerMessage}
       registeredClients={data.registeredClients}
+      paidQuoteIds={data.paidQuoteIds}
+      loadedWindow={data.loadedWindow}
     />
   );
 }

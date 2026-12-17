@@ -396,7 +396,7 @@ test("4. computeExecutiveSummary & computeCategoryMix producono trend crescita/c
     { id: "q1", client_id: "c1", data_evento: "2025-06-10", turno: "cena", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "firmato", location: "laterradegliaranci" },
     { id: "q2", client_id: "c2", data_evento: "2025-09-12", turno: "pranzo", tipo_evento: "eventi", sotto_tipo_evento: "Evento Privato", status: "firmato", location: "laterradegliaranci" },
     { id: "q3", client_id: "c3", data_evento: "2026-06-14", turno: "cena", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "firmato", location: "laterradegliaranci" },
-    { id: "q4", client_id: "c4", data_evento: "2026-07-05", turno: "pranzo", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "opzione", is_verbal_confirmation: true, location: "villa_pagodina" },
+    { id: "q4", client_id: "c4", data_evento: "2026-07-05", turno: "pranzo", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "opzione", is_option_deadline: true, location: "villa_pagodina" },
     { id: "q5", client_id: "c5", data_evento: "2027-06-20", turno: "cena", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "firmato", location: "laterradegliaranci" },
     { id: "q6", client_id: "c6", data_evento: "2028-05-15", turno: "cena", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "firmato", location: "laterradegliaranci" },
   ];

@@ -226,21 +226,39 @@ export default function DemoRoleSwitcher() {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMinimized(true)}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#a8a29e",
-                cursor: "pointer",
-                fontSize: "1rem",
-                padding: "0.2rem 0.4rem",
-              }}
-              title="Riduci a pillola"
-            >
-              ✕
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+              <a
+                href="/admin/demo-percorso"
+                style={{
+                  background: "rgba(229, 140, 44, 0.18)",
+                  border: "1px solid rgba(229, 140, 44, 0.55)",
+                  color: "#fbbf24",
+                  borderRadius: "8px",
+                  padding: "0.24rem 0.6rem",
+                  fontSize: "0.72rem",
+                  fontWeight: 700,
+                  textDecoration: "none",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                🎭 Role Play 5+5
+              </a>
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "#a8a29e",
+                  cursor: "pointer",
+                  fontSize: "1rem",
+                  padding: "0.2rem 0.4rem",
+                }}
+                title="Riduci a pillola"
+              >
+                ✕
+              </button>
+            </div>
           </div>
 
           {/* Bottoni dei 6 Ruoli */}

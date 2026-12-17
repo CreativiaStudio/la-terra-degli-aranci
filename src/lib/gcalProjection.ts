@@ -3,6 +3,11 @@ import type { Appointment, GoogleCalendarEvent } from "./localDb";
 import { normalizePhoneNumber } from "./calendarSyncEngine";
 import {
   fetchAllAppointmentsFromSupabase,
+  fetchAppointmentsAndGCalForClientFromSupabase,
+  fetchAppointmentsWindowFromSupabase,
+  fetchGCalAppointmentsWindowFromSupabase,
+  getClientByIdFromSupabase,
+  getGCalEventByIdFromSupabase,
   isSupabasePrimaryEnabled,
 } from "./supabaseDb";
 import {
@@ -10,6 +15,7 @@ import {
   extractNameFromEmail,
   formatClientCode,
   formatEventCode,
+  isQuestionMarkUnpaidEvent,
   isUnknownOrDirtyClientName,
   parseSmartGCalEvent,
   splitCleanClientName,
@@ -182,15 +188,38 @@ function mapLocationToSpazi(loc?: GoogleCalendarEvent["location"]): {
  * in oggetti `Appointment` nativi per `/admin` e `/segreteria`, fondendoli senza duplicati
  * con gli appuntamenti inseriti direttamente dal gestionale.
  */
-export async function getMergedRealAppointments(localAppointments: Appointment[]): Promise<Appointment[]> {
-  const [gcalState, sbAppointments] = await Promise.all([
-    getGCalStateCached(),
-    isSupabasePrimaryEnabled() ? fetchAllAppointmentsFromSupabase().catch(() => null) : Promise.resolve(null),
-  ]);
-  const gcalEvents = gcalState?.events || [];
+export async function getMergedRealAppointments(
+  localAppointments: Appointment[],
+  options?: { windowStartIso?: string; windowEndIso?: string; clientId?: string }
+): Promise<Appointment[]> {
+  let gcalEvents: GoogleCalendarEvent[] = [];
   const gcalClientsById = new Map<string, any>();
-  for (const c of gcalState?.clients || []) {
-    if (c?.id) gcalClientsById.set(String(c.id), c);
+  let sbAppointments: Appointment[] | null = null;
+
+  if (isSupabasePrimaryEnabled() && options?.clientId) {
+    const clientData = await fetchAppointmentsAndGCalForClientFromSupabase(options.clientId).catch(() => null);
+    sbAppointments = clientData?.appointments ?? null;
+    gcalEvents = clientData?.gcalEvents ?? [];
+  } else if (isSupabasePrimaryEnabled() && options?.windowStartIso) {
+    const [winAppts, winGCal] = await Promise.all([
+      fetchAppointmentsWindowFromSupabase(options.windowStartIso, options.windowEndIso).catch(() => null),
+      fetchGCalAppointmentsWindowFromSupabase(options.windowStartIso, options.windowEndIso).catch(() => null),
+    ]);
+    sbAppointments = winAppts;
+    gcalEvents = winGCal?.events || [];
+    for (const c of winGCal?.clients || []) {
+      if (c?.id) gcalClientsById.set(String(c.id), c);
+    }
+  } else {
+    const [gcalState, sbAppts] = await Promise.all([
+      getGCalStateCached(),
+      isSupabasePrimaryEnabled() ? fetchAllAppointmentsFromSupabase().catch(() => null) : Promise.resolve(null),
+    ]);
+    sbAppointments = sbAppts;
+    gcalEvents = gcalState?.events || [];
+    for (const c of gcalState?.clients || []) {
+      if (c?.id) gcalClientsById.set(String(c.id), c);
+    }
   }
 
   // Base primaria: Supabase `appointments` (se attiva) + appuntamenti locali deduplicati per id
@@ -296,7 +325,9 @@ export function projectGCalEventToQuote(ev: GoogleCalendarEvent, linkedClient?: 
   const eventId = `gcal-ev-${ev.gcal_id || ev.id}`;
   const clientId = String(ev.client_id || `gcal-client-anon-${ev.gcal_id || ev.id}`);
   const isWedding = resolved.isWedding;
-  const isOpzione = ev.event_kind === "opzione" || Boolean(ev.is_verbal_confirmation);
+  const isUnpaidConfirmation = isQuestionMarkUnpaidEvent(ev);
+  const isOpzione =
+    !isUnpaidConfirmation && (ev.event_kind === "opzione" || Boolean(ev.is_option_deadline));
   const isAmici = ev.event_kind === "amici" || Boolean(ev.is_amici);
 
   return {
@@ -316,6 +347,8 @@ export function projectGCalEventToQuote(ev: GoogleCalendarEvent, linkedClient?: 
     prezzo: 0,
     totale_calcolato: 0,
     status: isOpzione ? "opzione" : "firmato",
+    event_kind: isAmici ? "amici" : isUnpaidConfirmation ? "evento" : ev.event_kind || "evento",
+    is_verbal_confirmation: isUnpaidConfirmation,
     source: "google_calendar",
     gcal_id: ev.gcal_id || ev.id,
     calendar_name: ev.calendar_name || "Segreteria",
@@ -404,11 +437,18 @@ export async function getMergedRealQuotes(existingQuotes: any[]): Promise<any[]>
     if (matchIdx !== undefined) {
       // Arricchisce in place eventuali metadati GCal non presenti sullo schema base Supabase,
       // preservando rigorosamente tutti i dati economici e di contratto di Supabase!
+      // Promuove anche eventuali record '?' salvati con vecchio status='opzione' a data certa ('firmato').
       const baseQ = mergedExisting[matchIdx];
       const rich = projectGCalEventToQuote(ev, baseQ.clients || linkedClient);
+      const isLegacyUnpaidQ =
+        (isQuestionMarkUnpaidEvent(baseQ) || isQuestionMarkUnpaidEvent(ev)) &&
+        String(baseQ.status || "").toLowerCase() === "opzione";
       mergedExisting[matchIdx] = {
         ...rich,
         ...baseQ,
+        ...(isLegacyUnpaidQ
+          ? { status: "firmato", event_kind: "evento", is_verbal_confirmation: true }
+          : {}),
         codice_evento: baseQ.codice_evento || rich.codice_evento,
         contract_code: baseQ.contract_code || rich.contract_code,
         sotto_tipo_evento: baseQ.sotto_tipo_evento || rich.sotto_tipo_evento,
@@ -433,13 +473,31 @@ export async function getMergedRealQuotes(existingQuotes: any[]): Promise<any[]>
     projected.push(projectGCalEventToQuote(ev, linkedClient));
   }
 
+  for (let i = 0; i < mergedExisting.length; i++) {
+    const q = mergedExisting[i];
+    if (q && String(q.status || "").toLowerCase() === "opzione" && isQuestionMarkUnpaidEvent(q)) {
+      mergedExisting[i] = { ...q, status: "firmato", event_kind: "evento", is_verbal_confirmation: true };
+    }
+  }
+
   return [...mergedExisting, ...projected];
 }
 
-/** Trova un singolo evento proiettato da Google Calendar per ID (`gcal-ev-...` o `gcal-...`). */
+/** Trova un singolo evento proiettato da Google Calendar per ID (`gcal-ev-...` o `gcal-...`) con lookup mirata su Supabase. */
 export async function findProjectedGCalQuoteById(id: string): Promise<any | null> {
   const needle = String(id || "").trim();
   if (!needle) return null;
+
+  if (isSupabasePrimaryEnabled()) {
+    const sbEv = await getGCalEventByIdFromSupabase(needle).catch(() => null);
+    if (sbEv) {
+      const linkedClient = sbEv.client_id
+        ? await getClientByIdFromSupabase(String(sbEv.client_id)).catch(() => null)
+        : null;
+      return projectGCalEventToQuote(sbEv, linkedClient);
+    }
+  }
+
   const gcalState = await getGCalStateCached();
   if (!gcalState) return null;
 

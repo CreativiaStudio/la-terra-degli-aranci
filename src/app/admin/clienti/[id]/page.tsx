@@ -4,7 +4,13 @@ import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getGCalClientsMap, getMergedRealAppointments, getMergedRealQuotes } from "@/lib/gcalProjection";
-import { formatEventCode } from "@/lib/gcalSmartParser";
+import {
+  collectPaymentsForEvent,
+  formatEventCode,
+  isQuestionMarkUnpaidEvent,
+  mergePaymentsDeduplicated,
+} from "@/lib/gcalSmartParser";
+import { fetchAllPaymentsFromSupabase, getClientByIdFromSupabase } from "@/lib/supabaseDb";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import {
@@ -12,6 +18,7 @@ import {
   isConfirmedRealEvent,
   isOptionDeadlineRecord,
 } from "@/lib/clientJourneyHelper";
+import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
 import ClienteDettaglioClient from "./ClienteDettaglioClient";
 import type {
   ClienteDetail,
@@ -47,11 +54,7 @@ function formulaLabel(quote: any): string {
 
 /** Un contratto è "firmato" se la quote lo dichiara o esiste un record firmato. */
 function matchesSignedContract(record: any, quote: any): boolean {
-  const qid = String(record?.quote_id || record?.preventivo || record?.quoteId || "").toLowerCase();
-  if (!qid) return false;
-  const id = String(quote?.id || "").toLowerCase();
-  if (!id) return false;
-  return qid === id || id.startsWith(qid) || qid.startsWith(id) || qid.startsWith(id.slice(0, 8));
+  return matchesContractRecordForQuote(record, quote);
 }
 
 /** Costruisce il link al contratto precompilato per una quote esistente. */
@@ -87,17 +90,19 @@ export default async function ClienteDettaglioPage({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await hydrateStoreFromCloud();
+  await hydrateStoreFromCloud({ scopes: ["r2", "payments"] });
   const { id } = await params;
   const store = getStore();
 
   // Unione dati: Supabase EU (Source of Truth primaria) + store locale + Open Day + clienti/eventi/appuntamenti GCal.
-  const [supabaseClients, quotesFromFast, openDayData, gcalClientsData, allAppointments] = await Promise.all([
+  const [sbFullClient, supabaseClients, quotesFromFast, openDayData, gcalClientsData, allAppointments, sbPayments] = await Promise.all([
+    getClientByIdFromSupabase(id).catch(() => null),
     getClientsFast().catch(() => []),
     getQuotesFast().catch(() => []),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
     getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
-    getMergedRealAppointments(store.appointments || []).catch(() => store.appointments || []),
+    getMergedRealAppointments(store.appointments || [], { clientId: id }).catch(() => store.appointments || []),
+    fetchAllPaymentsFromSupabase().catch(() => null),
   ]);
   const quoteMap = new Map<string, any>();
   for (const q of quotesFromFast || []) {
@@ -108,10 +113,13 @@ export default async function ClienteDettaglioPage({
   }
   const quotes: any[] = await getMergedRealQuotes([...quoteMap.values()]);
 
-  // Anagrafica di riferimento: Supabase EU (primaria) + store locale + Google Calendar + snapshot quote + Open Day.
+  // Anagrafica di riferimento: Supabase EU (primaria, con diary_answers completo per ID) + store locale + Google Calendar + snapshot quote + Open Day.
   const clientMap = new Map<string, any>();
+  if (sbFullClient && sbFullClient.id) {
+    clientMap.set(String(sbFullClient.id), sbFullClient);
+  }
   for (const sc of supabaseClients || []) {
-    if (sc && sc.id) clientMap.set(String(sc.id), sc);
+    if (sc && sc.id && !clientMap.has(String(sc.id))) clientMap.set(String(sc.id), sc);
   }
   for (const c of store.clients || []) {
     if (c && c.id && !clientMap.has(String(c.id))) clientMap.set(String(c.id), c);
@@ -218,15 +226,8 @@ export default async function ClienteDettaglioPage({
   );
   const today = new Date().toISOString().slice(0, 10);
 
-  // 2. Indici in memoria per pagamenti e variazioni.
-  const paymentsByQuote = new Map<string, any[]>();
-  for (const p of store.payments || []) {
-    const key = String(p?.quote_id || "").toLowerCase();
-    if (!key) continue;
-    const list = paymentsByQuote.get(key);
-    if (list) list.push(p);
-    else paymentsByQuote.set(key, [p]);
-  }
+  // 2. Pagamenti deduplicati (Supabase + locale) e indice variazioni.
+  const mergedPayments = mergePaymentsDeduplicated(store.payments, sbPayments);
 
   const changesByQuote = new Map<string, any[]>();
   for (const c of store.quote_changes || []) {
@@ -271,6 +272,7 @@ export default async function ClienteDettaglioPage({
       q.status === "firmato" ||
         q.data_firma ||
         q.signed_at ||
+        isQuestionMarkUnpaidEvent(q) ||
         signedContracts.some((record: any) => matchesSignedContract(record, q))
     )
   );
@@ -282,7 +284,12 @@ export default async function ClienteDettaglioPage({
     const q = linkedQuotes[qi];
     const isSigned = quoteSignedFlags[qi];
     const qid = String(q.id || "").toLowerCase();
-    const payments = paymentsByQuote.get(qid) || [];
+    const payments = collectPaymentsForEvent(mergedPayments, [
+      q.id,
+      q.gcal_id,
+      q.gcal_id ? `gcal-ev-${q.gcal_id}` : null,
+      q.tda_entity_id,
+    ]);
     const changes = changesByQuote.get(qid) || [];
     const confirmed = changes.filter((c: any) => c?.status === "confermato");
     const pending = changes.filter((c: any) => c?.status === "pending");
@@ -327,6 +334,10 @@ export default async function ClienteDettaglioPage({
     if (created && (!earliestEvent || created < earliestEvent)) earliestEvent = created;
 
     const stage = deriveEventStage(q, { today, isSigned });
+    const hasValidPayment = payments.some(
+      (p: any) => p && p.stato !== "annullato" && Number(p.importo_cents) > 0
+    );
+    const awaitingDepositLabel = isQuestionMarkUnpaidEvent(q) && !hasValidPayment ? " (? Senza acconto)" : "";
 
     ricevimenti.push({
       id: String(q.id || ""),
@@ -338,7 +349,7 @@ export default async function ClienteDettaglioPage({
       spazi: Array.isArray(q.spazi_riservati) ? q.spazi_riservati.map((s: unknown) => String(s)) : [],
       codiceTda: formatEventCode(String(q.id || ""), q.contract_code),
       stage: stage.stage,
-      stageLabel: stage.label,
+      stageLabel: `${stage.label}${awaitingDepositLabel}`,
         badgeColor: stage.badgeColor,
         concordato: ledger.concordato_cents / 100,
         incassato: ledger.incassato_cents / 100,

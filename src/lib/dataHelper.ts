@@ -1,7 +1,13 @@
 import { getServiceSupabase } from "@/lib/supabase";
-import { getAllQuotesLocal, getServicesCatalogLocal, getAllWeddingDiariesLocal } from "@/lib/localDb";
+import {
+  getAllQuotesLocal,
+  getServicesCatalogLocal,
+  getAllWeddingDiariesLocal,
+  getStore,
+} from "@/lib/localDb";
 import { ServiceCatalogItem } from "@/lib/servicesCatalog";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 import {
   fetchAllClientsFromSupabase,
   fetchAllQuotesFromSupabase,
@@ -14,7 +20,7 @@ import {
  * riduce di >95% il traffico in uscita su Supabase mantenendolo ampiamente sotto
  * la soglia gratuita di 5 GB/mese (target reale < 50 MB/mese).
  */
-const CACHE_TTL_MS = 180_000;
+const CACHE_TTL_MS = 300_000;
 let clientsCache: { data: any[]; ts: number } | null = null;
 let quotesCache: { data: any[]; ts: number } | null = null;
 let diariesCache: { data: any[]; ts: number } | null = null;
@@ -37,7 +43,7 @@ const CLIENT_COLUMNS =
   "id,nome,cognome,email,telefono,partner,sposera_nome,codice_fiscale,partita_iva,ragione_sociale,sdi,pec,tipo_cliente,tags,lead_source,provenienza,note,created_at,updated_at";
 
 const QUOTE_COLUMNS =
-  "id,client_id,tipo_evento,data_evento,turno,tipo_esclusiva,formula_opzione,spazi_riservati,numero_ospiti,prezzo,totale_calcolato,importo_caparra,importo_secondo_acconto,status,data_firma,items,created_at,updated_at";
+  "id,client_id,tipo_evento,data_evento,turno,tipo_esclusiva,formula_opzione,spazi_riservati,numero_ospiti,prezzo,sconto_fisso,totale_calcolato,importo_caparra,importo_secondo_acconto,status,data_firma,items,created_at,updated_at";
 
 const DIARY_COLUMNS =
   "id,client_id,quote_id,palette_colori,stile_floreale,note_sposi,canzoni,menu,intolleranze,completamento_percentuale,created_at,updated_at";
@@ -87,52 +93,92 @@ export function mapServiceCatalogItemToSupabaseRow(item: ServiceCatalogItem): Re
   };
 }
 
+function overlayLocalDemoClients(baseClients: any[]): any[] {
+  const store = getStore();
+  const demoClients = (store.clients || []).filter((c: any) => isDemoEntity(c));
+  if (demoClients.length === 0) return baseClients;
+
+  const byId = new Map<string, any>();
+  for (const c of baseClients || []) {
+    if (c && c.id && !isDemoEntity(c)) {
+      byId.set(String(c.id).toLowerCase(), c);
+    }
+  }
+  for (const dc of demoClients) {
+    if (dc && dc.id) {
+      byId.set(String(dc.id).toLowerCase(), dc);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function overlayLocalDemoQuotes(baseQuotes: any[]): any[] {
+  const store = getStore();
+  const demoQuotes = getAllQuotesLocal().filter((q: any) => isDemoEntity(q));
+  if (demoQuotes.length === 0) return baseQuotes;
+
+  const byId = new Map<string, any>();
+  for (const q of baseQuotes || []) {
+    if (q && q.id && !isDemoEntity(q)) {
+      byId.set(String(q.id).toLowerCase(), q);
+    }
+  }
+  for (const dq of demoQuotes) {
+    if (!dq || !dq.id) continue;
+    const key = String(dq.id).toLowerCase();
+    const client =
+      dq.clients ||
+      (store.clients || []).find((c: any) => c && c.id === dq.client_id) ||
+      null;
+    byId.set(key, { ...dq, clients: client });
+  }
+  return Array.from(byId.values());
+}
+
 export async function getClientsFast(): Promise<any[]> {
   const now = Date.now();
   if (clientsCache && now - clientsCache.ts < CACHE_TTL_MS) {
-    return clientsCache.data;
+    return overlayLocalDemoClients(clientsCache.data);
   }
-
-  await hydrateStoreFromCloud().catch(() => undefined);
 
   if (isSupabasePrimaryEnabled()) {
     try {
       const data = await fetchAllClientsFromSupabase();
       if (Array.isArray(data)) {
         clientsCache = { data, ts: Date.now() };
-        return data;
+        return overlayLocalDemoClients(data);
       }
     } catch (err: any) {
       console.warn("[dataHelper] Avviso lettura paginata clients Supabase:", err?.message || err);
     }
   }
 
-  return [];
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+  return overlayLocalDemoClients(getStore().clients || []);
 }
 
 export async function getQuotesFast(): Promise<any[]> {
   const now = Date.now();
   if (quotesCache && now - quotesCache.ts < CACHE_TTL_MS) {
-    return quotesCache.data;
+    return overlayLocalDemoQuotes(quotesCache.data);
   }
-
-  await hydrateStoreFromCloud().catch(() => undefined);
 
   if (isSupabasePrimaryEnabled()) {
     try {
       const data = await fetchAllQuotesFromSupabase();
       if (Array.isArray(data) && data.length > 0) {
         quotesCache = { data, ts: Date.now() };
-        return data;
+        return overlayLocalDemoQuotes(data);
       }
     } catch (err: any) {
       console.warn("[dataHelper] Avviso lettura paginata quotes Supabase:", err?.message || err);
     }
   }
 
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
   const localQuotes = getAllQuotesLocal();
   quotesCache = { data: localQuotes, ts: Date.now() };
-  return localQuotes;
+  return overlayLocalDemoQuotes(localQuotes);
 }
 
 export async function getWeddingDiariesFast(): Promise<any[]> {
@@ -141,7 +187,7 @@ export async function getWeddingDiariesFast(): Promise<any[]> {
     return diariesCache.data;
   }
 
-  await hydrateStoreFromCloud().catch(() => undefined);
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2500);

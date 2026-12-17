@@ -17,6 +17,7 @@ interface PaymentScheduleProps {
   totalAmount?: number;
   importoCaparra?: number;
   importoSecondoAcconto?: number;
+  tipoEvento?: string;
   isSigned?: boolean;
   hasEconomicContract?: boolean;
   recordedPayments?: ClientOfficialPayment[];
@@ -43,6 +44,7 @@ export default function PaymentSchedule({
   totalAmount = 0,
   importoCaparra,
   importoSecondoAcconto,
+  tipoEvento,
   isSigned = true,
   hasEconomicContract,
   recordedPayments = [],
@@ -74,12 +76,37 @@ export default function PaymentSchedule({
   if (!isPlanActive) {
     return (
       <div style={{ background: "#ffffff", borderRadius: "18px", padding: "clamp(1.1rem, 3vw, 2.2rem)", boxShadow: "0 10px 30px rgba(0,0,0,0.03)", border: "1px solid #eee7de" }}>
-        <span style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 700 }}>
-          {isEng ? "PAYMENT PLAN & DEPOSITS" : "PIANO ACCONTI & SCADENZE"}
-        </span>
-        <h2 style={{ fontSize: "1.65rem", color: "#1e1b18", marginTop: "0.3rem", marginBottom: "0.8rem" }}>
-          💶 {isEng ? "Deposits & Schedule" : "Scadenzario Acconti & Coordinate Bancarie"}
-        </h2>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "0.75rem", marginBottom: "0.8rem" }}>
+          <div>
+            <span style={{ fontSize: "0.8rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 700 }}>
+              {isEng ? "PAYMENT PLAN & DEPOSITS" : "PIANO ACCONTI & SCADENZE"}
+            </span>
+            <h2 style={{ fontSize: "1.65rem", color: "#1e1b18", marginTop: "0.3rem", marginBottom: 0 }}>
+              💶 {isEng ? "Deposits & Schedule" : "Scadenzario Acconti & Coordinate Bancarie"}
+            </h2>
+          </div>
+          {quoteId && (
+            <a
+              href={`/api/estratto-conto?quoteId=${encodeURIComponent(quoteId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.45rem",
+                padding: "0.6rem 1rem",
+                borderRadius: "10px",
+                background: "#1e1b18",
+                color: "#ffffff",
+                textDecoration: "none",
+                fontWeight: 700,
+                fontSize: "0.84rem",
+              }}
+            >
+              📊 {isEng ? "Statement PDF" : "Estratto Conto PDF"}
+            </a>
+          )}
+        </div>
         <div style={{ background: "#fcfaf6", border: "1px solid #eadfcd", borderRadius: "14px", padding: "1.2rem 1.35rem", color: "#5a4a35", fontSize: "0.94rem", lineHeight: 1.6 }}>
           <strong>ℹ️ {isEng ? "No digital payment plan active yet" : "Nessun piano rate digitale attivo al momento"}</strong>
           <div style={{ marginTop: "0.3rem", color: "#78716c", fontSize: "0.88rem" }}>
@@ -92,12 +119,18 @@ export default function PaymentSchedule({
     );
   }
 
-  // Disciplinare TDA: 1° acconto fisso €1.500 (Santo Stefano S.r.l.), 2° acconto €3.000 a -6 mesi (Iovino Banqueting S.r.l.), Saldo finale a 10-15gg.
-  const hasFrozenInstallments = importoCaparra != null && importoSecondoAcconto != null;
-  const caparra = hasFrozenInstallments ? importoCaparra! : Math.min(1500, totalAmount);
-  const secondoAcconto = hasFrozenInstallments
-    ? importoSecondoAcconto!
-    : Math.min(3000, Math.max(0, totalAmount - caparra));
+  const isWedding = !tipoEvento || String(tipoEvento).trim().toLowerCase() === "wedding";
+  const defaultCaparraTarget = isWedding ? 1500 : 1000;
+  const caparra =
+    importoCaparra != null && Number.isFinite(Number(importoCaparra))
+      ? Math.max(0, Math.min(Number(importoCaparra), totalAmount))
+      : Math.min(defaultCaparraTarget, totalAmount);
+  const secondoAcconto =
+    importoSecondoAcconto != null && Number.isFinite(Number(importoSecondoAcconto))
+      ? Math.max(0, Math.min(Number(importoSecondoAcconto), Math.max(0, totalAmount - caparra)))
+      : isWedding
+        ? Math.min(3000, Math.max(0, totalAmount - caparra))
+        : 0;
   const saldo = Math.max(0, totalAmount - caparra - secondoAcconto);
 
   const totalPaid = recordedPayments.reduce((acc, p) => acc + (Number(p?.importo) || 0), 0);
@@ -109,13 +142,28 @@ export default function PaymentSchedule({
   const dataSecondoAcconto = eventDate ? sixMonthsBefore(eventDate) : null;
   const daysDiffSecondo = dataSecondoAcconto ? getDaysDiff(dataSecondoAcconto) : null;
 
-  // Banner scadenza attiva per la coppia (solo se il 2° acconto non risulta ancora saldato)
+  // Banner scadenza attiva per la coppia (solo se il 2° acconto è dovuto e non ancora saldato)
   const isSecondoOverdue = !secondoPaid && secondoAcconto > 0 && daysDiffSecondo !== null && daysDiffSecondo < 0;
   const isSecondoUpcoming = !secondoPaid && secondoAcconto > 0 && daysDiffSecondo !== null && daysDiffSecondo >= 0 && daysDiffSecondo <= 30;
 
-  const payments = [
+  const payments: Array<{
+    step: string;
+    amount: number;
+    dueDate: string;
+    company: string;
+    iban: string | null;
+    banca: string | null;
+    ibanKey: string | null;
+    status: string;
+    isOverdue?: boolean;
+    isUpcoming?: boolean;
+    daysDiff?: number | null;
+    desc: string;
+  }> = [
     {
-      step: isEng ? "1. First Deposit (€1,500 Fixed)" : "1. Caparra / 1° Acconto",
+      step: isEng
+        ? `1. First Deposit (€${caparra.toLocaleString("it-IT")})`
+        : "1. Caparra / 1° Acconto",
       amount: caparra,
       dueDate: isEng ? "Upon Contract Signing" : "Alla firma del contratto",
       company: SANTO_STEFANO_CORP.ragioneSociale,
@@ -124,41 +172,47 @@ export default function PaymentSchedule({
       ibanKey: "ss",
       status: caparraPaid ? "paid" : "pending",
       desc: isEng
-        ? "Confirmation deposit to hold the date and secure villa exclusivity."
+        ? "Confirmation deposit to hold the date and secure venue exclusivity."
         : "Versamento di conferma per la prenotazione della data ed esclusiva location.",
     },
+    ...(secondoAcconto > 0
+      ? [
+          {
+            step: isEng ? "2. Second Deposit" : "2. Secondo Acconto",
+            amount: secondoAcconto,
+            dueDate: dataSecondoAcconto
+              ? `${isEng ? "Due on" : "Scadenza il"} ${formatDate(dataSecondoAcconto)} (-6 mesi)`
+              : isEng
+              ? "6 Months Before Event"
+              : "6 Mesi prima dell'evento",
+            company: IOVINO_CORP.ragioneSociale,
+            iban: IOVINO_CORP.iban,
+            banca: IOVINO_CORP.banca,
+            ibanKey: "iovino",
+            status: secondoPaid ? "paid" : "upcoming",
+            isOverdue: isSecondoOverdue,
+            isUpcoming: isSecondoUpcoming,
+            daysDiff: daysDiffSecondo,
+            desc: isEng
+              ? "Intermediate deposit for culinary logistics and event preparation."
+              : "Versamento intermedio per approvvigionamenti cucina e pianificazione logistica evento.",
+          },
+        ]
+      : []),
     {
-      step: isEng ? "2. Second Deposit" : "2. Secondo Acconto",
-      amount: secondoAcconto,
-      dueDate: dataSecondoAcconto
-        ? `${isEng ? "Due on" : "Scadenza il"} ${formatDate(dataSecondoAcconto)} (-6 mesi)`
-        : isEng
-        ? "6 Months Before Event"
-        : "6 Mesi prima dell'evento",
-      company: IOVINO_CORP.ragioneSociale,
-      iban: IOVINO_CORP.iban,
-      banca: IOVINO_CORP.banca,
-      ibanKey: "iovino",
-      status: secondoPaid ? "paid" : "upcoming",
-      isOverdue: isSecondoOverdue,
-      isUpcoming: isSecondoUpcoming,
-      daysDiff: daysDiffSecondo,
-      desc: isEng
-        ? "Intermediate deposit for culinary logistics, menu planning, and banqueting coordination."
-        : "Versamento intermedio per approvvigionamenti e pianificazione operativa cucina e banqueting.",
-    },
-    {
-      step: isEng ? "3. Final Balance (Residual Split)" : "3. Saldo Finale (Quota Residua)",
+      step: isEng
+        ? `${secondoAcconto > 0 ? "3" : "2"}. Final Balance`
+        : `${secondoAcconto > 0 ? "3" : "2"}. Saldo Finale`,
       amount: saldo,
-      dueDate: isEng ? "10-15 Days Before Event" : "10-15 Giorni prima dell'evento",
-      company: "Ripartizione concordata (Santo Stefano S.r.l. / Iovino Banqueting S.r.l.)",
+      dueDate: isEng ? "10 Days Before Event" : "10 Giorni prima dell'evento",
+      company: "La Terra degli Aranci — Direzione Eventi",
       iban: null,
       banca: null,
       ibanKey: null,
       status: saldoPaid ? "paid" : "upcoming",
       desc: isEng
-        ? "Final settlement based on confirmed guest count (min 70 adults) and agreed extra services."
-        : "Saldo calcolato sul numero definitivo di ospiti (bloccato a -10gg) e servizi extra con ripartizione 60/40.",
+        ? "Final balance aligned with your Account Statement (services frozen at -10 days)."
+        : "Saldo calcolato sull'Estratto Conto definitivo congelato a -10 giorni dall'evento.",
     },
   ];
 
@@ -179,9 +233,33 @@ export default function PaymentSchedule({
           </p>
         </div>
 
-        <div style={{ background: "#faf8f5", border: "1px solid #eadfcd", borderRadius: "12px", padding: "0.65rem 0.95rem", fontSize: "0.82rem", color: "#514d48" }}>
-          <div>{isEng ? "Recorded Payments:" : "Versato registrato:"} <strong style={{ color: "#166534" }}>€ {totalPaid.toLocaleString("it-IT")}</strong></div>
-          <div>{isEng ? "Remaining:" : "Residuo:"} <strong style={{ color: "#e58c2c" }}>€ {Math.max(0, totalAmount - totalPaid).toLocaleString("it-IT")}</strong></div>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+          {quoteId && (
+            <a
+              href={`/api/estratto-conto?quoteId=${encodeURIComponent(quoteId)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.45rem",
+                padding: "0.6rem 1rem",
+                borderRadius: "10px",
+                background: "#1e1b18",
+                color: "#ffffff",
+                textDecoration: "none",
+                fontWeight: 700,
+                fontSize: "0.84rem",
+                whiteSpace: "nowrap",
+              }}
+            >
+              📊 {isEng ? "Statement PDF" : "Estratto Conto PDF"}
+            </a>
+          )}
+          <div style={{ background: "#faf8f5", border: "1px solid #eadfcd", borderRadius: "12px", padding: "0.65rem 0.95rem", fontSize: "0.82rem", color: "#514d48" }}>
+            <div>{isEng ? "Recorded Payments:" : "Versato registrato:"} <strong style={{ color: "#166534" }}>€ {totalPaid.toLocaleString("it-IT")}</strong></div>
+            <div>{isEng ? "Remaining:" : "Residuo:"} <strong style={{ color: "#e58c2c" }}>€ {Math.max(0, totalAmount - totalPaid).toLocaleString("it-IT")}</strong></div>
+          </div>
         </div>
       </div>
 
@@ -208,8 +286,8 @@ export default function PaymentSchedule({
             </div>
             <div style={{ fontSize: "0.9rem", marginTop: "0.2rem", color: "#b91c1c" }}>
               {isEng
-                ? `The 2nd deposit of € 3,000 was due on ${formatDate(dataSecondoAcconto)}. Please proceed with the bank transfer to Iovino Banqueting S.r.l.`
-                : `Il 2° Acconto di € 3.000 risultava in scadenza il ${formatDate(dataSecondoAcconto)} (${Math.abs(daysDiffSecondo!)} giorni fa). Vi invitiamo ad effettuare il bonifico sul conto dedicato Iovino Banqueting S.r.l. indicato di seguito.`}
+                ? `The 2nd deposit of € ${secondoAcconto.toLocaleString("it-IT")} was due on ${formatDate(dataSecondoAcconto)}. Please proceed with the bank transfer using the official details below.`
+                : `Il 2° Acconto di € ${secondoAcconto.toLocaleString("it-IT")} risultava in scadenza il ${formatDate(dataSecondoAcconto)} (${Math.abs(daysDiffSecondo!)} giorni fa). Vi invitiamo ad effettuare il bonifico sulle coordinate ufficiali indicate di seguito.`}
             </div>
           </div>
         </div>
@@ -239,8 +317,8 @@ export default function PaymentSchedule({
             </div>
             <div style={{ fontSize: "0.9rem", marginTop: "0.2rem", color: "#b45309" }}>
               {isEng
-                ? `The 2nd deposit of € 3,000 is due on ${formatDate(dataSecondoAcconto)}. You can find the official IBAN below for the bank transfer.`
-                : `Il 2° Acconto di € 3.000 scade il ${formatDate(dataSecondoAcconto)} (a -6 mesi dall'evento). Di seguito trovate l'IBAN ufficiale per disporre il bonifico.`}
+                ? `The 2nd deposit of € ${secondoAcconto.toLocaleString("it-IT")} is due on ${formatDate(dataSecondoAcconto)}. You can find the official IBAN below for the bank transfer.`
+                : `Il 2° Acconto di € ${secondoAcconto.toLocaleString("it-IT")} scade il ${formatDate(dataSecondoAcconto)} (a -6 mesi dall'evento). Di seguito trovate l'IBAN ufficiale per disporre il bonifico.`}
             </div>
           </div>
         </div>
@@ -409,12 +487,13 @@ export default function PaymentSchedule({
             </div>
           </div>
 
-          {/* Iovino Banqueting S.r.l. */}
+          {/* 2° Acconto Cucina & Logistica (solo se previsto dal piano dell'evento) */}
+          {secondoAcconto > 0 && (
           <div style={{ padding: "1.2rem", borderRadius: "12px", background: "#f8fafc", border: "1.5px solid #e2e8f0" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.6rem" }}>
               <div>
                 <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#7c3aed" }}>
-                  2° ACCONTO LOGISTICA & CUCINA
+                  2° ACCONTO LOGISTICA &amp; CUCINA
                 </span>
                 <div style={{ fontWeight: 800, fontSize: "1.05rem", color: "#1e293b", marginTop: "0.15rem" }}>
                   {IOVINO_CORP.ragioneSociale}
@@ -443,10 +522,11 @@ export default function PaymentSchedule({
                 {IOVINO_CORP.iban}
               </div>
               <div style={{ marginTop: "0.4rem", fontSize: "0.78rem", color: "#64748b" }}>
-                <strong>Causale consigliata:</strong> 2° Acconto Banqueting {clientName ? `— ${clientName}` : ""} {eventDate ? `(${formatDate(eventDate)})` : ""}
+                <strong>Causale consigliata:</strong> 2° Acconto Ricevimento {clientName ? `— ${clientName}` : ""} {eventDate ? `(${formatDate(eventDate)})` : ""}
               </div>
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

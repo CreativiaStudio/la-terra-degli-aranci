@@ -199,7 +199,7 @@ export interface ContractFinancials {
  * Calcola il piano di pagamento concordato con la direzione.
  * Regole:
  * - Canone totale: parametro `prezzo` (se valido) altrimenti prezzo del preventivo.
- * - Caparra: `importo_caparra` del preventivo oppure €1.500, mai oltre il canone.
+ * - Caparra: `importo_caparra` del preventivo oppure €1.500 (wedding) / €1.000 (eventi), mai oltre il canone.
  * - 2° acconto: `importo_secondo_acconto` del preventivo oppure €3.000 (wedding) / €0 (eventi),
  *   sempre entro il residuo disponibile.
  * - Saldo: differenza residua.
@@ -219,7 +219,11 @@ export function computeContractFinancials(
         ? quotePrice
         : 0;
 
-  const caparraRaw = Number(quote?.importo_caparra ?? 1500);
+  const defaultCaparra = kind === "eventi" ? 1000 : 1500;
+  const caparraRaw =
+    quote?.importo_caparra != null && Number.isFinite(Number(quote.importo_caparra))
+      ? Number(quote.importo_caparra)
+      : defaultCaparra;
   const caparra = Math.max(
     0,
     Math.min(Number.isFinite(caparraRaw) ? caparraRaw : 0, prezzoTotale)

@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { format } from "date-fns";
 import { it } from "date-fns/locale";
+import { getEventFreezeStatus } from "@/lib/eventWindow";
 import ClientServiceWishlist from "./ClientServiceWishlist";
 
 interface ClientDocumentsProps {
@@ -36,9 +37,16 @@ export default function ClientDocuments({
 
   const [navigatingUrl, setNavigatingUrl] = useState<string | null>(null);
 
-  const pendingQuote = clientQuotes.find(
-    q => q.status === "inviato" || q.status === "bozza" || q.status === "accettato"
-  );
+  const isPhaseOneVisitOnly = quote?.status === "lead_visita";
+  const pendingQuote = isPhaseOneVisitOnly
+    ? undefined
+    : clientQuotes.find(
+        (q) =>
+          q.status === "inviato" ||
+          q.status === "bozza" ||
+          q.status === "accettato" ||
+          q.status === "convertito"
+      );
   
   const pendingServiceChange = serviceChangesHistory.find(c => c.status === 'pending');
 
@@ -51,15 +59,42 @@ export default function ClientDocuments({
   // URL di firma digitale per il preventivo in attesa
   const finalSigningUrl = contractUrl || `/contratti/${pendingQuote?.tipo_evento === "eventi" ? "eventi" : "wedding"}`;
 
-  // URL autenticato del PDF firmato ufficiale (mai URL pubblici R2)
-  const pdfDownloadUrl = `/api/pdf/${encodeURIComponent(quote?.id || "demo")}`;
-
   const quoteItems = Array.isArray(quote?.items) ? quote.items : [];
   const total = Number(quote?.totale_calcolato || 0);
-  const showEconomicDetails = hasEconomicContract ?? (quoteItems.length > 0 || total > 0);
 
-  // Verifica se l'evento in primo piano è già passato
-  const isPastEvent = quote?.data_evento ? new Date(quote.data_evento).getTime() < new Date().getTime() : false;
+  // URL autenticato del PDF firmato ufficiale e dell'Estratto Conto Cliente ("Conteggio")
+  const pdfDownloadUrl = `/api/pdf/${encodeURIComponent(quote?.id || "demo")}`;
+  const showStatementActions = !isPhaseOneVisitOnly && Boolean(quote?.id) && (quoteItems.length > 0 || total > 0 || quote?.status === "firmato");
+  const statementUrl = showStatementActions
+    ? `/api/estratto-conto?quoteId=${encodeURIComponent(quote.id)}`
+    : null;
+  const computeItemTotal = (it: any): number => {
+    const direct = Number(it?.totale);
+    if (Number.isFinite(direct) && direct !== 0) return direct;
+    const unit = Number(it?.prezzo_unitario ?? it?.prezzo ?? 0) || 0;
+    const qty = Number(it?.quantita ?? 1) || 1;
+    return unit * qty;
+  };
+  const displayQuoteItems =
+    quoteItems.length > 0
+      ? quoteItems
+      : total > 0
+        ? [
+            {
+              descrizione: "Concessione Location & Formula Evento — La Terra degli Aranci",
+              quantita: 1,
+              totale: total,
+            },
+          ]
+        : [];
+  const showEconomicDetails = hasEconomicContract ?? (displayQuoteItems.length > 0 || total > 0);
+
+  // Stato automatico finestra -10 giorni (Provvisorio -> Definitivo/Congelato -> Concluso)
+  const freezeStatus = getEventFreezeStatus(quote?.data_evento);
+  const isPastEvent = freezeStatus.isPast;
+  const freezeDateIt = freezeStatus.freezeDateIso
+    ? freezeStatus.freezeDateIso.split("-").reverse().join("/")
+    : null;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "2.5rem" }}>
@@ -67,7 +102,45 @@ export default function ClientDocuments({
       {/* 1. BOX PRINCIPALE DINAMICO DI NOTIFICA (Nascosto se Dashboard Storica) */}
       {!isHistoricalDashboard && (
         <>
-        {hasPending ? (
+        {isPhaseOneVisitOnly ? (
+          <div style={{
+            background: "linear-gradient(135deg, #fffdf9 0%, #fef3c7 100%)",
+            borderRadius: "20px",
+            padding: "2rem 2.4rem",
+            border: "1px solid #fcd34d",
+          }}>
+            <span style={{ fontSize: "0.78rem", fontWeight: 700, padding: "0.3rem 0.8rem", borderRadius: "20px", background: "#d97706", color: "#fff", textTransform: "uppercase" }}>
+              {isEng ? "Phase 1 · Discovery Visit" : "Fase 1 · Visita in Villa"}
+            </span>
+            <h3 style={{ fontSize: "1.45rem", color: "#1e1b18", margin: "0.8rem 0 0.4rem 0", fontWeight: 600 }}>
+              {isEng ? "Your Consultation Appointment is Confirmed" : "Appuntamento Visita in Location Confermato"}
+            </h3>
+            <p style={{ color: "#4a3c31", fontSize: "0.96rem", margin: 0, lineHeight: 1.6 }}>
+              {isEng
+                ? "During the tour with our team we will explore spaces and prepare your tailor-made proposal."
+                : "Durante il tour in villa raccoglieremo i vostri desideri per predisporre una proposta su misura senza ancora alcun impegno vincolante sulle date."}
+            </p>
+          </div>
+        ) : quote?.status === "in_attesa_controfirma" ? (
+          <div style={{
+            background: "linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%)",
+            borderRadius: "20px",
+            padding: "2rem 2.4rem",
+            border: "1px solid #93c5fd",
+          }}>
+            <span style={{ fontSize: "0.78rem", fontWeight: 700, padding: "0.3rem 0.8rem", borderRadius: "20px", background: "#1d4ed8", color: "#fff", textTransform: "uppercase" }}>
+              {isEng ? "Signed by You · Awaiting Countersignature" : "Firmato da Voi · In attesa controfirma Direzione"}
+            </span>
+            <h3 style={{ fontSize: "1.45rem", color: "#1e1b18", margin: "0.8rem 0 0.4rem 0", fontWeight: 600 }}>
+              {isEng ? "Contract Received" : "Contratto Inviato — Convalida in Corso"}
+            </h3>
+            <p style={{ color: "#1e3a8a", fontSize: "0.96rem", margin: 0, lineHeight: 1.6 }}>
+              {isEng
+                ? "Our management team is completing final countersignature and registration."
+                : "La Direzione sta completando la controfirma ufficiale e la registrazione dell'acconto sul calendario."}
+            </p>
+          </div>
+        ) : hasPending ? (
           /* BOX WARNING ARANCIONE: Notifica se c'è un contratto da firmare */
         <div style={{
           background: "linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%)",
@@ -176,30 +249,49 @@ export default function ClientDocuments({
             </div>
 
             <div>
-              <Link
-                href={pendingServiceChange.signing_url || `/preventivi/modifica/${pendingServiceChange.id}?sig=${pendingServiceChange.sig}`}
-                onClick={() => setNavigatingUrl(pendingServiceChange.signing_url || `/preventivi/modifica/${pendingServiceChange.id}?sig=${pendingServiceChange.sig}`)}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.7rem",
-                  background: "linear-gradient(135deg, #e58c2c 0%, #d17a22 100%)",
-                  color: "#ffffff",
-                  padding: "1.1rem 2rem",
-                  borderRadius: "14px",
-                  fontWeight: 700,
-                  fontSize: "1.05rem",
-                  textDecoration: "none",
-                  boxShadow: "0 8px 20px rgba(229,140,44,0.4)",
-                  transition: "transform 0.2s ease"
-                }}
-              >
-                {navigatingUrl === (pendingServiceChange.signing_url || `/preventivi/modifica/${pendingServiceChange.id}?sig=${pendingServiceChange.sig}`) ? (
-                  isEng ? "⏳ Opening Addendum..." : "⏳ Apertura Modifica in corso..."
-                ) : (
-                  `✍️ ${isEng ? "Sign Service Addendum Now →" : "Procedi alla Firma della Modifica Ora →"}`
-                )}
-              </Link>
+              {freezeStatus.isFrozen ? (
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.55rem",
+                    background: "#fef3c7",
+                    border: "1px solid #fcd34d",
+                    color: "#92400e",
+                    padding: "0.95rem 1.45rem",
+                    borderRadius: "14px",
+                    fontWeight: 700,
+                    fontSize: "0.95rem",
+                  }}
+                >
+                  🔒 {isEng ? "Service Window Frozen (-10d)" : "Modifiche Congelate (-10gg)"}
+                </span>
+              ) : (
+                <Link
+                  href={pendingServiceChange.signing_url || `/preventivi/modifica/${pendingServiceChange.id}?sig=${pendingServiceChange.sig}`}
+                  onClick={() => setNavigatingUrl(pendingServiceChange.signing_url || `/preventivi/modifica/${pendingServiceChange.id}?sig=${pendingServiceChange.sig}`)}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.7rem",
+                    background: "linear-gradient(135deg, #e58c2c 0%, #d17a22 100%)",
+                    color: "#ffffff",
+                    padding: "1.1rem 2rem",
+                    borderRadius: "14px",
+                    fontWeight: 700,
+                    fontSize: "1.05rem",
+                    textDecoration: "none",
+                    boxShadow: "0 8px 20px rgba(229,140,44,0.4)",
+                    transition: "transform 0.2s ease"
+                  }}
+                >
+                  {navigatingUrl === (pendingServiceChange.signing_url || `/preventivi/modifica/${pendingServiceChange.id}?sig=${pendingServiceChange.sig}`) ? (
+                    isEng ? "⏳ Opening Addendum..." : "⏳ Apertura Modifica in corso..."
+                  ) : (
+                    `✍️ ${isEng ? "Sign Service Addendum Now →" : "Procedi alla Firma della Modifica Ora →"}`
+                  )}
+                </Link>
+              )}
             </div>
           </div>
         </div>
@@ -241,7 +333,7 @@ export default function ClientDocuments({
               </p>
             </div>
 
-            <div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem" }}>
               <a
                 href={pdfDownloadUrl}
                 target="_blank"
@@ -262,6 +354,30 @@ export default function ClientDocuments({
               >
                 📄 {isEng ? "Download Signed PDF" : "Scarica Contratto PDF"}
               </a>
+              {statementUrl && (
+                <a
+                  href={statementUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "0.6rem",
+                    background: "#1e1b18",
+                    color: "#ffffff",
+                    padding: "1rem 1.5rem",
+                    borderRadius: "14px",
+                    fontWeight: 600,
+                    fontSize: "0.95rem",
+                    textDecoration: "none",
+                    boxShadow: "0 6px 16px rgba(30, 27, 24, 0.18)"
+                  }}
+                >
+                  📊 {isEng
+                    ? `Statement PDF (${freezeStatus.isFrozen ? "Final" : "Provisional"})`
+                    : `Estratto Conto PDF (${freezeStatus.isFrozen ? "Definitivo" : "Provvisorio"})`}
+                </a>
+              )}
             </div>
           </div>
         </div>
@@ -279,14 +395,48 @@ export default function ClientDocuments({
             </h2>
           </div>
 
-          {!isHistoricalDashboard && showEconomicDetails && total > 0 && (
-            <div style={{ display: "flex", alignItems: "center", gap: "1.5rem" }}>
-              <div style={{ textAlign: "right" }}>
-                <span style={{ fontSize: "0.85rem", color: "#777", display: "block" }}>{isEng ? "Total Agreed" : "Totale Concordato"}</span>
-                <span style={{ fontSize: "1.85rem", fontWeight: 700, color: "#e58c2c" }}>
-                  € {total.toLocaleString("it-IT")}
-                </span>
-              </div>
+          {!isHistoricalDashboard && (
+            <div style={{ display: "flex", alignItems: "center", gap: "1.2rem", flexWrap: "wrap" }}>
+              {statementUrl && (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "0.35rem" }}>
+                  <a
+                    href={statementUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "0.5rem",
+                      background: freezeStatus.isFrozen ? "#92400e" : "#1e1b18",
+                      color: "#ffffff",
+                      padding: "0.65rem 1.15rem",
+                      borderRadius: "10px",
+                      fontWeight: 700,
+                      fontSize: "0.86rem",
+                      textDecoration: "none",
+                    }}
+                  >
+                    📊 {isEng ? "Download Statement PDF" : "Scarica Estratto Conto PDF"}
+                  </a>
+                  <span style={{ fontSize: "0.75rem", color: freezeStatus.isFrozen ? "#92400e" : "#166534", fontWeight: 700 }}>
+                    {freezeStatus.isPast
+                      ? (isEng ? "Archived · Past Event" : "Archiviato · Evento Concluso")
+                      : freezeStatus.isFrozen
+                        ? (isEng ? "Final · Frozen (-10 days)" : "Definitivo · Congelato (-10gg)")
+                        : freezeDateIt
+                          ? (isEng ? `Provisional · Editable until ${freezeDateIt}` : `Provvisorio · Aggiornabile fino al ${freezeDateIt}`)
+                          : (isEng ? "Provisional · Live Update" : "Provvisorio · In aggiornamento")}
+                  </span>
+                </div>
+              )}
+              {showEconomicDetails && total > 0 && (
+                <div style={{ textAlign: "right" }}>
+                  <span style={{ fontSize: "0.85rem", color: "#777", display: "block" }}>{isEng ? "Total Agreed" : "Totale Concordato"}</span>
+                  <span style={{ fontSize: "1.85rem", fontWeight: 700, color: "#e58c2c" }}>
+                    € {total.toLocaleString("it-IT")}
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -329,7 +479,7 @@ export default function ClientDocuments({
 
         {/* Tabella Voci Preventivo (sempre in sola lettura: la modifica dei servizi
             è gestita esclusivamente dalla Direzione tramite Allegato B). */}
-        {!showEconomicDetails || quoteItems.length === 0 ? (
+        {!showEconomicDetails || displayQuoteItems.length === 0 ? (
           <div
             style={{
               background: "#fcfaf6",
@@ -361,7 +511,7 @@ export default function ClientDocuments({
               </tr>
             </thead>
             <tbody>
-              {quoteItems.map((item: any, idx: number) => (
+              {displayQuoteItems.map((item: any, idx: number) => (
                 <tr key={idx} style={{ borderBottom: "1px solid #f7f3ed" }}>
                   <td style={{ padding: "1rem 0", fontSize: "0.98rem", color: "#2c2a27", fontWeight: 500 }}>
                     {item.descrizione}
@@ -371,7 +521,7 @@ export default function ClientDocuments({
                   </td>
                   {!isHistoricalDashboard && (
                     <td style={{ padding: "1rem 0", textAlign: "right", fontWeight: 600, color: "#1e1b18" }}>
-                      € {(item.prezzo_unitario * (item.quantita || 1)).toLocaleString("it-IT")}
+                      € {computeItemTotal(item).toLocaleString("it-IT")}
                     </td>
                   )}
                 </tr>
@@ -413,6 +563,7 @@ export default function ClientDocuments({
         <ClientServiceWishlist
           quoteId={quote.id}
           quoteItems={quoteItems}
+          eventDate={quote?.data_evento}
           lang={lang}
           isPastEvent={isPastEvent}
         />
@@ -512,6 +663,21 @@ export default function ClientDocuments({
                             📄 {isEng ? "Addendum PDF" : "Allegato PDF"}
                           </a>
                         ) : null
+                      ) : freezeStatus.isFrozen ? (
+                        <span
+                          style={{
+                            padding: "0.55rem 0.95rem",
+                            borderRadius: "10px",
+                            background: "#fef3c7",
+                            border: "1px solid #fcd34d",
+                            color: "#92400e",
+                            fontWeight: 700,
+                            fontSize: "0.82rem",
+                            whiteSpace: "nowrap"
+                          }}
+                        >
+                          🔒 {isEng ? "Frozen -10d" : "Congelato -10gg"}
+                        </span>
                       ) : (
                         <Link
                           href={change.signing_url || `/preventivi/modifica/${change.id}?sig=${change.sig}`}
@@ -552,7 +718,7 @@ export default function ClientDocuments({
                           </span>
                           {addedItems.map((item: any, i: number) => (
                             <span key={i} style={{ color: "#1e1b18", fontWeight: 600, background: "#ffffff", border: "1px solid #e8e2d9", padding: "0.15rem 0.5rem", borderRadius: "6px" }}>
-                              + {item.descrizione} (€{(Number(item.prezzo_unitario) || 0).toLocaleString("it-IT")})
+                              + {item.descrizione}{Number(item.quantita) > 1 ? ` ×${Number(item.quantita)}` : ""} (€{computeItemTotal(item).toLocaleString("it-IT")})
                             </span>
                           ))}
                         </div>
@@ -565,7 +731,7 @@ export default function ClientDocuments({
                           </span>
                           {removedItems.map((item: any, i: number) => (
                             <span key={i} style={{ color: "#666", textDecoration: "line-through", background: "#ffffff", border: "1px solid #e8e2d9", padding: "0.15rem 0.5rem", borderRadius: "6px" }}>
-                              - {item.descrizione} (€{(Number(item.prezzo_unitario) || 0).toLocaleString("it-IT")})
+                              - {item.descrizione}{Number(item.quantita) > 1 ? ` ×${Number(item.quantita)}` : ""} (€{computeItemTotal(item).toLocaleString("it-IT")})
                             </span>
                           ))}
                         </div>

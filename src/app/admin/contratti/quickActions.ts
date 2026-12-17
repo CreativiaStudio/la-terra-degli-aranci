@@ -22,6 +22,7 @@ import {
 } from "@/lib/supabaseDb";
 import { persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
+import { getSafeQuoteUrlRef, isDemoEntity } from "@/lib/demoRolePlay";
 
 interface QuickContractInput {
   clientId?: string;
@@ -246,11 +247,15 @@ export async function createQuickContract(data: QuickContractInput) {
 
     // 2. Cliente + preventivo formale (collega il profilo CRM esistente quando selezionato)
     const explicitClientId = String(data.clientId || "").trim() || undefined;
-    const existingClient = explicitClientId
-      ? await getClientByIdFromSupabase(explicitClientId).catch(() => null)
-      : null;
+    const isDemoClientSelection = isDemoEntity({ id: explicitClientId });
+    const existingClient =
+      explicitClientId && !isDemoClientSelection
+        ? await getClientByIdFromSupabase(explicitClientId).catch(() => null)
+        : explicitClientId
+          ? ((getStore().clients || []).find((c: any) => String(c?.id || "") === explicitClientId) || null)
+          : null;
 
-    const { quoteId, quote, client } = saveAdminQuickQuoteLocal({
+    const savedQuick = saveAdminQuickQuoteLocal({
       client_id: explicitClientId,
       existing_client: existingClient,
       cliente: {
@@ -283,6 +288,25 @@ export async function createQuickContract(data: QuickContractInput) {
       importo_secondo_acconto: secondoAcconto,
     });
 
+    const isDemoQuick =
+      isDemoClientSelection ||
+      isDemoEntity(existingClient) ||
+      isDemoEntity(savedQuick.client) ||
+      isDemoEntity(savedQuick.quote);
+
+    const quote = savedQuick.quote;
+    const client = savedQuick.client;
+    let quoteId = savedQuick.quoteId;
+
+    if (isDemoQuick) {
+      if (!String(quoteId).startsWith("quote-demo-")) {
+        quoteId = `quote-demo-${quoteId}`;
+        (quote as any).id = quoteId;
+      }
+      (quote as any).is_demo = true;
+      (client as any).is_demo = true;
+    }
+
     // Arricchisce l'oggetto quote salvato con i campi elastici e la clausola allergie
     Object.assign(quote as any, {
       sotto_tipo_evento: sottoTipoFinal,
@@ -298,28 +322,36 @@ export async function createQuickContract(data: QuickContractInput) {
     // Salva lo store locale aggiornato con i campi elastici prima del backup cloud
     try {
       const st = getStore();
-      const idx = (st.quotes || []).findIndex((q: any) => q?.id === quoteId);
+      const idx = (st.quotes || []).findIndex(
+        (q: any) => q?.id === savedQuick.quoteId || q?.id === quoteId
+      );
       if (idx >= 0) {
-        st.quotes[idx] = { ...st.quotes[idx], ...(quote as any) };
-        saveStore(st);
+        st.quotes[idx] = { ...st.quotes[idx], ...(quote as any), id: quoteId };
       }
+      if (isDemoQuick) {
+        const cIdx = (st.clients || []).findIndex((c: any) => c?.id === client.id);
+        if (cIdx >= 0) st.clients[cIdx] = { ...st.clients[cIdx], ...(client as any) };
+      }
+      saveStore(st);
     } catch {
       // ignore
     }
 
     // Scrittura primaria ACID su Supabase EU (clients -> quotes + metadati elastici) + backup cifrato R2
     try {
-      await upsertClientsToSupabase([client]);
-      await upsertQuotesToSupabase([quote]);
-      await writeMetaPayloadToSupabase(`quote_meta:${quoteId}`, {
-        sotto_tipo_evento: sottoTipoFinal,
-        orario_inizio: data.orarioInizio || "",
-        orario_fine: data.orarioFine || "",
-        clausole_personalizzate: clausolePersonalizzateFinal,
-        clausola_allergie: clausolaAllergieFinal,
-        numero_ospiti: Number(data.numeroOspiti) || 0,
-      }).catch(() => undefined);
-      await persistStoreToCloud();
+      if (!isDemoQuick) {
+        await upsertClientsToSupabase([client]);
+        await upsertQuotesToSupabase([quote]);
+        await writeMetaPayloadToSupabase(`quote_meta:${quoteId}`, {
+          sotto_tipo_evento: sottoTipoFinal,
+          orario_inizio: data.orarioInizio || "",
+          orario_fine: data.orarioFine || "",
+          clausole_personalizzate: clausolePersonalizzateFinal,
+          clausola_allergie: clausolaAllergieFinal,
+          numero_ospiti: Number(data.numeroOspiti) || 0,
+        }).catch(() => undefined);
+      }
+      await persistStoreToCloud(undefined, { skipSupabase: isDemoQuick });
       invalidateDataCache();
     } catch (sbErr: any) {
       console.warn("Avviso persistenza Supabase quickContract:", sbErr?.message || sbErr);
@@ -340,29 +372,31 @@ export async function createQuickContract(data: QuickContractInput) {
       generated_at: new Date().toISOString(),
     }, "quick_action");
 
-    // Sync outbound su Google Calendar (aggiorna eventuale opzione convertita o crea evento ?)
-    try {
-      await pushContractToGCal({
-        quoteId,
-        nome: data.nome,
-        cognome: data.cognome,
-        telefono: data.telefono,
-        email: data.email,
-        tipoEvento: data.tipoEvento,
-        dataEvento: normalizedDate,
-        turno: data.turno,
-        tipoEsclusiva: data.tipoEsclusiva,
-        spaziRiservati: data.spaziRiservati,
-        status: "pending",
-        opzioneDaConvertireId: data.opzioneDaConvertireId,
-        note: data.note,
-      });
-    } catch {
-      // Sync outbound non bloccante
+    // Sync outbound su Google Calendar (aggiorna eventuale opzione convertita o crea evento ?, mai su entità demo)
+    if (!isDemoQuick) {
+      try {
+        await pushContractToGCal({
+          quoteId,
+          nome: data.nome,
+          cognome: data.cognome,
+          telefono: data.telefono,
+          email: data.email,
+          tipoEvento: data.tipoEvento,
+          dataEvento: normalizedDate,
+          turno: data.turno,
+          tipoEsclusiva: data.tipoEsclusiva,
+          spaziRiservati: data.spaziRiservati,
+          status: "pending",
+          opzioneDaConvertireId: data.opzioneDaConvertireId,
+          note: data.note,
+        });
+      } catch {
+        // Sync outbound non bloccante
+      }
     }
 
-    // Invariante 2: il numero preventivo è il prefisso dell'id.
-    const preventivo = quote.id.slice(0, 8);
+    // Invariante 2: riferimento preventivo sicuro (8 char per UUID reali, ID completo per entità demo/composite).
+    const preventivo = getSafeQuoteUrlRef(quote.id);
 
     // Invariante 1: la firma del link è calcolata sui dati contrattuali.
     const sig = generateSignature(prezzoStr, preventivo);

@@ -6,6 +6,12 @@ import { generateSignature } from "@/lib/crypto";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { isContractVaultEmpty, syncSignedContractsToVault } from "@/lib/contractVault";
 import { drainPendingR2Outbox, getDocumentVaultHealthSummary } from "@/lib/documentVault";
+import {
+  addSafeContractKey,
+  getSafeQuoteUrlRef,
+  isQuoteIdMatch,
+  matchesContractRecordForQuote,
+} from "@/lib/demoRolePlay";
 import { isoToItalian } from "@/lib/dateInput";
 import QuickContractPanel from "./QuickContractPanel";
 import PendingContractsList from "./PendingContractsList";
@@ -133,36 +139,24 @@ export default async function ContrattiDashboard() {
   for (const contract of signedRecords) {
     if (!contract) continue;
     for (const value of [contract.quote_id, contract.preventivo, contract.quoteId]) {
-      if (!value) continue;
-      const key = String(value).trim().toLowerCase();
-      if (!key) continue;
-      signedQuoteIds.add(key);
-      signedQuoteIds.add(key.slice(0, 8));
+      addSafeContractKey(signedQuoteIds, value);
     }
   }
 
   /**
-   * Un preventivo compare tra i contratti firmati se il suo id (o il suo
-   * prefisso a 8 caratteri) coincide con una chiave firmata. Il confronto
-   * prefisso è bidirezionale e richiede che ENTRAMBE le stringhe abbiano almeno
-   * 8 caratteri, per non generare falsi positivi tra id brevi che condividono
-   * lo stesso inizio (es. 'quote-de…').
+   * Un preventivo compare tra i contratti firmati se coincide con una chiave firmata
+   * (tramite match sicuro che impedisce collisioni tra ID composti come 'quote-de...').
    */
   const isSignedByRecord = (quoteId: string): boolean => {
-    const id = String(quoteId || "").trim().toLowerCase();
-    if (!id) return false;
-    if (signedQuoteIds.has(id)) return true;
-    return signedRecords.some((sc) => {
-      if (!sc) return false;
-      const key = String(sc.quote_id || sc.preventivo || sc.quoteId || "")
-        .trim()
-        .toLowerCase();
-      if (!key || key.length < 8 || id.length < 8) return false;
-      return id.startsWith(key) || key.startsWith(id);
-    });
+    const candidates = new Set<string>();
+    addSafeContractKey(candidates, quoteId);
+    for (const c of candidates) {
+      if (signedQuoteIds.has(c)) return true;
+    }
+    return signedRecords.some((sc) => matchesContractRecordForQuote(sc, quoteId));
   };
 
-  /** Record `signed_contracts`/`final_contracts` collegato a una quote (match per id/prefisso). */
+  /** Record `signed_contracts`/`final_contracts` collegato a una quote (match sicuro esatto o UUID-8). */
   const findSignedRecord = (quoteId: string): any => {
     const id = String(quoteId || "").trim().toLowerCase();
     if (!id) return null;
@@ -174,16 +168,7 @@ export default async function ContrattiDashboard() {
           .toLowerCase() === id
     );
     if (exact) return exact;
-    return (
-      signedRecords.find((sc) => {
-        if (!sc) return false;
-        const key = String(sc.quote_id || sc.preventivo || sc.quoteId || "")
-          .trim()
-          .toLowerCase();
-        if (!key || key.length < 8 || id.length < 8) return false;
-        return id.startsWith(key) || key.startsWith(id);
-      }) || null
-    );
+    return signedRecords.find((sc) => matchesContractRecordForQuote(sc, id)) || null;
   };
 
   const items: SignedContractItem[] = [];
@@ -258,11 +243,7 @@ export default async function ContrattiDashboard() {
       .toLowerCase();
     if (!key) continue;
 
-    const alreadyCovered = [...coveredQuoteIds].some(
-      (id) =>
-        id === key ||
-        (id.length >= 8 && key.length >= 8 && (id.startsWith(key) || key.startsWith(id)))
-    );
+    const alreadyCovered = [...coveredQuoteIds].some((id) => isQuoteIdMatch(id, key));
     if (alreadyCovered) continue;
 
     const client = sc.datiCliente || {};
@@ -387,7 +368,7 @@ export default async function ContrattiDashboard() {
     const client = (q.clients || {}) as Record<string, any>;
     const intestatari =
       [client.nome, client.cognome].filter(Boolean).join(" ").trim() || "Cliente";
-    const preventivo = String(q.id).slice(0, 8);
+    const preventivo = getSafeQuoteUrlRef(q.id);
     const prezzo = Number(q.prezzo ?? q.totale ?? q.totale_calcolato ?? 0);
     const caparra = Number(q.importo_caparra ?? Math.min(1500, prezzo));
     const secondoAcconto = Number(q.importo_secondo_acconto ?? 0) || 0;

@@ -33,6 +33,7 @@ import {
   upsertQuotesToSupabase,
   writeMetaPayloadToSupabase,
 } from '@/lib/supabaseDb';
+import { isDemoEntity } from '@/lib/demoRolePlay';
 import { logActivity, logError } from '@/lib/blackbox';
 
 export interface RescheduleEventInput {
@@ -223,6 +224,11 @@ export async function getCoccolaCustomTextsForQuoteServer(
 ): Promise<CoccolaCustomTexts> {
   const id = String(quoteId || '').trim();
   if (!id) return {};
+  if (isDemoEntity({ id })) {
+    const store = getStore() as any;
+    const entry = store?.coccola_custom_texts?.[id];
+    return entry && typeof entry === 'object' ? entry : {};
+  }
   const sbMap = await readMetaPayloadFromSupabase<CoccolaCustomTextsMap>('coccola_custom_texts').catch(
     () => null
   );
@@ -232,7 +238,7 @@ export async function getCoccolaCustomTextsForQuoteServer(
 
 /**
  * Salva (o ripristina allo standard se `text` è vuoto/null) il testo personalizzato
- * di una tab "Coccola Cliente" per questo specifico cliente/evento su Supabase EU.
+ * di una tab "Coccola Cliente" per questo specifico cliente/evento su Supabase EU (o solo R2/locale per demo).
  */
 export async function saveCoccolaCustomTextAction(input: {
   quoteId: string;
@@ -242,11 +248,13 @@ export async function saveCoccolaCustomTextAction(input: {
   try {
     const quoteId = String(input?.quoteId || '').trim();
     if (!quoteId) return { success: false, error: 'Evento non specificato.' };
+    const isDemoTarget = isDemoEntity({ id: quoteId });
 
-    const currentMap =
-      (await readMetaPayloadFromSupabase<CoccolaCustomTextsMap>('coccola_custom_texts').catch(
-        () => null
-      )) || {};
+    const currentMap = isDemoTarget
+      ? (((getStore() as any)?.coccola_custom_texts as CoccolaCustomTextsMap) || {})
+      : (await readMetaPayloadFromSupabase<CoccolaCustomTextsMap>('coccola_custom_texts').catch(
+          () => null
+        )) || {};
     const prevEntry: CoccolaCustomTexts = { ...(currentMap[quoteId] || {}) };
     const cleanText = input.text == null ? '' : String(input.text).trim();
 
@@ -263,9 +271,19 @@ export async function saveCoccolaCustomTextAction(input: {
       delete nextMap[quoteId];
     }
 
-    const res = await writeMetaPayloadToSupabase('coccola_custom_texts', nextMap);
-    if (!res.ok) {
-      return { success: false, error: res.error || 'Impossibile salvare il testo personalizzato.' };
+    if (isDemoTarget) {
+      const store = getStore() as any;
+      store.coccola_custom_texts = nextMap;
+      saveStore(store);
+      await persistStoreToCloud(store, { skipSupabase: true }).catch(() => undefined);
+    } else {
+      const sbSafeMap: CoccolaCustomTextsMap = Object.fromEntries(
+        Object.entries(nextMap).filter(([k]) => !isDemoEntity({ id: k }))
+      );
+      const res = await writeMetaPayloadToSupabase('coccola_custom_texts', sbSafeMap);
+      if (!res.ok) {
+        return { success: false, error: res.error || 'Impossibile salvare il testo personalizzato.' };
+      }
     }
 
     revalidatePath(`/admin/eventi/${quoteId}`);
@@ -275,15 +293,20 @@ export async function saveCoccolaCustomTextAction(input: {
   }
 }
 
-/** Legge lo storico invii delle Automazioni Coccola per un evento da Supabase EU. */
+/** Legge lo storico invii delle Automazioni Coccola per un evento da Supabase EU (o solo R2/locale per demo). */
 export async function getCoccolaLogsForQuoteServer(quoteId: string): Promise<CoccolaLogEntry[]> {
   const id = String(quoteId || '').trim();
   if (!id) return [];
+  if (isDemoEntity({ id })) {
+    const store = getStore() as any;
+    const list = store?.coccola_logs?.[id];
+    return Array.isArray(list) ? list : [];
+  }
   const sbMap = await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null);
   return Array.isArray(sbMap?.[id]) ? sbMap![id] : [];
 }
 
-/** Registra su Supabase EU l'invio di un'automazione "Coccola Cliente" (WhatsApp / Email). */
+/** Registra su Supabase EU (o locale/R2 per demo) l'invio di un'automazione "Coccola Cliente" (WhatsApp / Email). */
 export async function logCoccolaSentAction(input: {
   quoteId: string;
   templateKey: CoccolaTemplateKey;
@@ -292,8 +315,11 @@ export async function logCoccolaSentAction(input: {
   try {
     const quoteId = String(input?.quoteId || '').trim();
     if (!quoteId) return { success: false, error: 'Evento non specificato.' };
+    const isDemoTarget = isDemoEntity({ id: quoteId });
 
-    const currentMap = (await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null)) || {};
+    const currentMap = isDemoTarget
+      ? (((getStore() as any)?.coccola_logs as CoccolaLogsMap) || {})
+      : (await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null)) || {};
     const entry: CoccolaLogEntry = {
       id: `coc-${Date.now()}`,
       quoteId,
@@ -308,9 +334,19 @@ export async function logCoccolaSentAction(input: {
       [quoteId]: [entry, ...prevList].slice(0, 30),
     };
 
-    const res = await writeMetaPayloadToSupabase('coccola_logs', nextMap);
-    if (!res.ok) {
-      console.warn('[eventi/actions] Avviso salvataggio coccola_logs su Supabase:', res.error);
+    if (isDemoTarget) {
+      const store = getStore() as any;
+      store.coccola_logs = nextMap;
+      saveStore(store);
+      await persistStoreToCloud(store, { skipSupabase: true }).catch(() => undefined);
+    } else {
+      const sbSafeMap: CoccolaLogsMap = Object.fromEntries(
+        Object.entries(nextMap).filter(([k]) => !isDemoEntity({ id: k }))
+      );
+      const res = await writeMetaPayloadToSupabase('coccola_logs', sbSafeMap);
+      if (!res.ok) {
+        console.warn('[eventi/actions] Avviso salvataggio coccola_logs su Supabase:', res.error);
+      }
     }
 
     revalidatePath(`/admin/eventi/${quoteId}`);
@@ -492,72 +528,74 @@ export async function reassignEventClientAction(input: {
     await upsertClientsToSupabase([nextTargetClient]).catch((e: any) =>
       console.warn('[reassignEventClient] avviso upsert client:', e?.message || e)
     );
-    await upsertQuotesToSupabase([updatedQuote]).catch((e: any) =>
-      console.warn('[reassignEventClient] avviso upsert quote:', e?.message || e)
-    );
-
     const newClientName =
       [nextTargetClient.nome, nextTargetClient.cognome].filter(Boolean).join(' ').trim() ||
       'Cliente';
     const newPartner = String(nextTargetClient.partner || nextTargetClient.sposera_nome || '').trim();
+    const isDemoTarget = isDemoEntity(quote) || isDemoEntity({ id: newClientId });
+    if (!isDemoTarget) {
+      await upsertQuotesToSupabase([updatedQuote]).catch((e: any) =>
+        console.warn('[reassignEventClient] avviso upsert quote:', e?.message || e)
+      );
 
-    if (gcalId) {
-      await updateGCalEventFieldsInSupabase(gcalId, {
-        client_id: newClientId,
-        client_nome: newPartner ? `${newClientName} & ${newPartner}` : newClientName,
-        client_cognome: nextTargetClient.cognome || null,
-        client_partner: newPartner || null,
-        client_telefono: nextTargetClient.telefono || null,
-        client_email: nextTargetClient.email || null,
+      if (gcalId) {
+        await updateGCalEventFieldsInSupabase(gcalId, {
+          client_id: newClientId,
+          client_nome: newPartner ? `${newClientName} & ${newPartner}` : newClientName,
+          client_cognome: nextTargetClient.cognome || null,
+          client_partner: newPartner || null,
+          client_telefono: nextTargetClient.telefono || null,
+          client_email: nextTargetClient.email || null,
+        }).catch(() => undefined);
+      }
+
+      const existingOverrides: Record<string, ManualEventOverride> =
+        await readManualEventOverridesFromSupabase().catch(() => ({}));
+      const prevOv =
+        existingOverrides[String(quote.id)] ||
+        (gcalId ? existingOverrides[`gcal:${gcalId}`] || existingOverrides[`gcal-ev-${gcalId}`] : undefined);
+
+      const overrideRecord: ManualEventOverride = {
+        entityId: String(quote.id),
+        entityType: 'quote',
+        ...(gcalId ? { gcalId } : {}),
+        clientId: newClientId,
+        ...(prevOv?.sottoTipoEvento ? { sottoTipoEvento: prevOv.sottoTipoEvento } : {}),
+        ...(prevOv?.tipoEvento ? { tipoEvento: prevOv.tipoEvento } : {}),
+        updatedAt: nowIso,
+        updatedBy: 'Direzione TDA',
+      };
+
+      const overridePatch: Record<string, ManualEventOverride> = {
+        [String(quote.id)]: overrideRecord,
+        ...(gcalId ? { [`gcal:${gcalId}`]: overrideRecord, [`gcal-ev-${gcalId}`]: overrideRecord } : {}),
+      };
+
+      await saveManualEventOverridesToSupabase(overridePatch).catch(() => undefined);
+
+      await mutateGCalSyncStateCloud((state) => {
+        state.manualOverrides = { ...(state.manualOverrides || {}), ...overridePatch };
+        const scIdx = (state.clients || []).findIndex((c: any) => String(c?.id || '') === newClientId);
+        if (scIdx >= 0) state.clients[scIdx] = nextTargetClient;
+        else state.clients.push(nextTargetClient);
+
+        for (const ev of state.events || []) {
+          const matchesGcal = Boolean(gcalId && (ev.gcal_id === gcalId || ev.id === `gcal-${gcalId}`));
+          const matchesEntity = ev.tda_entity_id === String(quote.id);
+          if (matchesGcal || matchesEntity) {
+            ev.client_id = newClientId;
+            ev.client_nome = newPartner ? `${newClientName} & ${newPartner}` : newClientName;
+            ev.client_cognome = nextTargetClient.cognome || undefined;
+            ev.client_partner = newPartner || undefined;
+            if (nextTargetClient.email) ev.client_email = nextTargetClient.email;
+            if (nextTargetClient.telefono) ev.client_telefono = nextTargetClient.telefono;
+            ev.has_incomplete_data = false;
+          }
+        }
       }).catch(() => undefined);
     }
 
-    const existingOverrides: Record<string, ManualEventOverride> =
-      await readManualEventOverridesFromSupabase().catch(() => ({}));
-    const prevOv =
-      existingOverrides[String(quote.id)] ||
-      (gcalId ? existingOverrides[`gcal:${gcalId}`] || existingOverrides[`gcal-ev-${gcalId}`] : undefined);
-
-    const overrideRecord: ManualEventOverride = {
-      entityId: String(quote.id),
-      entityType: 'quote',
-      ...(gcalId ? { gcalId } : {}),
-      clientId: newClientId,
-      ...(prevOv?.sottoTipoEvento ? { sottoTipoEvento: prevOv.sottoTipoEvento } : {}),
-      ...(prevOv?.tipoEvento ? { tipoEvento: prevOv.tipoEvento } : {}),
-      updatedAt: nowIso,
-      updatedBy: 'Direzione TDA',
-    };
-
-    const overridePatch: Record<string, ManualEventOverride> = {
-      [String(quote.id)]: overrideRecord,
-      ...(gcalId ? { [`gcal:${gcalId}`]: overrideRecord, [`gcal-ev-${gcalId}`]: overrideRecord } : {}),
-    };
-
-    await saveManualEventOverridesToSupabase(overridePatch).catch(() => undefined);
-
-    await mutateGCalSyncStateCloud((state) => {
-      state.manualOverrides = { ...(state.manualOverrides || {}), ...overridePatch };
-      const scIdx = (state.clients || []).findIndex((c: any) => String(c?.id || '') === newClientId);
-      if (scIdx >= 0) state.clients[scIdx] = nextTargetClient;
-      else state.clients.push(nextTargetClient);
-
-      for (const ev of state.events || []) {
-        const matchesGcal = Boolean(gcalId && (ev.gcal_id === gcalId || ev.id === `gcal-${gcalId}`));
-        const matchesEntity = ev.tda_entity_id === String(quote.id);
-        if (matchesGcal || matchesEntity) {
-          ev.client_id = newClientId;
-          ev.client_nome = newPartner ? `${newClientName} & ${newPartner}` : newClientName;
-          ev.client_cognome = nextTargetClient.cognome || undefined;
-          ev.client_partner = newPartner || undefined;
-          if (nextTargetClient.email) ev.client_email = nextTargetClient.email;
-          if (nextTargetClient.telefono) ev.client_telefono = nextTargetClient.telefono;
-          ev.has_incomplete_data = false;
-        }
-      }
-    }).catch(() => undefined);
-
-    await persistStoreToCloud().catch(() => undefined);
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoTarget }).catch(() => undefined);
     invalidateDataCache();
     invalidateGCalProjectionCache();
     invalidateSupabaseDbCache();
@@ -647,57 +685,60 @@ export async function updateEventCategoryAction(input: {
       saveStore(store);
     }
 
-    await upsertQuotesToSupabase([updatedQuote]).catch((e: any) =>
-      console.warn('[updateEventCategory] avviso upsert quote:', e?.message || e)
-    );
+    const isDemoTarget = isDemoEntity(quote);
+    if (!isDemoTarget) {
+      await upsertQuotesToSupabase([updatedQuote]).catch((e: any) =>
+        console.warn('[updateEventCategory] avviso upsert quote:', e?.message || e)
+      );
 
-    if (gcalId) {
-      await updateGCalEventFieldsInSupabase(gcalId, {
-        sotto_tipo_evento: sottoTipo,
-        tipo_evento: isWedding ? 'wedding' : quote.location === 'villa_pagodina' ? 'villa_pagodina' : 'privato',
+      if (gcalId) {
+        await updateGCalEventFieldsInSupabase(gcalId, {
+          sotto_tipo_evento: sottoTipo,
+          tipo_evento: isWedding ? 'wedding' : quote.location === 'villa_pagodina' ? 'villa_pagodina' : 'privato',
+        }).catch(() => undefined);
+      }
+
+      const existingOverrides: Record<string, ManualEventOverride> =
+        await readManualEventOverridesFromSupabase().catch(() => ({}));
+      const prevOv =
+        existingOverrides[String(quote.id)] ||
+        (gcalId ? existingOverrides[`gcal:${gcalId}`] || existingOverrides[`gcal-ev-${gcalId}`] : undefined);
+
+      const overrideRecord: ManualEventOverride = {
+        entityId: String(quote.id),
+        entityType: 'quote',
+        ...(gcalId ? { gcalId } : {}),
+        ...(prevOv?.clientId ? { clientId: prevOv.clientId } : {}),
+        sottoTipoEvento: sottoTipo,
+        tipoEvento: nextTipoEvento,
+        updatedAt: nowIso,
+        updatedBy: 'Direzione TDA',
+      };
+      const overridePatch: Record<string, ManualEventOverride> = {
+        [String(quote.id)]: overrideRecord,
+        ...(gcalId ? { [`gcal:${gcalId}`]: overrideRecord, [`gcal-ev-${gcalId}`]: overrideRecord } : {}),
+      };
+
+      await saveManualEventOverridesToSupabase(overridePatch).catch(() => undefined);
+
+      await mutateGCalSyncStateCloud((state) => {
+        state.manualOverrides = { ...(state.manualOverrides || {}), ...overridePatch };
+        for (const ev of state.events || []) {
+          const matchesGcal = Boolean(gcalId && (ev.gcal_id === gcalId || ev.id === `gcal-${gcalId}`));
+          const matchesEntity = ev.tda_entity_id === String(quote.id);
+          if (matchesGcal || matchesEntity) {
+            ev.sotto_tipo_evento = sottoTipo;
+            ev.tipo_evento = isWedding
+              ? 'wedding'
+              : ev.location === 'villa_pagodina'
+                ? 'villa_pagodina'
+                : 'privato';
+          }
+        }
       }).catch(() => undefined);
     }
 
-    const existingOverrides: Record<string, ManualEventOverride> =
-      await readManualEventOverridesFromSupabase().catch(() => ({}));
-    const prevOv =
-      existingOverrides[String(quote.id)] ||
-      (gcalId ? existingOverrides[`gcal:${gcalId}`] || existingOverrides[`gcal-ev-${gcalId}`] : undefined);
-
-    const overrideRecord: ManualEventOverride = {
-      entityId: String(quote.id),
-      entityType: 'quote',
-      ...(gcalId ? { gcalId } : {}),
-      ...(prevOv?.clientId ? { clientId: prevOv.clientId } : {}),
-      sottoTipoEvento: sottoTipo,
-      tipoEvento: nextTipoEvento,
-      updatedAt: nowIso,
-      updatedBy: 'Direzione TDA',
-    };
-    const overridePatch: Record<string, ManualEventOverride> = {
-      [String(quote.id)]: overrideRecord,
-      ...(gcalId ? { [`gcal:${gcalId}`]: overrideRecord, [`gcal-ev-${gcalId}`]: overrideRecord } : {}),
-    };
-
-    await saveManualEventOverridesToSupabase(overridePatch).catch(() => undefined);
-
-    await mutateGCalSyncStateCloud((state) => {
-      state.manualOverrides = { ...(state.manualOverrides || {}), ...overridePatch };
-      for (const ev of state.events || []) {
-        const matchesGcal = Boolean(gcalId && (ev.gcal_id === gcalId || ev.id === `gcal-${gcalId}`));
-        const matchesEntity = ev.tda_entity_id === String(quote.id);
-        if (matchesGcal || matchesEntity) {
-          ev.sotto_tipo_evento = sottoTipo;
-          ev.tipo_evento = isWedding
-            ? 'wedding'
-            : ev.location === 'villa_pagodina'
-              ? 'villa_pagodina'
-              : 'privato';
-        }
-      }
-    }).catch(() => undefined);
-
-    await persistStoreToCloud().catch(() => undefined);
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoTarget }).catch(() => undefined);
     invalidateDataCache();
     invalidateGCalProjectionCache();
     invalidateSupabaseDbCache();

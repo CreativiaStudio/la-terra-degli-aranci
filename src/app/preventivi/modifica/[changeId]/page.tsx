@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { getQuoteChangeForConfirmation } from "../actions";
 import { generateSignature } from "@/lib/crypto";
+import { getEventFreezeStatus } from "@/lib/eventWindow";
 import ConfirmChangeButton from "./ConfirmChangeButton";
 
 export const revalidate = 0;
@@ -35,6 +36,11 @@ export default async function ModificaConfirmPage({
   const invariati = itemsAfter.filter((i: any) => beforeKeys.has(i.descrizione));
 
   const isPending = change.status === 'pending';
+  const freezeStatus = getEventFreezeStatus(quote?.data_evento);
+  const computeLineTotal = (item: any) =>
+    Number(item?.totale) ||
+    (Number(item?.prezzo_unitario ?? item?.prezzoUnitario ?? 0) || 0) *
+      (Number(item?.quantita ?? 1) || 1);
 
   return (
     <div style={{ minHeight: "100vh", backgroundColor: "#faf8f5", padding: "3rem 1rem", fontFamily: "var(--font-primary)", color: "#2b2b2b" }}>
@@ -57,8 +63,11 @@ export default async function ModificaConfirmPage({
               <h3 style={{ color: "#166534", fontSize: "1.1rem" }}>Servizi Aggiunti</h3>
               {added.map((item: any, idx: number) => (
                 <div key={idx} style={{ display: "flex", justifyContent: "space-between", padding: "0.6rem 0", borderBottom: "1px solid #f0eee9" }}>
-                  <span>+ {item.descrizione}</span>
-                  <strong style={{ color: "#166534" }}>€ {Number(item.prezzo_unitario).toLocaleString('it-IT')}</strong>
+                  <span>
+                    + {item.descrizione}
+                    {Number(item.quantita) > 1 ? ` (×${Number(item.quantita)})` : ""}
+                  </span>
+                  <strong style={{ color: "#166534" }}>€ {computeLineTotal(item).toLocaleString('it-IT')}</strong>
                 </div>
               ))}
             </div>
@@ -69,8 +78,11 @@ export default async function ModificaConfirmPage({
               <h3 style={{ color: "#b91c1c", fontSize: "1.1rem" }}>Servizi Rimossi</h3>
               {removed.map((item: any, idx: number) => (
                 <div key={idx} style={{ display: "flex", justifyContent: "space-between", padding: "0.6rem 0", borderBottom: "1px solid #f0eee9" }}>
-                  <span>- {item.descrizione}</span>
-                  <strong style={{ color: "#b91c1c" }}>€ {Number(item.prezzo_unitario).toLocaleString('it-IT')}</strong>
+                  <span>
+                    - {item.descrizione}
+                    {Number(item.quantita) > 1 ? ` (×${Number(item.quantita)})` : ""}
+                  </span>
+                  <strong style={{ color: "#b91c1c" }}>€ {computeLineTotal(item).toLocaleString('it-IT')}</strong>
                 </div>
               ))}
             </div>
@@ -81,8 +93,11 @@ export default async function ModificaConfirmPage({
               <h3 style={{ color: "#514d48", fontSize: "1.1rem" }}>Servizi Invariati</h3>
               {invariati.map((item: any, idx: number) => (
                 <div key={idx} style={{ display: "flex", justifyContent: "space-between", padding: "0.6rem 0", borderBottom: "1px solid #f5f5f5", color: "#777" }}>
-                  <span>{item.descrizione}</span>
-                  <span>€ {Number(item.prezzo_unitario).toLocaleString('it-IT')}</span>
+                  <span>
+                    {item.descrizione}
+                    {Number(item.quantita) > 1 ? ` (×${Number(item.quantita)})` : ""}
+                  </span>
+                  <span>€ {computeLineTotal(item).toLocaleString('it-IT')}</span>
                 </div>
               ))}
             </div>
@@ -107,7 +122,16 @@ export default async function ModificaConfirmPage({
           </p>
 
           {isPending ? (
-            <ConfirmChangeButton changeId={changeId} sig={sig} />
+            freezeStatus.isFrozen ? (
+              <div style={{ marginTop: "2rem", padding: "1.5rem", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d", borderRadius: "10px", textAlign: "center" }}>
+                <strong>🔒 Estratto Conto Definitivo (-10 giorni)</strong>
+                <p style={{ margin: "0.5rem 0 0 0", fontSize: "0.95rem" }}>
+                  La finestra utile per confermare modifiche ai servizi è chiusa: i servizi sono stati congelati in via definitiva per gli ordini di cucina e fornitori.
+                </p>
+              </div>
+            ) : (
+              <ConfirmChangeButton changeId={changeId} sig={sig} />
+            )
           ) : (
             <div style={{ marginTop: "2rem", padding: "1.5rem", background: "#f3f8f2", color: "#2d5a27", borderRadius: "10px", textAlign: "center" }}>
               <strong>Questa modifica è già stata confermata.</strong>

@@ -2,10 +2,18 @@ import { getQuotesFast } from "@/lib/dataHelper";
 import { getStore, getAllPaymentsLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getMergedRealQuotes } from "@/lib/gcalProjection";
-import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
+import {
+  collectPaymentsForEvent,
+  formatClientCode,
+  formatEventCode,
+  isQuestionMarkUnpaidEvent,
+  mergePaymentsDeduplicated,
+} from "@/lib/gcalSmartParser";
+import { fetchAllPaymentsFromSupabase } from "@/lib/supabaseDb";
 import { computeEventLedger, type Payment, type Quote } from "@/lib/eventLedger";
 import { deriveEventStage, getTurnoTime } from "@/lib/eventStage";
 import { isOptionDeadlineRecord } from "@/lib/clientJourneyHelper";
+import { addSafeContractKey } from "@/lib/demoRolePlay";
 import EventiClient, { type EventoRow } from "./EventiClient";
 
 export const dynamic = "force-dynamic";
@@ -22,6 +30,15 @@ interface EventQuote extends Quote {
   tipo_esclusiva?: string | null;
   sotto_tipo_evento?: string | null;
   contract_code?: string | null;
+  summary?: string | null;
+  gcal_id?: string | null;
+  tda_entity_id?: string | null;
+  gcal_raw_summary?: string | null;
+  is_verbal_confirmation?: boolean | null;
+  is_unpaid_confirmation?: boolean | null;
+  is_option_deadline?: boolean | null;
+  event_kind?: string | null;
+  fase_contratto?: string | null;
   clients?: Record<string, unknown> | null;
 }
 
@@ -54,10 +71,12 @@ export default async function EventiPage() {
   await hydrateStoreFromCloud();
   const store = getStore();
 
-  const [quotesBase, payments] = await Promise.all([
+  const [quotesBase, localPayments, sbPayments] = await Promise.all([
     getQuotesFast(),
     Promise.resolve(getAllPaymentsLocal()),
+    fetchAllPaymentsFromSupabase().catch(() => null),
   ]);
+  const payments = mergePaymentsDeduplicated(localPayments, sbPayments);
   const quotes = await getMergedRealQuotes(quotesBase);
 
   // Chiavi dei contratti già firmati/finalizzati (`signed_contracts` +
@@ -72,11 +91,7 @@ export default async function EventiPage() {
     if (!contract) continue;
     const record = contract as Record<string, unknown>;
     for (const value of [record.quote_id, record.preventivo, record.quoteId]) {
-      if (!value) continue;
-      const key = String(value).trim().toLowerCase();
-      if (!key) continue;
-      signedQuoteIds.add(key);
-      signedQuoteIds.add(key.slice(0, 8));
+      addSafeContractKey(signedQuoteIds, value);
     }
   }
 
@@ -86,23 +101,28 @@ export default async function EventiPage() {
    * firmati/finalizzati dello store.
    */
   const isQuoteSigned = (q: EventQuote): boolean => {
-    if (String(q.status ?? "").trim().toLowerCase() === "firmato") return true;
+    const statusLower = String(q.status ?? "").trim().toLowerCase();
+    if (
+      statusLower === "annullato" ||
+      statusLower === "archiviato" ||
+      statusLower === "rifiutato" ||
+      statusLower === "opzione_convertita"
+    ) {
+      return false;
+    }
+    const eventKind = String(q.event_kind ?? "").trim().toLowerCase();
+    if (eventKind === "interno" || eventKind === "appuntamento") return false;
+    if (statusLower === "firmato") return true;
     if (q.signed_at || q.data_firma) return true;
-    const candidates = [q.id, q.preventivo, q.id ? String(q.id).slice(0, 8) : ""];
-    return candidates.some(
-      (value) => Boolean(value) && signedQuoteIds.has(String(value).trim().toLowerCase())
-    );
+    if (isQuestionMarkUnpaidEvent(q)) return true;
+    const candidates = new Set<string>();
+    addSafeContractKey(candidates, q.id);
+    addSafeContractKey(candidates, q.preventivo);
+    for (const candidate of candidates) {
+      if (signedQuoteIds.has(candidate)) return true;
+    }
+    return false;
   };
-
-  // Indicizza i pagamenti per quote_id (match case-insensitive) per il ledger.
-  const paymentsByQuote = new Map<string, Payment[]>();
-  for (const payment of payments) {
-    const key = String(payment?.quote_id ?? "").trim().toLowerCase();
-    if (!key) continue;
-    const bucket = paymentsByQuote.get(key);
-    if (bucket) bucket.push(payment);
-    else paymentsByQuote.set(key, [payment]);
-  }
 
   // Imbuto di conversione: la vista Eventi mostra ESCLUSIVAMENTE i contratti
   // confermati/firmati. Pendenti, preventivi, bozze e opzioni non firmate
@@ -117,10 +137,17 @@ export default async function EventiPage() {
     })
     .map((q): EventoRow => {
       const isSigned = isQuoteSigned(q);
-      const ledger = computeEventLedger(
-        q,
-        paymentsByQuote.get(String(q.id).toLowerCase()) ?? []
+      const quotePayments = collectPaymentsForEvent(payments, [
+        q.id,
+        q.gcal_id,
+        q.gcal_id ? `gcal-ev-${q.gcal_id}` : null,
+        q.tda_entity_id,
+      ]);
+      const hasValidPayment = quotePayments.some(
+        (p) => p && p.stato !== "annullato" && Number(p.importo_cents) > 0
       );
+      const awaitingDeposit = isQuestionMarkUnpaidEvent(q) && !hasValidPayment;
+      const ledger = computeEventLedger(q, quotePayments);
       const stage = deriveEventStage(q, { isSigned });
 
       const turnoTime = getTurnoTime(q.turno ?? undefined);
@@ -157,6 +184,7 @@ export default async function EventiPage() {
         stageLabel: stage.label,
         stageColor: stage.badgeColor,
         isSigned: isSigned || SIGNED_STAGES.includes(stage.stage),
+        awaitingDeposit,
         totaleCents: Math.round(prezzoTotale * 100),
         incassatoCents: ledger.incassato_cents,
         residuoCents: ledger.residuo_cents,

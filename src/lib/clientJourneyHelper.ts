@@ -7,6 +7,8 @@
  * Modulo puro (isomorfo client + server).
  */
 
+import { isQuestionMarkUnpaidEvent } from "./gcalSmartParser";
+
 export interface OptionClassification {
   role: "active_event" | "timeline_only";
   outcome: "confirmed" | "expired" | "active_option" | "active_reminder";
@@ -66,7 +68,7 @@ export function extractTargetDateFromDeadlineSummary(summary?: string | null): s
 
 /** Ritorna true se è un evento reale confermato (mai un promemoria di scadenza opzione). */
 export function isConfirmedRealEvent(record: any, isSigned: boolean): boolean {
-  return Boolean(isSigned && !isOptionDeadlineRecord(record));
+  return Boolean((isSigned || isQuestionMarkUnpaidEvent(record)) && !isOptionDeadlineRecord(record));
 }
 
 function findMatchingConfirmedDate(
@@ -125,6 +127,14 @@ export function classifyClientOptionQuote(
   confirmedQuotesForClient: any[],
   todayIso: string
 ): OptionClassification {
+  if (isQuestionMarkUnpaidEvent(record)) {
+    return {
+      role: "active_event",
+      outcome: "confirmed",
+      badgeLabel: "Conferma senza acconto (?)",
+      badgeColor: "#e58c2c",
+    };
+  }
   const isDeadline = isOptionDeadlineRecord(record);
   const recordDate = isoDateOnly(record?.data_evento || record?.start);
   const linkedEventDate = findMatchingConfirmedDate(

@@ -16,6 +16,7 @@ import {
   type GDriveBackupSubfolder,
 } from "@/lib/gdriveBackup";
 import { logActivity, logError } from "@/lib/blackbox";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 
 export type DocumentKind =
   | "contract_pdf"
@@ -41,6 +42,7 @@ export interface R2OutboxRecord {
   fileName: string;
   contentType: string;
   gdriveSubfolder?: GDriveBackupSubfolder;
+  skipGDrive?: boolean;
   sha256: string;
   envelope: EncryptedBinaryEnvelope;
   queuedAt: string;
@@ -375,7 +377,8 @@ export async function saveEncryptedDocumentToVault(params: {
     };
   }
 
-  // Fallback temporaneo in outbox Supabase SOLO se R2 ha fallito tutti i retry
+  // Fallback temporaneo in outbox Supabase SOLO se R2 ha fallito tutti i retry (mai per entità demo)
+  const isDemoDoc = isDemoEntity({ id: cleanId }) || isDemoEntity({ id: params.id });
   const outboxKey = buildR2OutboxKey(params.kind, cleanId);
   const outboxRecord: R2OutboxRecord = {
     r2Key,
@@ -384,12 +387,13 @@ export async function saveEncryptedDocumentToVault(params: {
     fileName: params.fileName,
     contentType: params.contentType,
     gdriveSubfolder: params.gdriveSubfolder,
+    ...(params.skipGDrive ? { skipGDrive: true } : {}),
     sha256: envelope.sha256,
     envelope,
     queuedAt: new Date().toISOString(),
   };
 
-  if (isSupabasePrimaryEnabled()) {
+  if (isSupabasePrimaryEnabled() && !isDemoDoc) {
     const parkRes = await writeMetaPayloadToSupabase(outboxKey, outboxRecord);
     if (parkRes.ok) {
       logActivity({
@@ -461,7 +465,7 @@ export async function drainPendingR2Outbox(): Promise<DrainOutboxResult> {
       drained += 1;
     }
 
-    if (rec.gdriveSubfolder) {
+    if (rec.gdriveSubfolder && !rec.skipGDrive && !isDemoEntity({ id: rec.id })) {
       try {
         const decrypted = decryptEnvelopeAnyToPlaintext(rec.envelope);
         const driveRes = await syncGDriveOrQueuePointer({

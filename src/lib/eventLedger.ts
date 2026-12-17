@@ -58,6 +58,7 @@ export interface Payment {
   annullato_at?: string;
   registrato_da: string;
   created_at: string;
+  is_demo?: boolean;
 }
 
 /** Riga di servizio di un preventivo/contratto (forma minima necessaria al calcolo). */
@@ -485,12 +486,13 @@ export function computeEventLedger(
   const dataEvento = dateOnly(quote.data_evento, '');
   const dataFirma = dateOnly(quote.data_firma || quote.signed_at || quote.created_at, today);
 
+  const isWedding = String(quote.tipo_evento || '').toLowerCase() === 'wedding';
+  const defaultCaparraCents = isWedding ? DEFAULT_CAPARRA_CENTS : 100_000;
   const caparraCents =
     quote.importo_caparra != null
       ? Math.max(0, euroToCents(quote.importo_caparra))
-      : Math.min(DEFAULT_CAPARRA_CENTS, concordatoCents);
+      : Math.min(defaultCaparraCents, concordatoCents);
 
-  const isWedding = String(quote.tipo_evento || '').toLowerCase() === 'wedding';
   const secondoAccontoCents =
     quote.importo_secondo_acconto != null
       ? Math.max(0, euroToCents(quote.importo_secondo_acconto))

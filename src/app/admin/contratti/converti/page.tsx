@@ -1,5 +1,7 @@
 import { getServiceSupabase } from "@/lib/supabase";
 import { getQuoteLocal, updateQuoteStatusLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { getSafeQuoteUrlRef, isDemoEntity } from "@/lib/demoRolePlay";
 import { generateSecureToken } from "@/app/actions";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -12,38 +14,47 @@ export default async function ConvertiPreventivoPage({ searchParams }: { searchP
   const { quote_id } = await searchParams;
   if (!quote_id) return notFound();
 
-  let quote = null;
+  const isDemoId = isDemoEntity({ id: quote_id });
+  let quote: any = null;
 
-  try {
-    const supabase = getServiceSupabase();
-    const { data, error } = await supabase
-      .from('quotes')
-      .select('*')
-      .eq('id', quote_id)
-      .single();
-
-    if (!error && data) {
-      quote = data;
-      await supabase
+  if (!isDemoId) {
+    try {
+      const supabase = getServiceSupabase();
+      const { data, error } = await supabase
         .from('quotes')
-        .update({ status: 'convertito' })
-        .eq('id', quote.id);
+        .select('*')
+        .eq('id', quote_id)
+        .single();
+
+      if (!error && data && !isDemoEntity(data)) {
+        quote = data;
+        await supabase
+          .from('quotes')
+          .update({ status: 'convertito' })
+          .eq('id', quote.id);
+      }
+    } catch (e) {
+      console.warn("Supabase disconnesso su conversione, uso local fallback...");
     }
-  } catch (e) {
-    console.warn("Supabase disconnesso su conversione, uso local fallback...");
   }
 
   if (!quote) {
+    await hydrateStoreFromCloud({ scopes: ["r2"] });
     quote = getQuoteLocal(quote_id);
     if (quote) {
       updateQuoteStatusLocal(quote.id, 'convertito');
+      await persistStoreToCloud(undefined, { skipSupabase: isDemoEntity(quote) });
     }
   }
 
   if (!quote) return notFound();
 
-  const numeroPreventivo = quote.id.split('-')[0].toUpperCase();
-  const prezzoConcordato = quote.totale_calcolato.toString();
+  const isUuidQuote = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(quote.id || ''));
+  const numeroPreventivo =
+    !isDemoEntity(quote) && isUuidQuote
+      ? String(quote.id).split('-')[0].toUpperCase()
+      : getSafeQuoteUrlRef(quote.id);
+  const prezzoConcordato = String(quote.totale_calcolato ?? quote.prezzo ?? 0);
   const tipo = quote.tipo_evento || 'wedding';
 
   const { prezzo: p, preventivo: prev, sig } = await generateSecureToken(prezzoConcordato, numeroPreventivo);

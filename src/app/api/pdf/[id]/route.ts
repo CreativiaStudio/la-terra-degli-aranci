@@ -8,6 +8,7 @@ import { readEncryptedDocumentFromVault, readRawR2ObjectBuffer } from "@/lib/doc
 import { getSignedContractLocal } from "@/lib/localDb";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import { verifyClientSessionToken } from "@/lib/magicLinkAuth";
+import { findUniqueQuoteByIdOrPrefix, isDemoRoleAuthorizedForTarget } from "@/lib/demoRolePlay";
 import path from "path";
 import fs from "fs";
 
@@ -58,10 +59,10 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
     const quotes = await getQuotesFast();
 
-    // Cerca il preventivo corrispondente
-    const matchingQuote = quotes.find(
-      q => q.id.toLowerCase().startsWith(id.toLowerCase()) || q.client_id === id
-    );
+    // Cerca il preventivo corrispondente (match esatto prioritario, evita collisioni prefisso 'quote-de')
+    const matchingQuote =
+      findUniqueQuoteByIdOrPrefix(quotes, id) ||
+      quotes.find((q) => String(q?.client_id || "").toLowerCase() === id.toLowerCase());
 
     if (!matchingQuote) {
       return NextResponse.json({ error: "Preventivo non trovato" }, { status: 404 });
@@ -71,8 +72,15 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       clientSession?.clientId === matchingQuote.client_id ||
       (matchingQuote.clients?.email &&
         clientSession?.email?.toLowerCase() === matchingQuote.clients.email.toLowerCase());
+    const isDemoAuthorized =
+      !clientSession &&
+      isDemoRoleAuthorizedForTarget({
+        role: staffSession?.role,
+        sessionClientId: staffSession?.clientId,
+        quoteOrClient: matchingQuote,
+      });
 
-    if (!isAdmin && !isOwner) {
+    if (!isAdmin && !isOwner && !isDemoAuthorized) {
       return NextResponse.json({ error: "Accesso non autorizzato" }, { status: 403 });
     }
 

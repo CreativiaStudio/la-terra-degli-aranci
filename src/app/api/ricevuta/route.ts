@@ -8,6 +8,7 @@ import * as QRCode from "qrcode";
 import { ReceiptPdfTemplate } from "@/lib/pdf/ReceiptPdfTemplate";
 import { getQuoteLocal, getAllQuotesLocal } from "@/lib/localDb";
 import { isoToItalian } from "@/lib/dateInput";
+import { findUniqueQuoteByIdOrPrefix, isDemoRoleAuthorizedForTarget } from "@/lib/demoRolePlay";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import { verifyClientSessionToken } from "@/lib/magicLinkAuth";
 
@@ -79,22 +80,28 @@ export async function GET(req: NextRequest) {
     if (quoteId !== DEMO_ID) {
       quote = getQuoteLocal(quoteId);
       if (!quote) {
-        const prefix = quoteId.toLowerCase();
-        quote = getAllQuotesLocal().find((q) => String(q.id || "").toLowerCase().startsWith(prefix)) || null;
+        quote = findUniqueQuoteByIdOrPrefix(getAllQuotesLocal(), quoteId) || null;
       }
       if (!quote) {
         return NextResponse.json({ error: "Preventivo non trovato" }, { status: 404 });
       }
 
-      // Verifica autorizzazione: admin o cliente proprietario del preventivo
+      // Verifica autorizzazione: admin, cliente proprietario, o ruolo demo sulla propria pista
       const staffCookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
       const staffSession = staffCookie ? await verifySessionToken(staffCookie) : null;
       const clientCookie = req.cookies.get("tda_client_session")?.value;
       const clientSession = clientCookie ? verifyClientSessionToken(clientCookie) : null;
       const isAdmin = staffSession?.role === "admin";
       const isOwner = clientSession?.clientId === quote.client_id || (quote.clients?.email && clientSession?.email?.toLowerCase() === quote.clients.email.toLowerCase());
+      const isDemoAuthorized =
+        !clientSession &&
+        isDemoRoleAuthorizedForTarget({
+          role: staffSession?.role,
+          sessionClientId: staffSession?.clientId,
+          quoteOrClient: quote,
+        });
 
-      if (!isAdmin && !isOwner) {
+      if (!isAdmin && !isOwner && !isDemoAuthorized) {
         return NextResponse.json({ error: "Accesso non autorizzato" }, { status: 403 });
       }
     }

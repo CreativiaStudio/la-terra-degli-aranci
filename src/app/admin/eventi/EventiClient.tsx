@@ -35,6 +35,8 @@ export interface EventoRow {
   stageColor: string;
   /** Contratto firmato / confermato: abilita incassato e residuo. */
   isSigned: boolean;
+  /** true se evento '?' su GCal senza ancora alcun acconto registrato in Cassa. */
+  awaitingDeposit?: boolean;
   totaleCents: number;
   incassatoCents: number;
   residuoCents: number;
@@ -591,6 +593,23 @@ function EventoCard({ e }: { e: EventoRow }) {
         >
           {e.stageLabel}
         </span>
+        {e.awaitingDeposit && (
+          <span
+            title="Data certa fissata su Google Calendar senza acconto registrato; scompare appena registri l'acconto."
+            style={{
+              background: "#fff7ed",
+              color: "#9a3412",
+              border: "1px solid #fdba74",
+              padding: "0.2rem 0.65rem",
+              borderRadius: "999px",
+              fontSize: "0.7rem",
+              fontWeight: 800,
+              whiteSpace: "nowrap",
+            }}
+          >
+            ❓ Senza acconto (?)
+          </span>
+        )}
         <Link
           href={`/admin/eventi/${e.id}`}
           style={{

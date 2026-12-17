@@ -10,6 +10,7 @@ import { getQuotesFast, invalidateDataCache } from "@/lib/dataHelper";
 import { generateSignature } from "@/lib/crypto";
 import { logActivity, logError } from "@/lib/blackbox";
 import { pushContractToGCal } from "@/lib/calendarSyncEngine";
+import { findUniqueQuoteByIdOrPrefix, isDemoEntity } from "@/lib/demoRolePlay";
 import path from "path";
 import fs from "fs";
 
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest) {
     const preventivo = String(body.preventivo || "");
     const allQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
     const matchingQuote = preventivo
-      ? allQuotes.find(q => String(q.id || "").toLowerCase().startsWith(preventivo.toLowerCase()))
+      ? findUniqueQuoteByIdOrPrefix(allQuotes, preventivo)
       : undefined;
 
     // S1: un contratto definitivo (Fase 2) è già stato formalizzato per questo
@@ -112,6 +113,9 @@ export async function POST(req: NextRequest) {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const safeName = `${body.datiCliente?.nome || 'Anon'}-${body.datiCliente?.cognome || 'Anon'}`.replace(/[^a-zA-Z0-9._-]+/g, '-');
     const docId = String(matchingQuote?.id || body.preventivo || `${timestamp}_${safeName}`).trim();
+    const isDemoContract =
+      isDemoEntity(matchingQuote) ||
+      isDemoEntity({ id: docId, preventivo: body.preventivo });
     const gdriveSubfolder =
       body.tipoContratto === 'wedding' ? 'Contratti Wedding' : 'Contratti Eventi';
 
@@ -162,6 +166,7 @@ export async function POST(req: NextRequest) {
       contentType: 'application/pdf',
       buffer: pdfBuffer,
       gdriveSubfolder,
+      skipGDrive: isDemoContract,
     });
 
     if (!pdfVaultRes.ok) {
@@ -190,49 +195,68 @@ export async function POST(req: NextRequest) {
       firmato_cliente_at: new Date().toISOString(),
       status: "in_attesa_controfirma",
       in_attesa_controfirma: true,
+      ...(isDemoContract ? { is_demo: true } : {}),
     });
 
     // AGGIORNAMENTO STATO: Quando il cliente firma, passa a 'in_attesa_controfirma' per la convalida di Roberto
     if (body.preventivo) {
       const targetQuoteId = matchingQuote?.id ? String(matchingQuote.id) : "";
-      try {
-        const supabase = getServiceSupabase();
-        const upd = supabase
-          .from('quotes')
-          .update({ status: 'in_attesa_controfirma', updated_at: new Date().toISOString() });
-        if (targetQuoteId) {
-          await upd.eq('id', targetQuoteId);
-        } else {
-          await upd.ilike('id', `${body.preventivo}%`);
+      if (!isDemoContract) {
+        try {
+          const supabase = getServiceSupabase();
+          const upd = supabase
+            .from('quotes')
+            .update({ status: 'in_attesa_controfirma', updated_at: new Date().toISOString() });
+          if (targetQuoteId) {
+            await upd.eq('id', targetQuoteId);
+          } else {
+            await upd.ilike('id', `${body.preventivo}%`);
+          }
+        } catch (dbErr) {
+          console.warn("Supabase update error:", dbErr);
         }
-      } catch (dbErr) {
-        console.warn("Supabase update error:", dbErr);
       }
       updateQuoteStatusLocalByPrefix(body.preventivo, 'in_attesa_controfirma');
 
-      // Congelamento acconti ufficiale TDA:
-      // 1° acconto fisso: €1.500 alla firma (Santo Stefano Srl)
-      // 2° acconto forfettario: €3.000 a -6 mesi (Iovino Banqueting Srl)
-      // Il saldo finale a 10-15 giorni prima dell'evento assorbe il residuo e le integrazioni extra.
+      // Congelamento rate contrattuali:
+      // - Matrimoni: 1° acconto €1.500, 2° acconto €3.000 a -6 mesi
+      // - Eventi Privati: acconto unico iniziale €1.000 e saldo finale (nessun 2° acconto a -6 mesi)
       const totaleContratto = Number(body.prezzo) || 0;
-      const caparra = Math.min(1500, totaleContratto);
-      const secondoAcconto = Math.min(3000, Math.max(0, totaleContratto - caparra));
-      try {
-        const supabase = getServiceSupabase();
-        const rateUpd = supabase
-          .from('quotes')
-          .update({ importo_caparra: caparra, importo_secondo_acconto: secondoAcconto });
-        if (targetQuoteId) {
-          await rateUpd.eq('id', targetQuoteId).is('importo_caparra', null);
-        } else {
-          await rateUpd.ilike('id', `${body.preventivo}%`).is('importo_caparra', null);
+      const isPrivateEventContract = body.tipoContratto === "eventi";
+      const hasExistingFrozenCaparra =
+        matchingQuote?.importo_caparra != null && Number(matchingQuote.importo_caparra) > 0;
+      const caparra = hasExistingFrozenCaparra
+        ? Number(matchingQuote.importo_caparra)
+        : Math.min(isPrivateEventContract ? 1000 : 1500, totaleContratto);
+      const hasExistingFrozenSecondo =
+        hasExistingFrozenCaparra && matchingQuote?.importo_secondo_acconto != null;
+      const secondoAcconto = hasExistingFrozenSecondo
+        ? Number(matchingQuote.importo_secondo_acconto)
+        : isPrivateEventContract
+          ? 0
+          : Math.min(3000, Math.max(0, totaleContratto - caparra));
+      if (!isDemoContract) {
+        try {
+          const supabase = getServiceSupabase();
+          const rateUpd = supabase
+            .from('quotes')
+            .update({ importo_caparra: caparra, importo_secondo_acconto: secondoAcconto });
+          if (targetQuoteId) {
+            await rateUpd
+              .eq('id', targetQuoteId)
+              .or('importo_caparra.is.null,importo_caparra.eq.0');
+          } else {
+            await rateUpd
+              .ilike('id', `${body.preventivo}%`)
+              .or('importo_caparra.is.null,importo_caparra.eq.0');
+          }
+        } catch (dbErr) {
+          console.warn("Supabase update error (congelamento rate):", dbErr);
         }
-      } catch (dbErr) {
-        console.warn("Supabase update error (congelamento rate):", dbErr);
       }
       freezeInstallmentsLocalByPrefix(body.preventivo, caparra, secondoAcconto);
 
-      await persistStoreToCloud().catch(() => undefined);
+      await persistStoreToCloud(undefined, { skipSupabase: isDemoContract }).catch(() => undefined);
       invalidateDataCache();
 
       const dataEventoPdf = body.datiCliente?.data_evento || matchingQuote?.data_evento;

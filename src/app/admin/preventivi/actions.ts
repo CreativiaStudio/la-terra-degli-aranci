@@ -14,13 +14,14 @@ import {
 } from "@/lib/supabaseDb";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { logActivity, logError } from "@/lib/blackbox";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 
 export async function createQuote(formData: any) {
   const nowIso = new Date().toISOString();
-  const quoteId = crypto.randomUUID();
-
   const existingClientId = String(formData?.cliente?.id || "").trim();
-  const clientId = existingClientId || crypto.randomUUID();
+  const isDemoClient = isDemoEntity({ id: existingClientId }) || isDemoEntity(formData?.cliente);
+  const quoteId = isDemoClient ? `quote-demo-${crypto.randomUUID()}` : crypto.randomUUID();
+  const clientId = existingClientId || (isDemoClient ? `client-demo-${crypto.randomUUID()}` : crypto.randomUUID());
   const tipoEvento: "wedding" | "eventi" = formData?.tipo_evento === "eventi" ? "eventi" : "wedding";
   const turno = formData?.turno === "cena" ? "cena" : "pranzo";
   const formula = String(formData?.formula_opzione || "esclusiva");
@@ -51,12 +52,18 @@ export async function createQuote(formData: any) {
     formData?.note_proposta ? String(formData.note_proposta).trim() : "",
   ].filter(Boolean);
 
-  const existingClient = existingClientId
-    ? await getClientByIdFromSupabase(existingClientId).catch(() => null)
-    : null;
+  const existingClient =
+    existingClientId && !isDemoClient
+      ? await getClientByIdFromSupabase(existingClientId).catch(() => null)
+      : existingClientId
+        ? ((getStore().clients || []).find((c: any) => String(c?.id || "") === existingClientId) || null)
+        : null;
+
+  const isDemoQuote = isDemoClient || isDemoEntity(existingClient);
 
   const clientPayload = {
     ...(existingClient || {}),
+    ...(isDemoQuote ? { is_demo: true } : {}),
     id: clientId,
     nome: String(formData?.cliente?.nome || existingClient?.nome || "Cliente").trim(),
     cognome: String(formData?.cliente?.cognome || existingClient?.cognome || "").trim(),
@@ -84,6 +91,7 @@ export async function createQuote(formData: any) {
   const cleanItems = Array.isArray(formData?.items) ? formData.items : [];
   const quotePayload = {
     id: quoteId,
+    ...(isDemoQuote ? { is_demo: true } : {}),
     codice_evento: formatEventCode(quoteId),
     client_id: clientId,
     tipo_evento: tipoEvento,
@@ -125,30 +133,37 @@ export async function createQuote(formData: any) {
 
   // 1. Scrittura Primaria ACID su Supabase PostgreSQL EU (prima clients FK parent, poi quotes)
   let savedToSupabase = false;
-  try {
-    const cRes = await upsertClientsToSupabase([clientPayload]);
-    if (!cRes.ok) {
-      throw new Error(cRes.errors.join(" | "));
+  if (!isDemoQuote) {
+    try {
+      const cRes = await upsertClientsToSupabase([clientPayload]);
+      if (!cRes.ok) {
+        throw new Error(cRes.errors.join(" | "));
+      }
+      const qRes = await upsertQuotesToSupabase([quotePayload]);
+      if (!qRes.ok) {
+        throw new Error(qRes.errors.join(" | "));
+      }
+      // Persiste i metadati estesi della proposta su Supabase EU (immune ai cold start Vercel)
+      await writeMetaPayloadToSupabase(`quote_meta:${quoteId}`, {
+        meta_preventivo: quotePayload.meta_preventivo,
+        sconto_fisso: scontoFisso,
+        sotto_tipo_evento: quotePayload.sotto_tipo_evento,
+      }).catch(() => undefined);
+      savedToSupabase = true;
+    } catch (error: any) {
+      console.warn("Supabase avviso salvataggio preventivo, fallback locale attivo:", error?.message || error);
+      logError("CONTRATTI", "Preventivatore", "PREVENTIVO_SUPABASE_ERRORE", error, { quoteId, clientId });
+      saveQuoteLocal({
+        ...formData,
+        id: quoteId,
+        cliente: clientPayload,
+      });
     }
-    const qRes = await upsertQuotesToSupabase([quotePayload]);
-    if (!qRes.ok) {
-      throw new Error(qRes.errors.join(" | "));
-    }
-    // Persiste i metadati estesi della proposta su Supabase EU (immune ai cold start Vercel)
-    await writeMetaPayloadToSupabase(`quote_meta:${quoteId}`, {
-      meta_preventivo: quotePayload.meta_preventivo,
-      sconto_fisso: scontoFisso,
-      sotto_tipo_evento: quotePayload.sotto_tipo_evento,
-    }).catch(() => undefined);
-    savedToSupabase = true;
-  } catch (error: any) {
-    console.warn("Supabase avviso salvataggio preventivo, fallback locale attivo:", error?.message || error);
-    logError("CONTRATTI", "Preventivatore", "PREVENTIVO_SUPABASE_ERRORE", error, { quoteId, clientId });
-    saveQuoteLocal({
-      ...formData,
-      id: quoteId,
-      cliente: clientPayload,
-    });
+  } else {
+    const store = getStore();
+    if (!Array.isArray(store.quotes)) store.quotes = [];
+    store.quotes.push({ ...quotePayload, clients: clientPayload });
+    saveStore(store);
   }
 
   // Aggiorna anche lo store in memoria per coerenza immediata + backup cifrato R2
@@ -159,7 +174,7 @@ export async function createQuote(formData: any) {
       store.quotes.push({ ...quotePayload, clients: clientPayload });
       saveStore(store);
     }
-    await persistStoreToCloud().catch(() => undefined);
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoQuote }).catch(() => undefined);
     const quoteVaultRes = await saveEncryptedDocumentToVault({
       kind: "quote_json",
       id: quoteId,
@@ -170,6 +185,7 @@ export async function createQuote(formData: any) {
         clients: clientPayload,
       },
       gdriveSubfolder: "Preventivi",
+      skipGDrive: isDemoQuote,
     });
     if (!quoteVaultRes.ok) {
       console.warn("Avviso backup cifrato preventivo:", quoteVaultRes.error);

@@ -1292,6 +1292,8 @@ export default function SegreteriaClient({
           gcalAnomalies={[]}
           gcalWriteEnabled={false}
           registeredClients={[]}
+          paidQuoteIds={calendarData.paidQuoteIds}
+          loadedWindow={calendarData.loadedWindow}
           onFocusAppointmentDate={(iso) => {
             setFocusRange("giorno");
             setFocusDate(iso);

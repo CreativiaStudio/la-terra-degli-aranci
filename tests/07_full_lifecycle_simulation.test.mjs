@@ -62,15 +62,18 @@ test("▶ SIMULAZIONE 1: Parsing e Classificazione Eventi Google Calendar (Tutte
     assert.equal(parsed.is_amici, false);
   });
 
-  await t.test("Casistica 1B: Opzione verbale con '?' iniziale (senza bonifico)", () => {
+  await t.test("Casistica 1B: Conferma senza acconto con '?' iniziale (data certa in attesa di acconto)", () => {
     const parsed = parseGCalEvent({
       summary: "? Esposito Ciro - 333 1248901",
-      description: "Opzione verbale presa al telefono. In attesa di visita.",
+      description: "Data fissata al telefono senza acconto. In attesa di bonifico.",
       start: "2026-11-20T12:30:00",
       gcal_id: "gcal-verbal-01",
     });
 
-    assert.equal(parsed.is_verbal_confirmation, true, "Deve riconoscere il '?' come opzione verbale");
+    assert.equal(parsed.is_verbal_confirmation, true, "Deve riconoscere il '?' come conferma senza acconto");
+    assert.equal(parsed.is_unpaid_confirmation, true);
+    assert.equal(parsed.is_option_deadline, false);
+    assert.equal(parsed.event_kind, "evento", "Un evento '?' è una data certa confermata, non un'opzione");
     assert.equal(parsed.client_nome, "Esposito Ciro");
     assert.equal(parsed.client_telefono, "333 1248901");
     assert.equal(parsed.has_incomplete_data, true);

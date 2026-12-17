@@ -12,7 +12,13 @@ import type {
   GCalSyncLink,
   ManualEventOverride,
 } from "./gcalCloudStore";
-import { DEFAULT_UNKNOWN_CLIENT_NAME, formatClientCode, formatEventCode } from "./gcalSmartParser";
+import {
+  DEFAULT_UNKNOWN_CLIENT_NAME,
+  formatClientCode,
+  formatEventCode,
+  isQuestionMarkUnpaidEvent,
+} from "./gcalSmartParser";
+import { isDemoEntity } from "./demoRolePlay";
 
 /**
  * supabaseDb.ts — Data Access Layer Relazionale Primario (Supabase PostgreSQL EU).
@@ -49,7 +55,7 @@ export interface SupabaseSchemaCapabilities {
 }
 
 const CAPABILITY_TTL_MS = 5 * 60_000;
-const READ_CACHE_TTL_MS = 180_000; // 3 minuti (invalidata all'istante su ogni scrittura/sync) -> egress < 3% quota Free
+const READ_CACHE_TTL_MS = 300_000; // 5 minuti (invalidata all'istante su ogni scrittura/sync/incasso) -> egress < 3% quota Free
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 50; // Fino a 50.000 righe/tabella (esce subito appena data.length < PAGE_SIZE)
 const UPSERT_CHUNK_SIZE = 200;
@@ -60,11 +66,22 @@ const CLIENT_BASE_COLUMNS =
 const CLIENT_EXTENDED_COLUMNS =
   `${CLIENT_BASE_COLUMNS},codice_cliente,telefoni_secondari,email_secondarie,name_quality,needs_review,crm_verified,citta,professione,note_roberto,intolleranze,cibi_preferiti,vini_preferiti,spazi_del_cuore,anniversario,esperienze_location,diary_answers,diary_progress,data_sognata`;
 
+/** Liste CRM/Clienti leggere: esclude il blob JSON `diary_answers` (letto on-demand sul singolo cliente). */
+export const CLIENT_LIST_COLUMNS =
+  `${CLIENT_BASE_COLUMNS},codice_cliente,telefoni_secondari,email_secondarie,name_quality,needs_review,crm_verified,citta,professione,note_roberto,intolleranze,cibi_preferiti,vini_preferiti,spazi_del_cuore,anniversario,esperienze_location,diary_progress,data_sognata`;
+
+export const CLIENT_COMPACT_COLUMNS =
+  "id,nome,cognome,partner,sposera_nome,email,telefono,tags,codice_cliente,crm_verified";
+
 const QUOTE_BASE_COLUMNS =
-  "id,client_id,tipo_evento,data_evento,turno,tipo_esclusiva,formula_opzione,spazi_riservati,numero_ospiti,prezzo,totale_calcolato,importo_caparra,importo_secondo_acconto,status,data_firma,items,created_at,updated_at";
+  "id,client_id,tipo_evento,data_evento,turno,tipo_esclusiva,formula_opzione,spazi_riservati,numero_ospiti,prezzo,sconto_fisso,totale_calcolato,importo_caparra,importo_secondo_acconto,status,data_firma,items,created_at,updated_at";
 
 const QUOTE_EXTENDED_COLUMNS =
   `${QUOTE_BASE_COLUMNS},gcal_id,calendar_id,calendar_name,event_kind,sotto_tipo_evento,contract_code,codice_evento,is_verbal_confirmation,is_option_deadline,is_amici,acconto_nota,rito_nota,note_pulite,note_visita_segreteria,gcal_raw_summary,gcal_raw_description,start_at,end_at,location,source,etag,gcal_updated_at`;
+
+/** Finestra Calendario leggera: esclude blob raw `gcal_raw_description` ed `etag`. */
+export const CALENDAR_QUOTE_COLUMNS =
+  `${QUOTE_BASE_COLUMNS},gcal_id,calendar_id,calendar_name,event_kind,sotto_tipo_evento,contract_code,codice_evento,is_verbal_confirmation,is_option_deadline,is_amici,acconto_nota,rito_nota,note_pulite,note_visita_segreteria,gcal_raw_summary,start_at,end_at,location,source`;
 
 const APPOINTMENT_COLUMNS =
   "id,client_id,gcal_id,tipo,sotto_tipo_evento,nome,cognome,partner_nome,partner_cognome,telefono,email,data_ora,data_appuntamento,orario_appuntamento,data_evento_presunta,modalita,interesse,ospiti_previsti,canale,stato,note,preferenze,calendar_id,calendar_name,location,gcal_raw_summary,source,created_at,updated_at";
@@ -72,8 +89,14 @@ const APPOINTMENT_COLUMNS =
 const GCAL_EVENT_COLUMNS =
   "id,gcal_id,client_id,summary,description,location,calendar_id,calendar_name,event_kind,tipo_evento,sotto_tipo_evento,start_at,end_at,is_verbal_confirmation,is_option_deadline,is_amici,client_nome,client_cognome,client_partner,client_telefono,all_phones,client_email,all_emails,contract_code,ospiti_previsti,data_evento_presunta,modalita_appuntamento,acconto_nota,rito_nota,note_pulite,is_returning_client,is_open_day_lead,name_quality,has_incomplete_data,tda_entity_type,tda_entity_id,etag,gcal_updated_at,imported_at,updated_at";
 
+/** Finestra Calendario GCal leggera: esclude HTML `description` ed array secondari per tagliare l'egress. */
+export const CALENDAR_GCAL_COLUMNS =
+  "id,gcal_id,client_id,summary,location,calendar_id,calendar_name,event_kind,tipo_evento,sotto_tipo_evento,start_at,end_at,is_verbal_confirmation,is_option_deadline,is_amici,client_nome,client_cognome,client_partner,client_telefono,client_email,contract_code,ospiti_previsti,data_evento_presunta,modalita_appuntamento,acconto_nota,rito_nota,note_pulite,has_incomplete_data,tda_entity_type,tda_entity_id,gcal_updated_at,imported_at";
+
 const PAYMENT_COLUMNS =
   "id,quote_id,client_id,data_incasso,importo_cents,metodo,incassato_da,natura,riferimento,note,stato,annullato_motivo,annullato_at,registrato_da,created_at";
+
+export const PAID_PAYMENT_MIN_COLUMNS = "id,quote_id,importo_cents,stato";
 
 const TICKET_COLUMNS =
   "id,quote_id,client_id,client_name,client_email,client_phone,event_date,tipo_evento,servizi,note_sposi,status,note_direzione,allegato_b_id,created_at,updated_at";
@@ -140,8 +163,27 @@ export function invalidateSupabaseDbCache(scope?: SupabaseCacheScope): void {
     readInFlight.clear();
     return;
   }
+  const deleteByPrefixes = (prefixes: string[]) => {
+    for (const k of Array.from(readCache.keys())) {
+      if (prefixes.some((p) => k === p || k.startsWith(p))) readCache.delete(k);
+    }
+    for (const k of Array.from(readInFlight.keys())) {
+      if (prefixes.some((p) => k === p || k.startsWith(p))) readInFlight.delete(k);
+    }
+  };
   readCache.delete(scope);
   readInFlight.delete(scope);
+  if (scope === "quotes") {
+    deleteByPrefixes(["calendar_quotes:"]);
+  } else if (scope === "clients") {
+    deleteByPrefixes(["quotes", "calendar_quotes:", "client_ext:"]);
+  } else if (scope === "appointments") {
+    deleteByPrefixes(["appts_win:"]);
+  } else if (scope === "gcal_events") {
+    deleteByPrefixes(["calendar_gcal:", "gcal_appts_win:"]);
+  } else if (scope === "payments") {
+    deleteByPrefixes(["payments_status"]);
+  }
 }
 
 export function isSupabasePrimaryEnabled(): boolean {
@@ -351,7 +393,8 @@ export async function probeSupabaseRelationalSchema(force = false): Promise<Supa
 export async function fetchAllRowsPaginated<T = any>(
   table: string,
   columns: string,
-  orderBy?: { column: string; ascending?: boolean }
+  orderBy?: { column: string; ascending?: boolean },
+  applyFilter?: (query: any) => any
 ): Promise<T[]> {
   const supabase = getClient();
   const allRows: T[] = [];
@@ -359,10 +402,14 @@ export async function fetchAllRowsPaginated<T = any>(
   for (let page = 0; page < MAX_PAGES; page++) {
     const from = page * PAGE_SIZE;
     const to = from + PAGE_SIZE - 1;
-    let query = supabase.from(table).select(columns).range(from, to);
+    let query = supabase.from(table).select(columns);
+    if (applyFilter) {
+      query = applyFilter(query);
+    }
     if (orderBy) {
       query = query.order(orderBy.column, { ascending: Boolean(orderBy.ascending) });
     }
+    query = query.range(from, to);
     const { data, error } = await query;
     if (error) {
       throw new Error(`[supabaseDb] Errore lettura ${table} (${from}-${to}): ${error.message}`);
@@ -375,7 +422,7 @@ export async function fetchAllRowsPaginated<T = any>(
   return allRows;
 }
 
-/** Esegue upsert atomici a chunk di 200 righe con deduplicazione per chiave primaria. */
+/** Esegue upsert atomici a chunk di 200 righe con chiavi omogenee per evitare NULL PostgREST su campi opzionali. */
 async function upsertRowsInChunks(
   table: string,
   rows: Record<string, any>[],
@@ -392,16 +439,29 @@ async function upsertRowsInChunks(
     deduped.set(key, row);
   }
   const uniqueRows = Array.from(deduped.values());
+
+  // Raggruppa per firma delle colonne presenti: previene il padding NULL automatico di PostgREST
+  // quando alcune righe includono campi pesanti opzionali (es. `diary_answers`) e altre li omettono.
+  const signatureGroups = new Map<string, Record<string, any>[]>();
+  for (const row of uniqueRows) {
+    const sig = Object.keys(row).sort().join("|");
+    const bucket = signatureGroups.get(sig);
+    if (bucket) bucket.push(row);
+    else signatureGroups.set(sig, [row]);
+  }
+
   let saved = 0;
   const errors: string[] = [];
 
-  for (let i = 0; i < uniqueRows.length; i += UPSERT_CHUNK_SIZE) {
-    const chunk = uniqueRows.slice(i, i + UPSERT_CHUNK_SIZE);
-    const { error } = await supabase.from(table).upsert(chunk, { onConflict });
-    if (error) {
-      errors.push(`${table}[${i}..${i + chunk.length - 1}]: ${error.message}`);
-    } else {
-      saved += chunk.length;
+  for (const groupRows of signatureGroups.values()) {
+    for (let i = 0; i < groupRows.length; i += UPSERT_CHUNK_SIZE) {
+      const chunk = groupRows.slice(i, i + UPSERT_CHUNK_SIZE);
+      const { error } = await supabase.from(table).upsert(chunk, { onConflict });
+      if (error) {
+        errors.push(`${table}[${i}..${i + chunk.length - 1}]: ${error.message}`);
+      } else {
+        saved += chunk.length;
+      }
     }
   }
   return { count: saved, errors };
@@ -440,6 +500,13 @@ export function mapClientToSupabaseRow(client: any, extended: boolean): Record<s
 
   if (!extended) return base;
 
+  const explicitDiaryAnswers =
+    client?.diary_answers && typeof client.diary_answers === "object" && !Array.isArray(client.diary_answers)
+      ? client.diary_answers
+      : client?.diaryAnswers && typeof client.diaryAnswers === "object" && !Array.isArray(client.diaryAnswers)
+        ? client.diaryAnswers
+        : undefined;
+
   return {
     ...base,
     codice_cliente: String(client?.codice_cliente || formatClientCode(id)),
@@ -457,12 +524,7 @@ export function mapClientToSupabaseRow(client: any, extended: boolean): Record<s
     spazi_del_cuore: String(client?.spazi_del_cuore || "").trim() || null,
     anniversario: String(client?.anniversario || "").trim() || null,
     esperienze_location: Array.isArray(client?.esperienze_location) ? client.esperienze_location : [],
-    diary_answers:
-      client?.diary_answers && typeof client.diary_answers === "object"
-        ? client.diary_answers
-        : client?.diaryAnswers && typeof client.diaryAnswers === "object"
-          ? client.diaryAnswers
-          : {},
+    ...(explicitDiaryAnswers !== undefined ? { diary_answers: explicitDiaryAnswers } : {}),
     diary_progress: Math.round(toFiniteNumber(client?.diary_progress ?? client?.diaryProgress, 0)),
     data_sognata: String(client?.data_sognata || client?.dataSognata || "").trim() || null,
   };
@@ -503,9 +565,17 @@ export function mapQuoteToSupabaseRow(quote: any, extended: boolean): Record<str
     spazi_riservati: toStringArray(quote?.spazi_riservati),
     numero_ospiti: toFiniteNumber(quote?.numero_ospiti, 0),
     prezzo: toFiniteNumber(quote?.prezzo, 0),
+    sconto_fisso: toFiniteNumber(quote?.sconto_fisso, 0),
     totale_calcolato: toFiniteNumber(quote?.totale_calcolato ?? quote?.prezzo, 0),
-    importo_caparra: toFiniteNumber(quote?.importo_caparra, 0),
-    importo_secondo_acconto: toFiniteNumber(quote?.importo_secondo_acconto, 0),
+    importo_caparra:
+      quote?.importo_caparra != null && Number.isFinite(Number(quote.importo_caparra))
+        ? toFiniteNumber(quote.importo_caparra, 0)
+        : null,
+    importo_secondo_acconto:
+      quote?.importo_secondo_acconto != null &&
+      Number.isFinite(Number(quote.importo_secondo_acconto))
+        ? toFiniteNumber(quote.importo_secondo_acconto, 0)
+        : null,
     status: String(quote?.status || "bozza").trim() || "bozza",
     data_firma: toValidIsoOrNull(quote?.data_firma || quote?.signed_at),
     items: Array.isArray(quote?.items) ? quote.items : [],
@@ -587,14 +657,18 @@ export function mapGCalEventToQuoteRow(
   const isWedding = manualOverride?.sottoTipoEvento
     ? manualOverride.tipoEvento === "wedding" || /matrimon|wedding/i.test(manualOverride.sottoTipoEvento)
     : ev.tipo_evento === "wedding";
-  const isOpzione = ev.event_kind === "opzione" || Boolean(ev.is_verbal_confirmation);
+  const isUnpaidConfirmation = isQuestionMarkUnpaidEvent(ev);
+  const isOpzione =
+    !isUnpaidConfirmation && (ev.event_kind === "opzione" || Boolean(ev.is_option_deadline));
   const isAmici = ev.event_kind === "amici" || Boolean(ev.is_amici);
 
-  // Preserva integralmente prezzi, items, status firmato o data_firma già lavorati nel gestionale!
+  // Preserva integralmente prezzi, items, caparre/acconti, status firmato o data_firma già lavorati nel gestionale!
   const hasCommercialData =
     Boolean(existingQuote) &&
     (toFiniteNumber(existingQuote.totale_calcolato, 0) > 0 ||
       toFiniteNumber(existingQuote.prezzo, 0) > 0 ||
+      toFiniteNumber(existingQuote.importo_caparra, 0) > 0 ||
+      toFiniteNumber(existingQuote.importo_secondo_acconto, 0) > 0 ||
       (Array.isArray(existingQuote.items) && existingQuote.items.length > 0) ||
       Boolean(existingQuote.data_firma));
 
@@ -629,9 +703,16 @@ export function mapGCalEventToQuoteRow(
         ? existingQuote.numero_ospiti
         : toFiniteNumber(ev.ospiti_previsti, 0),
     prezzo: hasCommercialData ? toFiniteNumber(existingQuote.prezzo, 0) : 0,
+    sconto_fisso: hasCommercialData ? toFiniteNumber(existingQuote.sconto_fisso, 0) : 0,
     totale_calcolato: hasCommercialData ? toFiniteNumber(existingQuote.totale_calcolato, 0) : 0,
-    importo_caparra: hasCommercialData ? toFiniteNumber(existingQuote.importo_caparra, 0) : 0,
-    importo_secondo_acconto: hasCommercialData ? toFiniteNumber(existingQuote.importo_secondo_acconto, 0) : 0,
+    importo_caparra:
+      hasCommercialData && existingQuote.importo_caparra != null
+        ? toFiniteNumber(existingQuote.importo_caparra, 0)
+        : null,
+    importo_secondo_acconto:
+      hasCommercialData && existingQuote.importo_secondo_acconto != null
+        ? toFiniteNumber(existingQuote.importo_secondo_acconto, 0)
+        : null,
     status: hasCommercialData ? existingQuote.status : isOpzione ? "opzione" : "firmato",
     data_firma: hasCommercialData ? existingQuote.data_firma : null,
     items: hasCommercialData && Array.isArray(existingQuote.items) ? existingQuote.items : [],
@@ -640,11 +721,11 @@ export function mapGCalEventToQuoteRow(
     gcal_id: gcalId,
     calendar_id: ev.calendar_id || null,
     calendar_name: ev.calendar_name || "Segreteria",
-    event_kind: ev.event_kind || "evento",
+    event_kind: isAmici ? "amici" : isUnpaidConfirmation ? "evento" : ev.event_kind || "evento",
     sotto_tipo_evento: effectiveSottoTipo,
     contract_code: ev.contract_code || null,
     codice_evento: formatEventCode(quoteId, ev.contract_code),
-    is_verbal_confirmation: Boolean(ev.is_verbal_confirmation),
+    is_verbal_confirmation: isUnpaidConfirmation,
     is_option_deadline: Boolean(ev.is_option_deadline),
     is_amici: isAmici,
     acconto_nota: ev.acconto_nota || null,
@@ -719,6 +800,11 @@ export function mapGCalEventToRow(ev: GoogleCalendarEvent): Record<string, any> 
 }
 
 export function mapRowToGCalEvent(row: any): GoogleCalendarEvent {
+  const isUnpaidQ = isQuestionMarkUnpaidEvent(row);
+  const normalizedKind =
+    isUnpaidQ && row.event_kind === "opzione"
+      ? "evento"
+      : ((row.event_kind || "evento") as GoogleCalendarEvent["event_kind"]);
   return {
     id: String(row.id),
     gcal_id: String(row.gcal_id || row.id),
@@ -728,7 +814,7 @@ export function mapRowToGCalEvent(row: any): GoogleCalendarEvent {
     location: (row.location || "laterradegliaranci") as GoogleCalendarEvent["location"],
     calendar_id: row.calendar_id || undefined,
     calendar_name: row.calendar_name || undefined,
-    event_kind: (row.event_kind || "evento") as GoogleCalendarEvent["event_kind"],
+    event_kind: normalizedKind,
     tipo_evento: (row.tipo_evento || "privato") as GoogleCalendarEvent["tipo_evento"],
     sotto_tipo_evento: row.sotto_tipo_evento || undefined,
     start: String(row.start_at || ""),
@@ -1011,7 +1097,7 @@ export async function fetchAllClientsFromSupabase(force = false): Promise<any[]>
     const caps = await probeSupabaseRelationalSchema();
     if (!caps.hasClientsBase) return [];
 
-    const cols = caps.hasClientsExtended ? CLIENT_EXTENDED_COLUMNS : CLIENT_BASE_COLUMNS;
+    const cols = caps.hasClientsExtended ? CLIENT_LIST_COLUMNS : CLIENT_BASE_COLUMNS;
     const rows = await fetchAllRowsPaginated("clients", cols, { column: "created_at", ascending: false });
     const mapped = rows.map(mapSupabaseRowToClient);
     readCache.set("clients", { data: mapped, ts: Date.now() });
@@ -1030,10 +1116,11 @@ export async function getClientByIdFromSupabase(clientId: string): Promise<any |
   const id = String(clientId || "").trim();
   if (!id || !isSupabasePrimaryEnabled()) return null;
 
-  const cached = readCache.get("clients");
-  if (cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
-    const hit = (cached.data as any[]).find((c) => String(c.id) === id);
-    if (hit) return hit;
+  // Mai leggere dalla cache lista `clients` (priva di `diary_answers`): usa cache dedicata estesa.
+  const extCacheKey = `client_ext:${id}`;
+  const cachedExt = readCache.get(extCacheKey);
+  if (cachedExt && Date.now() - cachedExt.ts < READ_CACHE_TTL_MS) {
+    return cachedExt.data;
   }
 
   const caps = await probeSupabaseRelationalSchema();
@@ -1043,7 +1130,9 @@ export async function getClientByIdFromSupabase(clientId: string): Promise<any |
   const supabase = getClient();
   const { data, error } = await supabase.from("clients").select(cols).eq("id", id).maybeSingle();
   if (error || !data) return null;
-  return mapSupabaseRowToClient(data);
+  const mapped = mapSupabaseRowToClient(data);
+  readCache.set(extCacheKey, { data: mapped, ts: Date.now() });
+  return mapped;
 }
 
 export async function upsertClientsToSupabase(
@@ -1054,12 +1143,40 @@ export async function upsertClientsToSupabase(
   if (!caps.hasClientsBase) return { ok: false, count: 0, errors: ["clients_table_unavailable"] };
 
   const rows = (clients || [])
-    .filter((c) => c && c.id)
+    .filter((c) => c && c.id && !isDemoEntity(c))
     .map((c) => mapClientToSupabaseRow(c, caps.hasClientsExtended));
+  if (rows.length === 0) return { ok: true, count: 0, errors: [] };
 
   const res = await upsertRowsInChunks("clients", rows, "id");
   invalidateSupabaseDbCache("clients");
   return { ok: res.errors.length === 0, count: res.count, errors: res.errors };
+}
+
+function enrichQuoteRowsWithClients(quoteRows: any[], clients: any[]): any[] {
+  const clientsById = new Map<string, any>();
+  for (const c of clients || []) {
+    if (c?.id) clientsById.set(String(c.id), c);
+  }
+
+  return (quoteRows || []).map((q: any) => {
+    const cid = String(q.client_id || "").trim();
+    const linkedClient = cid ? clientsById.get(cid) || null : null;
+    const isGcal =
+      String(q.source || "") === "google_calendar" ||
+      String(q.id || "").startsWith("gcal-ev-") ||
+      Boolean(q.gcal_id);
+    const isLegacyUnpaidQ =
+      String(q.status || "").toLowerCase() === "opzione" && isQuestionMarkUnpaidEvent(q);
+    return {
+      ...q,
+      ...(isLegacyUnpaidQ
+        ? { status: "firmato", event_kind: "evento", is_verbal_confirmation: true }
+        : {}),
+      codice_evento: q.codice_evento || formatEventCode(String(q.id || ""), q.contract_code),
+      ...(isGcal ? { is_gcal_projected: true, source: q.source || "google_calendar" } : {}),
+      clients: linkedClient,
+    };
+  });
 }
 
 export async function fetchAllQuotesFromSupabase(force = false): Promise<any[]> {
@@ -1083,27 +1200,7 @@ export async function fetchAllQuotesFromSupabase(force = false): Promise<any[]> 
       fetchAllClientsFromSupabase(force).catch(() => []),
     ]);
 
-    const clientsById = new Map<string, any>();
-    for (const c of clients) {
-      if (c?.id) clientsById.set(String(c.id), c);
-    }
-
-    // Join applicativo deterministico in RAM (zero duplicazione dei campi cliente sul wire = egress minimo!)
-    const enriched = quoteRows.map((q: any) => {
-      const cid = String(q.client_id || "").trim();
-      const linkedClient = cid ? clientsById.get(cid) || null : null;
-      const isGcal =
-        String(q.source || "") === "google_calendar" ||
-        String(q.id || "").startsWith("gcal-ev-") ||
-        Boolean(q.gcal_id);
-      return {
-        ...q,
-        codice_evento: q.codice_evento || formatEventCode(String(q.id || ""), q.contract_code),
-        ...(isGcal ? { is_gcal_projected: true, source: q.source || "google_calendar" } : {}),
-        clients: linkedClient,
-      };
-    });
-
+    const enriched = enrichQuoteRowsWithClients(quoteRows, clients);
     readCache.set("quotes", { data: enriched, ts: Date.now() });
     return enriched;
   })();
@@ -1124,8 +1221,9 @@ export async function upsertQuotesToSupabase(
   if (!caps.hasQuotesBase) return { ok: false, count: 0, errors: ["quotes_table_unavailable"] };
 
   const rows = (quotes || [])
-    .filter((q) => q && q.id)
+    .filter((q) => q && q.id && !isDemoEntity(q))
     .map((q) => mapQuoteToSupabaseRow(q, caps.hasQuotesExtended));
+  if (rows.length === 0) return { ok: true, count: 0, errors: [] };
 
   const res = await upsertRowsInChunks("quotes", rows, "id");
   invalidateSupabaseDbCache("quotes");
@@ -1159,8 +1257,9 @@ export async function upsertAppointmentsToSupabase(
   if (!caps.hasAppointmentsTable) return { ok: true, count: 0, errors: [] };
 
   const rows = (appointments || [])
-    .filter((a) => a && a.id)
+    .filter((a) => a && a.id && !isDemoEntity(a))
     .map((a) => mapAppointmentToSupabaseRow(a));
+  if (rows.length === 0) return { ok: true, count: 0, errors: [] };
   const res = await upsertRowsInChunks("appointments", rows, "id");
   invalidateSupabaseDbCache("appointments");
   return { ok: res.errors.length === 0, count: res.count, errors: res.errors };
@@ -1191,7 +1290,8 @@ export async function upsertPaymentsToSupabase(
   const caps = await probeSupabaseRelationalSchema();
   if (!caps.hasPaymentsTable) return { ok: true, count: 0, errors: [] };
 
-  const rows = (payments || []).filter((p) => p && p.id).map(mapPaymentToRow);
+  const rows = (payments || []).filter((p) => p && p.id && !isDemoEntity(p)).map(mapPaymentToRow);
+  if (rows.length === 0) return { ok: true, count: 0, errors: [] };
   const res = await upsertRowsInChunks("payments", rows, "id");
   invalidateSupabaseDbCache("payments");
   return { ok: res.errors.length === 0, count: res.count, errors: res.errors };
@@ -1222,7 +1322,8 @@ export async function upsertServiceTicketsToSupabase(
   const caps = await probeSupabaseRelationalSchema();
   if (!caps.hasServiceTicketsTable) return { ok: true, count: 0, errors: [] };
 
-  const rows = (tickets || []).filter((t) => t && t.id).map(mapTicketToRow);
+  const rows = (tickets || []).filter((t) => t && t.id && !isDemoEntity(t)).map(mapTicketToRow);
+  if (rows.length === 0) return { ok: true, count: 0, errors: [] };
   const res = await upsertRowsInChunks("service_tickets", rows, "id");
   invalidateSupabaseDbCache("service_tickets");
   return { ok: res.errors.length === 0, count: res.count, errors: res.errors };
@@ -1253,7 +1354,8 @@ export async function upsertExtraQuotesToSupabase(
   const caps = await probeSupabaseRelationalSchema();
   if (!caps.hasExtraQuotesTable) return { ok: true, count: 0, errors: [] };
 
-  const rows = (extraQuotes || []).filter((e) => e && e.id).map(mapExtraQuoteToRow);
+  const rows = (extraQuotes || []).filter((e) => e && e.id && !isDemoEntity(e)).map(mapExtraQuoteToRow);
+  if (rows.length === 0) return { ok: true, count: 0, errors: [] };
   const res = await upsertRowsInChunks("extra_quotes", rows, "id");
   invalidateSupabaseDbCache("extra_quotes");
   return { ok: res.errors.length === 0, count: res.count, errors: res.errors };
@@ -1365,12 +1467,25 @@ export async function syncGCalStateToSupabase(
   }
 
   // 0. Legge i record esistenti su Supabase per NON sovrascrivere mai dati manuali CRM o prezzi contratto!
-  const [existingClients, existingQuotes, existingAppts, sbManualOverrides] = await Promise.all([
-    caps.hasClientsBase ? fetchAllClientsFromSupabase(true).catch(() => []) : Promise.resolve([]),
-    caps.hasQuotesBase ? fetchAllQuotesFromSupabase(true).catch(() => []) : Promise.resolve([]),
-    caps.hasAppointmentsTable ? fetchAllAppointmentsFromSupabase(true).catch(() => []) : Promise.resolve([]),
-    caps.hasGCalSyncMetaTable ? readManualEventOverridesFromSupabase().catch(() => ({})) : Promise.resolve({}),
-  ]);
+  let existingClients: any[] = [];
+  let existingQuotes: any[] = [];
+  let existingAppts: Appointment[] = [];
+  let sbManualOverrides: Record<string, ManualEventOverride> = {};
+  try {
+    const [cRes, qRes, aRes, oRes] = await Promise.all([
+      caps.hasClientsBase ? fetchAllClientsFromSupabase(true) : Promise.resolve([]),
+      caps.hasQuotesBase ? fetchAllQuotesFromSupabase(true) : Promise.resolve([]),
+      caps.hasAppointmentsTable ? fetchAllAppointmentsFromSupabase(true) : Promise.resolve([]),
+      caps.hasGCalSyncMetaTable ? readManualEventOverridesFromSupabase() : Promise.resolve({}),
+    ]);
+    existingClients = cRes || [];
+    existingQuotes = qRes || [];
+    existingAppts = aRes || [];
+    sbManualOverrides = oRes || {};
+  } catch (err: any) {
+    report.errors.push(`supabase_pre_sync_read: ${err?.message || err}`);
+    return report;
+  }
 
   const mergedOverrides: Record<string, ManualEventOverride> = {
     ...(sbManualOverrides || {}),
@@ -1818,4 +1933,988 @@ export async function deleteMetaPayloadFromSupabase(
   } catch (err: any) {
     return { ok: false, error: err?.message || "meta_delete_failed" };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Zero-Egress: Finestre Calendario, Cursori Incrementali & Lock       */
+/* ------------------------------------------------------------------ */
+
+export const SYNC_TOKENS_META_KEY = "sync_tokens";
+export const SYNC_LOCK_META_KEY = "sync_lock";
+export const SYNC_DIRTY_META_KEY = "sync_dirty_flag";
+
+let inMemorySyncDirtyFlag = false;
+
+export interface GCalSyncCursorMeta {
+  syncTokens: Record<string, string>;
+  syncCursors: Record<string, string>;
+  crystallizedBeforeDate?: string;
+}
+
+export async function readGCalSyncCursorMetaFromSupabase(): Promise<GCalSyncCursorMeta> {
+  const payload = await readMetaPayloadFromSupabase<Record<string, any>>(SYNC_TOKENS_META_KEY).catch(
+    () => null
+  );
+  if (!payload || typeof payload !== "object") {
+    return { syncTokens: {}, syncCursors: {} };
+  }
+  return {
+    syncTokens:
+      payload.syncTokens && typeof payload.syncTokens === "object"
+        ? { ...(payload.syncTokens as Record<string, string>) }
+        : {},
+    syncCursors:
+      payload.syncCursors && typeof payload.syncCursors === "object"
+        ? { ...(payload.syncCursors as Record<string, string>) }
+        : {},
+    ...(payload.crystallizedBeforeDate
+      ? { crystallizedBeforeDate: String(payload.crystallizedBeforeDate) }
+      : {}),
+  };
+}
+
+export async function saveGCalSyncCursorMetaToSupabase(
+  meta: GCalSyncCursorMeta
+): Promise<{ ok: boolean; error?: string }> {
+  return writeMetaPayloadToSupabase(SYNC_TOKENS_META_KEY, {
+    syncTokens: meta.syncTokens || {},
+    syncCursors: meta.syncCursors || {},
+    ...(meta.crystallizedBeforeDate ? { crystallizedBeforeDate: meta.crystallizedBeforeDate } : {}),
+  });
+}
+
+export async function acquireGCalSyncLock(ownerId: string, ttlMs = 45_000): Promise<boolean> {
+  if (!isSupabasePrimaryEnabled()) return true;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return true;
+  const supabase = getClient();
+  try {
+    if (typeof supabase.rpc === "function") {
+      const rpcRes = await supabase.rpc("acquire_gcal_sync_lock", {
+        p_owner_id: ownerId,
+        p_ttl_ms: ttlMs,
+      });
+      if (!rpcRes?.error && typeof rpcRes?.data === "boolean") {
+        return rpcRes.data;
+      }
+    }
+    const readRes = await supabase
+      .from("gcal_sync_meta")
+      .select("payload")
+      .eq("key", SYNC_LOCK_META_KEY)
+      .maybeSingle();
+    if (readRes?.error) return false;
+    const existing = readRes?.data?.payload as { ownerId?: string; expiresAt?: number } | null;
+    const now = Date.now();
+    if (
+      existing &&
+      existing.ownerId &&
+      existing.ownerId !== ownerId &&
+      Number(existing.expiresAt || 0) > now
+    ) {
+      return false;
+    }
+    const upsertRes = await supabase.from("gcal_sync_meta").upsert(
+      {
+        key: SYNC_LOCK_META_KEY,
+        payload: { ownerId, expiresAt: now + ttlMs, acquiredAt: new Date(now).toISOString() },
+        updated_at: new Date(now).toISOString(),
+      },
+      { onConflict: "key" }
+    );
+    if (upsertRes?.error) return false;
+    const verifyRes = await supabase
+      .from("gcal_sync_meta")
+      .select("payload")
+      .eq("key", SYNC_LOCK_META_KEY)
+      .maybeSingle();
+    if (verifyRes?.error) return false;
+    return verifyRes?.data?.payload?.ownerId === ownerId;
+  } catch {
+    return false;
+  }
+}
+
+export async function releaseGCalSyncLock(ownerId: string): Promise<void> {
+  if (!isSupabasePrimaryEnabled()) return;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return;
+  const supabase = getClient();
+  try {
+    if (typeof supabase.rpc === "function") {
+      const rpcRes = await supabase.rpc("release_gcal_sync_lock", {
+        p_owner_id: ownerId,
+      });
+      if (!rpcRes?.error) return;
+    }
+    const { data, error } = await supabase
+      .from("gcal_sync_meta")
+      .select("payload")
+      .eq("key", SYNC_LOCK_META_KEY)
+      .maybeSingle();
+    if (error) return;
+    const existing = data?.payload as { ownerId?: string } | null;
+    if (!existing?.ownerId || existing.ownerId === ownerId) {
+      await supabase.from("gcal_sync_meta").upsert(
+        {
+          key: SYNC_LOCK_META_KEY,
+          payload: { ownerId: "", expiresAt: 0, releasedAt: new Date().toISOString() },
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "key" }
+      );
+    }
+  } catch {
+    // non bloccante
+  }
+}
+
+export async function markGCalSyncDirty(): Promise<void> {
+  inMemorySyncDirtyFlag = true;
+  if (!isSupabasePrimaryEnabled()) return;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return;
+  try {
+    const supabase = getClient();
+    await supabase.from("gcal_sync_meta").upsert(
+      {
+        key: SYNC_DIRTY_META_KEY,
+        payload: { dirty: true, markedAt: new Date().toISOString() },
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "key" }
+    );
+  } catch {
+    // inMemorySyncDirtyFlag già impostato come fallback
+  }
+}
+
+export async function consumeGCalSyncDirty(): Promise<boolean> {
+  const wasLocalDirty = inMemorySyncDirtyFlag;
+  inMemorySyncDirtyFlag = false;
+  if (!isSupabasePrimaryEnabled()) return wasLocalDirty;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return wasLocalDirty;
+  try {
+    const supabase = getClient();
+    const { data, error } = await supabase
+      .from("gcal_sync_meta")
+      .select("payload")
+      .eq("key", SYNC_DIRTY_META_KEY)
+      .maybeSingle();
+    if (error) return wasLocalDirty;
+    const isRemoteDirty = Boolean(data?.payload?.dirty);
+    if (isRemoteDirty) {
+      await supabase.from("gcal_sync_meta").upsert(
+        {
+          key: SYNC_DIRTY_META_KEY,
+          payload: { dirty: false, consumedAt: new Date().toISOString() },
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "key" }
+      );
+    }
+    return wasLocalDirty || isRemoteDirty;
+  } catch {
+    return wasLocalDirty;
+  }
+}
+
+function addOneDayIso(dateIso: string): string {
+  const parsed = Date.parse(`${dateIso}T00:00:00Z`);
+  if (!Number.isFinite(parsed)) return `${dateIso}T23:59:59Z`;
+  return new Date(parsed + 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Legge solo le quotes della finestra calendario [startDateIso..endDateIso] + i soli client_id presenti. */
+export async function fetchCalendarQuotesWindowFromSupabase(
+  startDateIso: string,
+  endDateIso: string,
+  force = false
+): Promise<any[]> {
+  if (!isSupabasePrimaryEnabled()) return [];
+  const cacheKey = `calendar_quotes:${startDateIso}:${endDateIso}`;
+  const cached = readCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  if (!force) {
+    const existing = readInFlight.get(cacheKey);
+    if (existing) return existing;
+  }
+
+  const p = (async () => {
+    const caps = await probeSupabaseRelationalSchema();
+    if (!caps.hasQuotesBase) return [];
+
+    const qCols = caps.hasQuotesExtended ? CALENDAR_QUOTE_COLUMNS : QUOTE_BASE_COLUMNS;
+    const quoteRows = await fetchAllRowsPaginated<any>(
+      "quotes",
+      qCols,
+      { column: "data_evento", ascending: true },
+      (q) => q.gte("data_evento", startDateIso).lte("data_evento", endDateIso)
+    );
+
+    const clientIds = Array.from(
+      new Set(quoteRows.map((q) => String(q?.client_id || "").trim()).filter(Boolean))
+    );
+    const clients: any[] = [];
+    if (caps.hasClientsBase && clientIds.length > 0) {
+      const supabase = getClient();
+      const cCols = caps.hasClientsExtended ? CLIENT_COMPACT_COLUMNS : CLIENT_BASE_COLUMNS;
+      for (let i = 0; i < clientIds.length; i += 200) {
+        const chunk = clientIds.slice(i, i + 200);
+        const { data: cRows } = await supabase.from("clients").select(cCols).in("id", chunk);
+        for (const row of cRows || []) {
+          if (row?.id) clients.push(mapSupabaseRowToClient(row));
+        }
+      }
+    }
+
+    const enriched = enrichQuoteRowsWithClients(quoteRows, clients);
+    readCache.set(cacheKey, { data: enriched, ts: Date.now() });
+    return enriched;
+  })();
+
+  if (!force) readInFlight.set(cacheKey, p);
+  try {
+    return await p;
+  } finally {
+    if (readInFlight.get(cacheKey) === p) readInFlight.delete(cacheKey);
+  }
+}
+
+/** Legge da Supabase solo gli eventi Google Calendar dentro la finestra [startDateIso..endDateIso]. */
+export async function fetchCalendarGCalEventsWindowFromSupabase(
+  startDateIso: string,
+  endDateIso: string,
+  force = false
+): Promise<GoogleCalendarEvent[] | null> {
+  if (!isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalEventsTable) return null;
+
+  const cacheKey = `calendar_gcal:${startDateIso}:${endDateIso}`;
+  const cached = readCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  if (!force) {
+    const existing = readInFlight.get(cacheKey);
+    if (existing) return existing;
+  }
+
+  const nextDayIso = addOneDayIso(endDateIso);
+  const p = (async () => {
+    const rows = await fetchAllRowsPaginated<any>(
+      "gcal_events",
+      CALENDAR_GCAL_COLUMNS,
+      { column: "start_at", ascending: true },
+      (q) => q.gte("start_at", startDateIso).lt("start_at", nextDayIso)
+    );
+    const mapped = rows.map(mapRowToGCalEvent);
+    readCache.set(cacheKey, { data: mapped, ts: Date.now() });
+    return mapped;
+  })();
+
+  if (!force) readInFlight.set(cacheKey, p);
+  try {
+    return await p;
+  } finally {
+    if (readInFlight.get(cacheKey) === p) readInFlight.delete(cacheKey);
+  }
+}
+
+/** Legge SOLO le 4 colonne minime degli incassi per verificare il badge `?` senza scaricare dettagli contabili. */
+export async function fetchPaidPaymentStatusFromSupabase(
+  force = false
+): Promise<Array<Pick<Payment, "id" | "quote_id" | "importo_cents" | "stato">> | null> {
+  if (!isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasPaymentsTable) return null;
+
+  const cached = readCache.get("payments_status");
+  if (!force && cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const rows = await fetchAllRowsPaginated<any>("payments", PAID_PAYMENT_MIN_COLUMNS);
+  const mapped = rows.map((r) => ({
+    id: String(r.id),
+    quote_id: String(r.quote_id || ""),
+    importo_cents: Number(r.importo_cents) || 0,
+    stato: (r.stato === "annullato" ? "annullato" : "valido") as Payment["stato"],
+  }));
+  readCache.set("payments_status", { data: mapped, ts: Date.now() });
+  return mapped;
+}
+
+/** Legge solo gli incassi associati agli ID preventivo passati (evita full scan di `payments` in campanella). */
+export async function fetchPaymentsForQuoteIdsFromSupabase(
+  quoteIds: string[]
+): Promise<Payment[] | null> {
+  if (!isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasPaymentsTable) return null;
+  const uniqueIds = Array.from(new Set(quoteIds.map((v) => String(v || "").trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+
+  const supabase = getClient();
+  const out: Payment[] = [];
+  for (let i = 0; i < uniqueIds.length; i += 200) {
+    const chunk = uniqueIds.slice(i, i + 200);
+    const { data, error } = await supabase
+      .from("payments")
+      .select(PAYMENT_COLUMNS)
+      .in("quote_id", chunk);
+    if (error) {
+      throw new Error(`[supabaseDb] Errore lettura pagamenti mirati: ${error.message}`);
+    }
+    for (const r of data || []) {
+      out.push(mapRowToPayment(r));
+    }
+  }
+  return out;
+}
+
+/** Legge da Supabase solo gli appuntamenti dentro [startDateIso..endDateIso?] (zero full scan). */
+export async function fetchAppointmentsWindowFromSupabase(
+  startDateIso: string,
+  endDateIso?: string,
+  force = false
+): Promise<Appointment[] | null> {
+  if (!isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasAppointmentsTable) return null;
+
+  const cacheKey = `appts_win:${startDateIso}:${endDateIso || ""}`;
+  const cached = readCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  if (!force) {
+    const existing = readInFlight.get(cacheKey);
+    if (existing) return existing;
+  }
+
+  const p = (async () => {
+    const rows = await fetchAllRowsPaginated<any>(
+      "appointments",
+      APPOINTMENT_COLUMNS,
+      { column: "data_appuntamento", ascending: false },
+      (q) => {
+        let filtered = q.gte("data_appuntamento", startDateIso);
+        if (endDateIso) filtered = filtered.lte("data_appuntamento", endDateIso);
+        return filtered;
+      }
+    );
+    const mapped = rows.map(mapSupabaseRowToAppointment);
+    readCache.set(cacheKey, { data: mapped, ts: Date.now() });
+    return mapped;
+  })();
+
+  if (!force) readInFlight.set(cacheKey, p);
+  try {
+    return await p;
+  } finally {
+    if (readInFlight.get(cacheKey) === p) readInFlight.delete(cacheKey);
+  }
+}
+
+/** Legge da Supabase solo gli appuntamenti GCal in finestra + i rispettivi client compatti. */
+export async function fetchGCalAppointmentsWindowFromSupabase(
+  startDateIso: string,
+  endDateIso?: string,
+  force = false
+): Promise<{ events: GoogleCalendarEvent[]; clients: any[] } | null> {
+  if (!isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalEventsTable) return null;
+
+  const cacheKey = `gcal_appts_win:${startDateIso}:${endDateIso || ""}`;
+  const cached = readCache.get(cacheKey);
+  if (!force && cached && Date.now() - cached.ts < READ_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  if (!force) {
+    const existing = readInFlight.get(cacheKey);
+    if (existing) return existing;
+  }
+
+  const p = (async () => {
+    const nextDayIso = endDateIso ? addOneDayIso(endDateIso) : undefined;
+    const rows = await fetchAllRowsPaginated<any>(
+      "gcal_events",
+      CALENDAR_GCAL_COLUMNS,
+      { column: "start_at", ascending: true },
+      (q) => {
+        let filtered = q.eq("event_kind", "appuntamento").gte("start_at", startDateIso);
+        if (nextDayIso) filtered = filtered.lt("start_at", nextDayIso);
+        return filtered;
+      }
+    );
+    const events = rows.map(mapRowToGCalEvent);
+    const clientIds = Array.from(
+      new Set(events.map((ev) => String(ev.client_id || "").trim()).filter(Boolean))
+    );
+    const clients: any[] = [];
+    if (caps.hasClientsBase && clientIds.length > 0) {
+      const supabase = getClient();
+      const cCols = caps.hasClientsExtended ? CLIENT_COMPACT_COLUMNS : CLIENT_BASE_COLUMNS;
+      for (let i = 0; i < clientIds.length; i += 200) {
+        const chunk = clientIds.slice(i, i + 200);
+        const { data } = await supabase.from("clients").select(cCols).in("id", chunk);
+        for (const row of data || []) {
+          if (row?.id) clients.push(mapSupabaseRowToClient(row));
+        }
+      }
+    }
+    const result = { events, clients };
+    readCache.set(cacheKey, { data: result, ts: Date.now() });
+    return result;
+  })();
+
+  if (!force) readInFlight.set(cacheKey, p);
+  try {
+    return await p;
+  } finally {
+    if (readInFlight.get(cacheKey) === p) readInFlight.delete(cacheKey);
+  }
+}
+
+/** Legge appuntamenti, eventi GCal e preventivi di un singolo cliente senza scansionare intere tabelle. */
+export async function fetchAppointmentsAndGCalForClientFromSupabase(
+  clientId: string
+): Promise<{ appointments: Appointment[]; gcalEvents: GoogleCalendarEvent[]; quotes: any[] } | null> {
+  const id = String(clientId || "").trim();
+  if (!id || !isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.online) return null;
+
+  const supabase = getClient();
+  const [apptRes, gcalRes, quotesRes] = await Promise.all([
+    caps.hasAppointmentsTable
+      ? supabase.from("appointments").select(APPOINTMENT_COLUMNS).eq("client_id", id)
+      : Promise.resolve({ data: [], error: null }),
+    caps.hasGCalEventsTable
+      ? supabase.from("gcal_events").select(CALENDAR_GCAL_COLUMNS).eq("client_id", id)
+      : Promise.resolve({ data: [], error: null }),
+    caps.hasQuotesBase
+      ? supabase
+          .from("quotes")
+          .select(caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS)
+          .eq("client_id", id)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  return {
+    appointments: !apptRes.error && Array.isArray(apptRes.data) ? apptRes.data.map(mapSupabaseRowToAppointment) : [],
+    gcalEvents: !gcalRes.error && Array.isArray(gcalRes.data) ? gcalRes.data.map(mapRowToGCalEvent) : [],
+    quotes: !quotesRes.error && Array.isArray(quotesRes.data) ? quotesRes.data : [],
+  };
+}
+
+/** Legge una singola riga di `gcal_events` per ID o gcal_id (usato da associateGCalAction). */
+export async function getGCalEventByIdFromSupabase(idOrGcalId: string): Promise<GoogleCalendarEvent | null> {
+  const raw = String(idOrGcalId || "").trim();
+  if (!raw || !isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalEventsTable) return null;
+
+  const gid = raw.replace(/^gcal-(?:ev-)?/i, "");
+  const supabase = getClient();
+  const { data, error } = await supabase
+    .from("gcal_events")
+    .select(GCAL_EVENT_COLUMNS)
+    .or(`gcal_id.eq.${sanitizePostgrestFilterToken(gid)},id.eq.${sanitizePostgrestFilterToken(raw)}`)
+    .limit(1)
+    .maybeSingle();
+  if (error || !data) return null;
+  return mapRowToGCalEvent(data);
+}
+
+/** Legge una singola riga di `quotes` per ID esatto o prefisso univoco >= 8 caratteri + cliente + normalizzazione '?'. */
+export async function getQuoteByIdFromSupabase(quoteId: string): Promise<any | null> {
+  const cleanId = sanitizePostgrestFilterToken(quoteId);
+  const nonWildcardChars = cleanId.replace(/[_%]/g, "");
+  if (!cleanId || nonWildcardChars.length < 3 || !isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasQuotesBase) return null;
+
+  const supabase = getClient();
+  const qCols = caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS;
+  let { data, error } = await supabase.from("quotes").select(qCols).eq("id", cleanId).maybeSingle();
+  const ilikePrefix = cleanId.replace(/[_%\\]/g, (m) => `\\${m}`);
+  if (!error && !data && nonWildcardChars.length >= 8 && cleanId.length <= 36) {
+    const prefixRes = await supabase
+      .from("quotes")
+      .select(qCols)
+      .ilike("id", `${ilikePrefix}%`)
+      .limit(2);
+    if (!prefixRes.error && Array.isArray(prefixRes.data) && prefixRes.data.length === 1) {
+      data = prefixRes.data[0];
+    }
+    error = prefixRes.error;
+  }
+  if (error || !data) return null;
+  const client = data.client_id
+    ? await getClientByIdFromSupabase(String(data.client_id)).catch(() => null)
+    : null;
+  const clientsArr = client ? [client] : data.clients ? [data.clients] : [];
+  return enrichQuoteRowsWithClients([data], clientsArr)[0] || null;
+}
+
+/** Ricerca mirata lato DB su `clients` (zero full-table scan / zero hydrateStoreFromCloud). */
+export async function searchClientsFromSupabase(
+  query: string,
+  limit = 25
+): Promise<{ clients: any[]; eventsCountByClient: Map<string, number> } | null> {
+  if (!isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasClientsBase) return null;
+
+  const supabase = getClient();
+  const cCols = caps.hasClientsExtended
+    ? `${CLIENT_COMPACT_COLUMNS},telefoni_secondari,email_secondarie`
+    : CLIENT_BASE_COLUMNS;
+  const tokens = String(query || "")
+    .trim()
+    .split(/\s+/)
+    .map((t) => sanitizePostgrestFilterToken(t))
+    .filter(Boolean)
+    .slice(0, 4);
+
+  let qBuilder = supabase.from("clients").select(cCols);
+  if (tokens.length > 0) {
+    // Applica filtro sul primo token per restringere su Postgres; raffina tutti i token in RAM su massimo 200 righe.
+    const tok = tokens[0];
+    const orFilter = [
+      `nome.ilike.%${tok}%`,
+      `cognome.ilike.%${tok}%`,
+      `partner.ilike.%${tok}%`,
+      `sposera_nome.ilike.%${tok}%`,
+      `telefono.ilike.%${tok}%`,
+      `email.ilike.%${tok}%`,
+      ...(caps.hasClientsExtended ? [`codice_cliente.ilike.%${tok}%`] : []),
+    ].join(",");
+    qBuilder = qBuilder.or(orFilter).limit(200);
+  } else {
+    qBuilder = qBuilder
+      .order("crm_verified", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(Math.max(limit * 3, 60));
+  }
+
+  const { data, error } = await qBuilder;
+  if (error || !Array.isArray(data)) return null;
+  const clients = data.map(mapSupabaseRowToClient);
+
+  const eventsCountByClient = new Map<string, number>();
+  const matchedIds = clients.map((c) => String(c.id || "").trim()).filter(Boolean);
+  if (caps.hasQuotesBase && matchedIds.length > 0) {
+    for (let i = 0; i < matchedIds.length; i += 200) {
+      const chunk = matchedIds.slice(i, i + 200);
+      const { data: qRows } = await supabase
+        .from("quotes")
+        .select("client_id")
+        .in("client_id", chunk);
+      for (const qr of qRows || []) {
+        const cid = String(qr?.client_id || "").trim();
+        if (cid) eventsCountByClient.set(cid, (eventsCountByClient.get(cid) || 0) + 1);
+      }
+    }
+  }
+  return { clients, eventsCountByClient };
+}
+
+function sanitizePostgrestFilterToken(raw: string): string {
+  return String(raw || "").replace(/[,()%*\\]/g, "").trim();
+}
+
+export interface TargetedGCalDeltaContext {
+  caps: SupabaseSchemaCapabilities;
+  existingEventsByGcalId: Map<string, GoogleCalendarEvent>;
+  existingQuotesByKey: Map<string, any>;
+  existingApptsByKey: Map<string, Appointment>;
+  candidateClients: any[];
+  paidQuoteIdsForDeleted: Set<string>;
+  manualOverrides: Record<string, ManualEventOverride>;
+  syncLinks: Record<string, GCalSyncLink>;
+  anomalies: GCalSyncAnomaly[];
+}
+
+export async function fetchTargetedGCalDeltaContextFromSupabase(params: {
+  gcalIds: string[];
+  clientIds: string[];
+  emailCandidates: string[];
+  phoneCandidates: string[];
+  phoneSuffixes: string[];
+  deletedCandidateQuoteIds: string[];
+}): Promise<TargetedGCalDeltaContext> {
+  const caps = await probeSupabaseRelationalSchema();
+  const existingEventsByGcalId = new Map<string, GoogleCalendarEvent>();
+  const existingQuotesByKey = new Map<string, any>();
+  const existingApptsByKey = new Map<string, Appointment>();
+  const candidateClientsMap = new Map<string, any>();
+  const paidQuoteIdsForDeleted = new Set<string>();
+  let manualOverrides: Record<string, ManualEventOverride> = {};
+  let syncLinks: Record<string, GCalSyncLink> = {};
+  let anomalies: GCalSyncAnomaly[] = [];
+
+  if (!isSupabasePrimaryEnabled() || !caps.online) {
+    return {
+      caps,
+      existingEventsByGcalId,
+      existingQuotesByKey,
+      existingApptsByKey,
+      candidateClients: [],
+      paidQuoteIdsForDeleted,
+      manualOverrides,
+      syncLinks,
+      anomalies,
+    };
+  }
+
+  const supabase = getClient();
+  const uniqueGcalIds = Array.from(new Set(params.gcalIds.map((v) => String(v || "").trim()).filter(Boolean)));
+  const projectedQuoteIds = uniqueGcalIds.map((gid) => `gcal-ev-${gid}`);
+  const apptIds = uniqueGcalIds.map((gid) => `gcal-appt-${gid}`);
+
+  const readGCalPromise =
+    caps.hasGCalEventsTable && uniqueGcalIds.length > 0
+      ? supabase.from("gcal_events").select(GCAL_EVENT_COLUMNS).in("gcal_id", uniqueGcalIds)
+      : Promise.resolve({ data: [], error: null });
+
+  const qCols = caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS;
+  const readQuotesPromise =
+    caps.hasQuotesBase && projectedQuoteIds.length > 0
+      ? supabase.from("quotes").select(qCols).in("id", projectedQuoteIds)
+      : Promise.resolve({ data: [], error: null });
+
+  const readApptsPromise =
+    caps.hasAppointmentsTable && apptIds.length > 0
+      ? supabase.from("appointments").select(APPOINTMENT_COLUMNS).in("gcal_id", uniqueGcalIds)
+      : Promise.resolve({ data: [], error: null });
+
+  const readMetaPromise = caps.hasGCalSyncMetaTable
+    ? supabase
+        .from("gcal_sync_meta")
+        .select("key,payload")
+        .in("key", ["sync_links", "anomalies", MANUAL_OVERRIDES_META_KEY])
+    : Promise.resolve({ data: [], error: null });
+
+  const [gcalRes, quotesRes, apptsRes, metaRes] = await Promise.all([
+    readGCalPromise,
+    readQuotesPromise,
+    readApptsPromise,
+    readMetaPromise,
+  ]);
+
+  if (gcalRes?.error) {
+    throw new Error(`[supabaseDb] Errore lettura gcal_events delta: ${gcalRes.error.message}`);
+  }
+  if (quotesRes?.error) {
+    throw new Error(`[supabaseDb] Errore lettura quotes delta: ${quotesRes.error.message}`);
+  }
+  if (apptsRes?.error) {
+    throw new Error(`[supabaseDb] Errore lettura appointments delta: ${apptsRes.error.message}`);
+  }
+  if (metaRes?.error) {
+    throw new Error(`[supabaseDb] Errore lettura gcal_sync_meta delta: ${metaRes.error.message}`);
+  }
+
+  const extraEntityIds = new Set<string>();
+  const seedClientIds = new Set<string>(params.clientIds.filter(Boolean));
+  const deletedGcalIdSet = new Set(
+    params.deletedCandidateQuoteIds
+      .filter((id) => !String(id).startsWith("gcal-ev-"))
+      .map((id) => String(id).trim())
+  );
+
+  for (const row of gcalRes?.data || []) {
+    const ev = mapRowToGCalEvent(row);
+    const gid = String(ev.gcal_id || ev.id || "").trim();
+    if (gid) existingEventsByGcalId.set(gid, ev);
+    if (ev.client_id) seedClientIds.add(String(ev.client_id));
+    if (ev.tda_entity_id) extraEntityIds.add(String(ev.tda_entity_id));
+  }
+  for (const row of quotesRes?.data || []) {
+    if (!row?.id) continue;
+    existingQuotesByKey.set(String(row.id), row);
+    if (row.gcal_id) existingQuotesByKey.set(`gcal-ev-${row.gcal_id}`, row);
+    if (row.client_id) seedClientIds.add(String(row.client_id));
+  }
+  if (caps.hasQuotesBase && extraEntityIds.size > 0) {
+    const extraMissing = Array.from(extraEntityIds).filter((id) => !existingQuotesByKey.has(id));
+    if (extraMissing.length > 0) {
+      const extraQ = await supabase.from("quotes").select(qCols).in("id", extraMissing);
+      if (extraQ?.error) {
+        throw new Error(`[supabaseDb] Errore lettura extra quotes delta: ${extraQ.error.message}`);
+      }
+      for (const row of extraQ?.data || []) {
+        if (row?.id) existingQuotesByKey.set(String(row.id), row);
+        if (row?.client_id) seedClientIds.add(String(row.client_id));
+      }
+    }
+  }
+  for (const row of apptsRes?.data || []) {
+    const mapped = mapSupabaseRowToAppointment(row);
+    if (mapped.id) existingApptsByKey.set(mapped.id, mapped);
+    if (row?.gcal_id) existingApptsByKey.set(`gcal-appt-${row.gcal_id}`, mapped);
+    if (mapped.client_id) seedClientIds.add(String(mapped.client_id));
+  }
+
+  // Protezione ON DELETE CASCADE su `quotes`: includi anche eventuali quoteId/tda_entity_id risolti e controlla payments (tutti gli stati), service_tickets ed extra_quotes!
+  const candidateDeleteQuoteIdsSet = new Set<string>(params.deletedCandidateQuoteIds.filter(Boolean));
+  for (const delGid of deletedGcalIdSet) {
+    const prevEv = existingEventsByGcalId.get(delGid);
+    if (prevEv?.tda_entity_id) candidateDeleteQuoteIdsSet.add(String(prevEv.tda_entity_id));
+    const qLinked = existingQuotesByKey.get(`gcal-ev-${delGid}`);
+    if (qLinked?.id) candidateDeleteQuoteIdsSet.add(String(qLinked.id));
+  }
+  const candidateDeleteQuoteIds = Array.from(candidateDeleteQuoteIdsSet);
+
+  if (candidateDeleteQuoteIds.length > 0) {
+    const [paymentsRes, ticketsRes, extraQuotesRes] = await Promise.all([
+      caps.hasPaymentsTable
+        ? supabase.from("payments").select(PAID_PAYMENT_MIN_COLUMNS).in("quote_id", candidateDeleteQuoteIds)
+        : Promise.resolve({ data: [], error: null }),
+      caps.hasServiceTicketsTable
+        ? supabase.from("service_tickets").select("quote_id").in("quote_id", candidateDeleteQuoteIds)
+        : Promise.resolve({ data: [], error: null }),
+      caps.hasExtraQuotesTable
+        ? supabase.from("extra_quotes").select("quote_id").in("quote_id", candidateDeleteQuoteIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    if (paymentsRes?.error) {
+      throw new Error(`[supabaseDb] Errore lettura payments delta: ${paymentsRes.error.message}`);
+    }
+    if (ticketsRes?.error) {
+      throw new Error(`[supabaseDb] Errore lettura service_tickets delta: ${ticketsRes.error.message}`);
+    }
+    if (extraQuotesRes?.error) {
+      throw new Error(`[supabaseDb] Errore lettura extra_quotes delta: ${extraQuotesRes.error.message}`);
+    }
+
+    for (const row of paymentsRes?.data || []) {
+      // Protegge la quote se esiste QUALSIASI pagamento (valido O annullato, audit trail protetto da ON DELETE CASCADE!)
+      if (row?.quote_id) {
+        paidQuoteIdsForDeleted.add(String(row.quote_id).toLowerCase());
+      }
+    }
+    for (const row of ticketsRes?.data || []) {
+      if (row?.quote_id) {
+        paidQuoteIdsForDeleted.add(String(row.quote_id).toLowerCase());
+      }
+    }
+    for (const row of extraQuotesRes?.data || []) {
+      if (row?.quote_id) {
+        paidQuoteIdsForDeleted.add(String(row.quote_id).toLowerCase());
+      }
+    }
+  }
+  for (const m of metaRes?.data || []) {
+    if (m.key === "sync_links" && m.payload && typeof m.payload === "object") {
+      syncLinks = { ...(m.payload as Record<string, GCalSyncLink>) };
+    } else if (m.key === "anomalies" && Array.isArray(m.payload)) {
+      anomalies = [...(m.payload as GCalSyncAnomaly[])];
+    } else if (m.key === MANUAL_OVERRIDES_META_KEY && m.payload && typeof m.payload === "object") {
+      manualOverrides = { ...(m.payload as Record<string, ManualEventOverride>) };
+      for (const gid of uniqueGcalIds) {
+        const ov = manualOverrides[`gcal-ev-${gid}`] || manualOverrides[gid];
+        if (ov?.clientId) seedClientIds.add(String(ov.clientId));
+      }
+    }
+  }
+
+  if (caps.hasClientsBase) {
+    const cCols = caps.hasClientsExtended ? CLIENT_LIST_COLUMNS : CLIENT_BASE_COLUMNS;
+    const allIds = Array.from(seedClientIds).filter(Boolean);
+    const allEmails = Array.from(
+      new Set(params.emailCandidates.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean))
+    );
+    const allPhones = Array.from(
+      new Set(params.phoneCandidates.map((p) => sanitizePostgrestFilterToken(p)).filter(Boolean))
+    );
+    const suffixes = Array.from(
+      new Set(params.phoneSuffixes.map((s) => sanitizePostgrestFilterToken(s)).filter((s) => s.length >= 6))
+    );
+
+    const clientLookups: Promise<any>[] = [];
+    if (allIds.length > 0) {
+      clientLookups.push(supabase.from("clients").select(cCols).in("id", allIds));
+    }
+    if (allEmails.length > 0) {
+      clientLookups.push(supabase.from("clients").select(cCols).in("email", allEmails));
+    }
+    if (allPhones.length > 0) {
+      clientLookups.push(supabase.from("clients").select(cCols).in("telefono", allPhones));
+    }
+    if (suffixes.length > 0) {
+      const orClauses = suffixes.slice(0, 12).map((suf) => `telefono.ilike.%${suf}%`).join(",");
+      if (orClauses) {
+        clientLookups.push(supabase.from("clients").select(cCols).or(orClauses).limit(40));
+      }
+    }
+
+    const clientResults = await Promise.all(clientLookups);
+    for (const res of clientResults) {
+      if (res?.error) {
+        throw new Error(`[supabaseDb] Errore lettura clients delta: ${res.error.message}`);
+      }
+      for (const row of res?.data || []) {
+        if (row?.id && !candidateClientsMap.has(String(row.id))) {
+          candidateClientsMap.set(String(row.id), mapSupabaseRowToClient(row));
+        }
+      }
+    }
+  }
+
+  return {
+    caps,
+    existingEventsByGcalId,
+    existingQuotesByKey,
+    existingApptsByKey,
+    candidateClients: Array.from(candidateClientsMap.values()),
+    paidQuoteIdsForDeleted,
+    manualOverrides,
+    syncLinks,
+    anomalies,
+  };
+}
+
+export async function applyGCalDeltaWritesToSupabase(params: {
+  caps: SupabaseSchemaCapabilities;
+  upsertedClients: any[];
+  upsertedEvents: GoogleCalendarEvent[];
+  existingQuotesByKey: Map<string, any>;
+  existingApptsByKey: Map<string, Appointment>;
+  manualOverrides: Record<string, ManualEventOverride>;
+  deletedGcalIds: string[];
+  safePruneQuoteIds: string[];
+  syncLinks: Record<string, GCalSyncLink>;
+  anomalies: GCalSyncAnomaly[];
+  syncLinksChanged: boolean;
+  anomaliesChanged: boolean;
+}): Promise<{
+  ok: boolean;
+  clientsUpserted: number;
+  quotesUpserted: number;
+  appointmentsUpserted: number;
+  gcalEventsUpserted: number;
+  deletedGcalCount: number;
+  prunedQuotesCount: number;
+  errors: string[];
+}> {
+  const report = {
+    ok: false,
+    clientsUpserted: 0,
+    quotesUpserted: 0,
+    appointmentsUpserted: 0,
+    gcalEventsUpserted: 0,
+    deletedGcalCount: 0,
+    prunedQuotesCount: 0,
+    errors: [] as string[],
+  };
+
+  if (!isSupabasePrimaryEnabled() || !params.caps.online) {
+    report.errors.push("supabase_not_enabled_or_offline");
+    return report;
+  }
+
+  const supabase = getClient();
+
+  if (params.caps.hasClientsBase && params.upsertedClients.length > 0) {
+    const cRows = params.upsertedClients
+      .filter((c) => c && c.id)
+      .map((c) => mapClientToSupabaseRow(c, params.caps.hasClientsExtended));
+    const cRes = await upsertRowsInChunks("clients", cRows, "id");
+    report.clientsUpserted = cRes.count;
+    report.errors.push(...cRes.errors);
+    invalidateSupabaseDbCache("clients");
+  }
+
+  if (params.caps.hasQuotesBase && params.upsertedEvents.length > 0) {
+    const quoteRows: Record<string, any>[] = [];
+    for (const ev of params.upsertedEvents) {
+      if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") continue;
+      const gcalId = String(ev.gcal_id || ev.id || "").trim();
+      const prev =
+        (ev.tda_entity_id ? params.existingQuotesByKey.get(String(ev.tda_entity_id)) : undefined) ||
+        params.existingQuotesByKey.get(`gcal-ev-${gcalId}`);
+      const ov = resolveManualOverrideForEvent(params.manualOverrides, ev, prev?.id);
+      const row = mapGCalEventToQuoteRow(ev, prev, params.caps.hasQuotesExtended, ov);
+      if (row) quoteRows.push(row);
+    }
+    if (quoteRows.length > 0) {
+      const qRes = await upsertRowsInChunks("quotes", quoteRows, "id");
+      report.quotesUpserted = qRes.count;
+      report.errors.push(...qRes.errors);
+      invalidateSupabaseDbCache("quotes");
+    }
+  }
+
+  if (params.caps.hasAppointmentsTable && params.upsertedEvents.length > 0) {
+    const apptRows: Record<string, any>[] = [];
+    for (const ev of params.upsertedEvents) {
+      if (!ev || ev.event_kind !== "appuntamento") continue;
+      const gcalId = String(ev.gcal_id || ev.id || "").trim();
+      const prev =
+        (ev.tda_entity_id ? params.existingApptsByKey.get(String(ev.tda_entity_id)) : undefined) ||
+        params.existingApptsByKey.get(`gcal-appt-${gcalId}`);
+      const ov = resolveManualOverrideForEvent(params.manualOverrides, ev, prev?.id);
+      const row = mapGCalAppointmentToRow(ev, prev, ov);
+      if (row) apptRows.push(row);
+    }
+    if (apptRows.length > 0) {
+      const aRes = await upsertRowsInChunks("appointments", apptRows, "id");
+      report.appointmentsUpserted = aRes.count;
+      report.errors.push(...aRes.errors);
+      invalidateSupabaseDbCache("appointments");
+    }
+  }
+
+  if (params.caps.hasGCalEventsTable && params.upsertedEvents.length > 0) {
+    const gRows = params.upsertedEvents
+      .filter((ev) => ev && (ev.gcal_id || ev.id))
+      .map(mapGCalEventToRow);
+    const gRes = await upsertRowsInChunks("gcal_events", gRows, "gcal_id");
+    report.gcalEventsUpserted = gRes.count;
+    report.errors.push(...gRes.errors);
+    invalidateSupabaseDbCache("gcal_events");
+  }
+
+  // Rimozione mirata solo da gcal_events (MAI da clients né da appointments!)
+  if (params.caps.hasGCalEventsTable && params.deletedGcalIds.length > 0) {
+    for (let i = 0; i < params.deletedGcalIds.length; i += 200) {
+      const slice = params.deletedGcalIds.slice(i, i + 200);
+      const { error } = await supabase.from("gcal_events").delete().in("gcal_id", slice);
+      if (error) report.errors.push(`gcal_events_del: ${error.message}`);
+      else report.deletedGcalCount += slice.length;
+    }
+    invalidateSupabaseDbCache("gcal_events");
+  }
+
+  if (params.caps.hasQuotesBase && params.safePruneQuoteIds.length > 0) {
+    for (let i = 0; i < params.safePruneQuoteIds.length; i += 200) {
+      const slice = params.safePruneQuoteIds.slice(i, i + 200);
+      const { error } = await supabase.from("quotes").delete().in("id", slice);
+      if (error) report.errors.push(`quotes_del: ${error.message}`);
+      else report.prunedQuotesCount += slice.length;
+    }
+    invalidateSupabaseDbCache("quotes");
+  }
+
+  if (params.caps.hasGCalSyncMetaTable && (params.syncLinksChanged || params.anomaliesChanged)) {
+    const metaRows: Array<{ key: string; payload: any; updated_at: string }> = [];
+    const nowIso = new Date().toISOString();
+    if (params.syncLinksChanged) metaRows.push({ key: "sync_links", payload: params.syncLinks, updated_at: nowIso });
+    if (params.anomaliesChanged) metaRows.push({ key: "anomalies", payload: params.anomalies, updated_at: nowIso });
+    const metaRes = await upsertRowsInChunks("gcal_sync_meta", metaRows, "key");
+    report.errors.push(...metaRes.errors);
+    invalidateSupabaseDbCache("gcal_sync_meta");
+  }
+
+  report.ok = report.errors.length === 0;
+  return report;
 }

@@ -831,6 +831,7 @@ export default function ClientPortalWrapper({
           <ClientTicketingHub
             quoteId={quote?.id || ""}
             clientName={clientName}
+            eventDate={eventDateStr}
             lang={lang}
             isHistorical={isHistorical}
             initialTickets={initialTickets}
@@ -846,6 +847,7 @@ export default function ClientPortalWrapper({
             totalAmount={Number(quote?.totale_calcolato || 0)}
             importoCaparra={quote?.importo_caparra ?? undefined}
             importoSecondoAcconto={quote?.importo_secondo_acconto ?? undefined}
+            tipoEvento={quote?.tipo_evento}
             isSigned={quote?.status === "firmato"}
             hasEconomicContract={hasEconomicContract}
             recordedPayments={recordedPayments}

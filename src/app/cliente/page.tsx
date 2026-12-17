@@ -1,13 +1,27 @@
 import React from "react";
 import { getQuotesFast } from "@/lib/dataHelper";
-import { getStore, getWeddingDiaryLocal, getServiceTicketsForQuoteLocal } from "@/lib/localDb";
+import { getQuoteLocal, getStore, getWeddingDiaryLocal, getServiceTicketsForQuoteLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
-import { getMergedRealQuotes } from "@/lib/gcalProjection";
+import { findProjectedGCalQuoteById, getMergedRealQuotes } from "@/lib/gcalProjection";
+import {
+  collectPaymentsForEvent,
+  mergePaymentsDeduplicated,
+} from "@/lib/gcalSmartParser";
+import {
+  fetchPaymentsForQuoteIdsFromSupabase,
+  getQuoteByIdFromSupabase,
+  isSupabasePrimaryEnabled,
+} from "@/lib/supabaseDb";
 import { listPdfsInR2 } from "@/lib/r2";
 import { generateSignature } from "@/lib/crypto";
 import { getQuoteChangesHistory } from "@/app/preventivi/modifica/actions";
 import { getServerSession } from "@/lib/auth";
 import { getClientSessionFromCookie } from "@/lib/magicLinkAuth";
+import {
+  getSafeQuoteUrlRef,
+  isClientPortalAuthorized,
+  isDemoEntity,
+} from "@/lib/demoRolePlay";
 import ClientPortalWrapper from "./ClientPortalWrapper";
 
 export const revalidate = 0;
@@ -17,21 +31,10 @@ interface PageProps {
 }
 
 export default async function ClientPortalPage({ searchParams }: PageProps) {
-  await hydrateStoreFromCloud();
+  await hydrateStoreFromCloud({ scopes: ["r2", "tickets"] });
   const params = await searchParams;
   const session = await getServerSession();
   const clientSession = await getClientSessionFromCookie();
-
-  const [quotesBase, signedPdfs] = await Promise.all([
-    getQuotesFast(),
-    Promise.all([
-      listPdfsInR2("contratti/wedding/"),
-      listPdfsInR2("contratti/eventi/"),
-    ])
-      .then(([w, e]) => [...(w || []), ...(e || [])])
-      .catch(() => []),
-  ]);
-  const quotes = await getMergedRealQuotes(quotesBase);
 
   // Mappatura parametri e determinazione Modalità Dinamica (Wedding, Privato, Storico)
   let searchId = params.id;
@@ -44,6 +47,75 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
   if (searchId === "demo2") searchId = "client-demo-privato";
   if (searchId === "demo3") searchId = "client-demo3";
   if (searchId === "demo4") searchId = "client-demo4";
+
+  const isDemoRouteId = Boolean(searchId && isDemoEntity({ id: searchId }));
+  let directTargetedQuote: any = null;
+  if (searchId) {
+    if (isDemoRouteId) {
+      const storeSnap = getStore();
+      const sLower = searchId.toLowerCase();
+      const matchedQuote =
+        getQuoteLocal(searchId) ||
+        (storeSnap.quotes || []).find(
+          (q: any) =>
+            q &&
+            (String(q.id || "").toLowerCase() === sLower ||
+              String(q.client_id || "").toLowerCase() === sLower)
+        ) ||
+        null;
+      if (matchedQuote) {
+        const clientRec =
+          matchedQuote.clients ||
+          (storeSnap.clients || []).find((c: any) => c?.id === matchedQuote.client_id) ||
+          null;
+        directTargetedQuote = { ...matchedQuote, clients: clientRec };
+      } else {
+        const matchedClient = (storeSnap.clients || []).find(
+          (c: any) => c && String(c.id || "").toLowerCase() === sLower
+        );
+        if (matchedClient) {
+          const matchedAppt = (storeSnap.appointments || []).find(
+            (a: any) => a && String(a.client_id || "").toLowerCase() === sLower
+          );
+          directTargetedQuote = {
+            id: matchedClient.id,
+            client_id: matchedClient.id,
+            tipo_evento: matchedClient.demo_track === "eventi" ? "eventi" : "wedding",
+            sotto_tipo_evento:
+              matchedClient.demo_track === "eventi"
+                ? "Battesimo / Evento Privato (Demo)"
+                : "Matrimonio (Demo)",
+            data_evento: matchedAppt?.dataEventoPresunta || "",
+            status: "lead_visita",
+            is_demo: true,
+            demo_track: matchedClient.demo_track,
+            demo_phase: matchedClient.demo_phase,
+            items: [],
+            totale_calcolato: 0,
+            clients: matchedClient,
+          };
+        }
+      }
+    } else {
+      directTargetedQuote =
+        (isSupabasePrimaryEnabled()
+          ? await getQuoteByIdFromSupabase(searchId).catch(() => null)
+          : null) ||
+        (await findProjectedGCalQuoteById(searchId).catch(() => null)) ||
+        null;
+    }
+  }
+
+  const [quotesBase, signedPdfs] = await Promise.all([
+    directTargetedQuote ? Promise.resolve([directTargetedQuote]) : getQuotesFast(),
+    Promise.all([
+      listPdfsInR2("contratti/wedding/"),
+      listPdfsInR2("contratti/eventi/"),
+    ])
+      .then(([w, e]) => [...(w || []), ...(e || [])])
+      .catch(() => []),
+  ]);
+  const quotes = directTargetedQuote ? quotesBase : await getMergedRealQuotes(quotesBase);
 
   // Modalità operativa: query param 'mode', oppure ruolo di sessione, oppure id
   let mode: "wedding" | "privato" | "storico" = "wedding";
@@ -117,7 +189,7 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
         { descrizione: "Show Cooking Pizza Espressa", prezzo_unitario: 1050, quantita: 1 },
       ],
     };
-  } else if (mode === "storico") {
+  } else if (searchId === "client-demo4" || (!selectedQuote && mode === "storico")) {
     selectedQuote = {
       id: "quote-demo-storico",
       client_id: "client-demo4",
@@ -137,7 +209,7 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
         { descrizione: "Show Cooking Graffette & Open Bar in Sala Tufo", prezzo_unitario: 2300, quantita: 1 },
       ],
     };
-  } else if (mode === "privato") {
+  } else if (searchId === "client-demo-privato" || (!selectedQuote && mode === "privato")) {
     selectedQuote = {
       id: "quote-demo-privato",
       client_id: "client-demo-privato",
@@ -191,6 +263,23 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
     };
   }
 
+  // Verifica autorizzazione rigorosa Anti-IDOR su sessione Magic Link o ruolo demo
+  const authorized = isClientPortalAuthorized({
+    session,
+    clientSession,
+    quoteOrClient: selectedQuote,
+  });
+  if (!authorized) {
+    return (
+      <div style={{ maxWidth: "600px", margin: "5rem auto", textAlign: "center", fontFamily: "sans-serif", padding: "2rem" }}>
+        <h1 style={{ fontFamily: "serif", color: "#1e1b18" }}>Accesso Non Autorizzato</h1>
+        <p style={{ color: "#57534e" }}>
+          Non hai i permessi per consultare la scheda di questo evento o di questa pista.
+        </p>
+      </div>
+    );
+  }
+
   // Se la data dell'evento è già trascorsa nel passato, passa automaticamente a modalità "storico" (blocco prezzi)
   if (selectedQuote?.data_evento) {
     const eventTime = new Date(selectedQuote.data_evento).getTime();
@@ -225,7 +314,7 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
   });
 
   const prezzo = Number(selectedQuote.totale_calcolato || 0).toString();
-  const preventivoId = selectedQuote.id ? selectedQuote.id.slice(0, 8) : "demo";
+  const preventivoId = selectedQuote.id ? getSafeQuoteUrlRef(selectedQuote.id) : "demo";
   const sig = generateSignature(prezzo, preventivoId);
   const tipoContratto = selectedQuote.tipo_evento === "eventi" ? "eventi" : "wedding";
   const contractUrl = `/contratti/${tipoContratto}?prezzo=${prezzo}&preventivo=${preventivoId}&sig=${sig}`;
@@ -235,15 +324,25 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
     (Array.isArray(selectedQuote?.items) && selectedQuote.items.length > 0);
 
   const store = getStore();
-  const qIdLower = String(selectedQuote?.id || "").toLowerCase();
-  const recordedPayments = (store.payments || [])
+  const paymentCandidateIds = [
+    selectedQuote?.id,
+    (selectedQuote as any)?.gcal_id,
+    (selectedQuote as any)?.gcal_id ? `gcal-ev-${(selectedQuote as any).gcal_id}` : null,
+    (selectedQuote as any)?.tda_entity_id,
+  ];
+  const sbQuotePayments =
+    selectedQuote?.id && isSupabasePrimaryEnabled() && !isDemoEntity(selectedQuote)
+      ? await fetchPaymentsForQuoteIdsFromSupabase(paymentCandidateIds).catch(() => null)
+      : null;
+  const mergedPayments = mergePaymentsDeduplicated(store.payments || [], sbQuotePayments);
+  const eventPayments = collectPaymentsForEvent(mergedPayments, paymentCandidateIds);
+  const recordedPayments = eventPayments
     .filter(
       (p) =>
         p &&
         p.stato !== "annullato" &&
         p.natura !== "extra" &&
-        qIdLower &&
-        String(p.quote_id || "").toLowerCase() === qIdLower
+        Number(p.importo_cents || 0) > 0
     )
     .map((p) => ({
       id: String(p.id),

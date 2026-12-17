@@ -4,6 +4,7 @@ import path from "path";
 import fs from "fs";
 import { AddendumPdfTemplate } from "./AddendumPdfTemplate";
 import { saveEncryptedDocumentToVault } from "@/lib/documentVault";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 
 const imageBase64Cache = new Map<string, string | null>();
 
@@ -72,6 +73,7 @@ export async function generateAddendumPdf(params: GenerateAddendumParams): Promi
     contentType: "application/pdf",
     buffer: pdfBuffer,
     gdriveSubfolder: "Addenda",
+    skipGDrive: isDemoEntity({ id: params.quoteId, quoteId: params.quoteId }),
   });
 
   if (!vaultRes.ok) {

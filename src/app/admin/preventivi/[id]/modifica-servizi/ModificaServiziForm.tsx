@@ -14,8 +14,30 @@ export default function ModificaServiziForm({
   quote: any;
   ticket?: ServiceTicket | null;
 }) {
+  const totaleAttuale = Number(quote.totale_calcolato ?? quote.prezzo ?? 0) || 0;
+  const canoneSeparatoEuro =
+    quote.canone_cents != null
+      ? Number(quote.canone_cents) / 100
+      : quote.canone != null
+        ? Number(quote.canone)
+        : 0;
   const [items, setItems] = useState<ServiceItem[]>(() => {
-    const base: ServiceItem[] = [...(quote.items || [])];
+    const rawItems: ServiceItem[] = Array.isArray(quote.items) ? [...quote.items] : [];
+    const base: ServiceItem[] =
+      rawItems.length > 0
+        ? rawItems
+        : totaleAttuale > 0 && canoneSeparatoEuro === 0
+          ? [
+              {
+                id: "base-location",
+                descrizione: "Concessione Location — La Terra degli Aranci",
+                quantita: 1,
+                prezzo_unitario: totaleAttuale,
+                totale: totaleAttuale,
+                splitKey: "ss100",
+              },
+            ]
+          : [];
     const ticketServices = ticket?.servizi || [];
     ticketServices.forEach((s, idx) => {
       const descrizione = (s.nome || "").trim();
@@ -24,11 +46,14 @@ export default function ModificaServiziForm({
           (item.descrizione || "").trim().toLowerCase() === descrizione.toLowerCase()
       );
       if (!alreadyPresent && descrizione) {
+        const unit = Number(s.prezzo_unitario) || 0;
+        const qty = Number(s.quantita) || 1;
         base.push({
           id: `ticket-${ticket?.id || "unknown"}-${s.id || idx}`,
           descrizione: s.nome,
-          prezzo_unitario: s.prezzo_unitario || 0,
-          quantita: s.quantita || 1,
+          prezzo_unitario: unit,
+          quantita: qty,
+          totale: unit * qty,
         });
       }
     });
@@ -38,9 +63,16 @@ export default function ModificaServiziForm({
   const [error, setError] = useState("");
   const [link, setLink] = useState("");
 
-  const totaleAttuale = Number(quote.totale_calcolato) || 0;
-  const totaleServizi = items.reduce((acc, item) => acc + (Number(item.prezzo_unitario) || 0), 0);
-  const nuovoTotale = totaleServizi - (Number(quote.sconto_fisso) || 0);
+  const scontoEuro =
+    quote.sconto_cents != null
+      ? Number(quote.sconto_cents) / 100
+      : Number(quote.sconto_fisso) || 0;
+  const totaleServizi = items.reduce((acc, item) => {
+    const direct = Number(item.totale);
+    if (Number.isFinite(direct) && direct !== 0) return acc + direct;
+    return acc + (Number(item.prezzo_unitario) || 0) * (Number(item.quantita) || 1);
+  }, 0);
+  const nuovoTotale = Math.max(0, Math.round((canoneSeparatoEuro + totaleServizi - scontoEuro) * 100) / 100);
   const delta = nuovoTotale - totaleAttuale;
 
   const handleSubmit = async () => {

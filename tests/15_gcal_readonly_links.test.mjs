@@ -165,30 +165,43 @@ test("clientJourneyHelper: Carmine Preziosi option deadlines stay in Storia Clie
   assert.equal(c2.linkedEventDate, "2027-10-09");
 });
 
-test("clientJourneyHelper distinguishes expired past options vs active future options", () => {
-  const pastUnconfirmed = {
+test("clientJourneyHelper distinguishes expired past options vs active future options AND keeps '?' as confirmed event", () => {
+  const pastUnconfirmedOption = {
     id: "gcal-ev-past-opt",
+    status: "opzione",
+    data_evento: "2025-05-27",
+    is_option_deadline: false,
+    is_verbal_confirmation: false,
+    fase_contratto: "opzione_rapida",
+    gcal_raw_summary: "Opzione Comunione sala bianca Daniele",
+  };
+  const futureActiveOption = {
+    id: "gcal-ev-fut-opt",
+    status: "opzione",
+    data_evento: "2027-05-22",
+    is_option_deadline: false,
+    is_verbal_confirmation: false,
+    fase_contratto: "opzione_rapida",
+    gcal_raw_summary: "Opzione Comunione Alessandro",
+  };
+  const pastQuestionMark = {
+    id: "gcal-ev-past-qmark",
     status: "opzione",
     data_evento: "2025-05-27",
     is_verbal_confirmation: true,
     is_option_deadline: false,
     gcal_raw_summary: "? Comunione sala bianca Daniele",
   };
-  const futureActive = {
-    id: "gcal-ev-fut-opt",
-    status: "opzione",
-    data_evento: "2027-05-22",
-    is_verbal_confirmation: true,
-    is_option_deadline: false,
-    gcal_raw_summary: "? Comunione Alessandro",
-  };
 
-  const cPast = classifyClientOptionQuote(pastUnconfirmed, [], "2026-12-14");
-  const cFut = classifyClientOptionQuote(futureActive, [], "2026-12-14");
+  const cPast = classifyClientOptionQuote(pastUnconfirmedOption, [], "2026-12-14");
+  const cFut = classifyClientOptionQuote(futureActiveOption, [], "2026-12-14");
+  const cQMark = classifyClientOptionQuote(pastQuestionMark, [], "2026-12-14");
   assert.equal(cPast.role, "timeline_only");
   assert.equal(cPast.outcome, "expired");
   assert.equal(cFut.role, "active_event");
   assert.equal(cFut.outcome, "active_option");
+  assert.equal(cQMark.role, "active_event");
+  assert.equal(cQMark.outcome, "confirmed");
 });
 
 test("ClientiClient paginates 50 rows with prefetch=false and supabaseDb supports MAX_PAGES = 50", () => {
@@ -287,7 +300,7 @@ test("CalendarioClient shows all events without + altri truncation, 2-tab Mese/G
   assert.doesNotMatch(calSrc, /Revoca opzione|Revoca Contratto|Banquetting|celiachia/i);
 });
 
-test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow-up & skips confirmed clients", () => {
+test("optionExpiryAlerts generates 7-day bell notifications for real options, ignores '?' events, & skips confirmed clients", () => {
   const alerts = buildOptionExpiryNotifications({
     todayIso: "2026-12-14",
     gcalOptions: [
@@ -299,6 +312,15 @@ test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow
         is_option_deadline: true,
         client_nome: "Paduano",
         client_telefono: "3381062667",
+      },
+      {
+        id: "dead-soon",
+        client_id: "cli-rossi-opt",
+        summary: "Scadenza opzione 20 maggio 2027 - Rossi Marco",
+        start_at: "2026-12-16",
+        is_option_deadline: true,
+        client_nome: "Rossi Marco",
+        client_telefono: "3330001122",
       },
       {
         id: "dead-ferraioli",
@@ -317,7 +339,7 @@ test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow
         is_verbal_confirmation: true,
         client_nome: "Maria Giulia",
         client_telefono: "3468225364",
-        gcal_updated_at: "2026-12-05T10:00:00Z", // +7gg = 2026-12-12 (scaduta da 2gg)
+        gcal_updated_at: "2026-12-05T10:00:00Z", // data certa senza acconto: NON deve generare alert opzione
       },
       {
         id: "verb-soon",
@@ -326,7 +348,7 @@ test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow
         start_at: "2026-12-22",
         is_verbal_confirmation: true,
         client_nome: "Cioffi",
-        gcal_updated_at: "2026-12-09T10:00:00Z", // +7gg = 2026-12-16 (tra 2gg)
+        gcal_updated_at: "2026-12-09T10:00:00Z",
       },
     ],
     confirmedQuotes: [
@@ -339,8 +361,8 @@ test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow
     ],
   });
 
-  // Paduano scaduta, Maria Giulia scaduta (7gg), Cioffi in scadenza (tra 2gg); Ferraioli esclusa!
-  assert.equal(alerts.length, 3);
+  // Paduano scaduta, Rossi in scadenza; Ferraioli esclusa (confermata); Maria Giulia e Cioffi ('?') ignorati (sono date certe senza acconto)
+  assert.equal(alerts.length, 2);
   const pad = alerts.find((a) => a.id === "option-deadline:dead-paduano");
   assert.ok(pad);
   assert.equal(pad.priorita, "alta");
@@ -351,14 +373,12 @@ test("optionExpiryAlerts generates 7-day bell notifications with WhatsApp follow
   const ferr = alerts.find((a) => a.id.includes("ferraioli"));
   assert.equal(ferr, undefined);
 
-  const mg = alerts.find((a) => a.id === "option-verbal:verb-old");
-  assert.ok(mg);
-  assert.equal(mg.badgeLabel, "Opzione scaduta");
-  assert.match(mg.whatsappUrl || "", /^https:\/\/wa\.me\/393468225364\?text=/);
+  const rossi = alerts.find((a) => a.id === "option-deadline:dead-soon");
+  assert.ok(rossi);
+  assert.equal(rossi.badgeLabel, "In scadenza");
 
-  const cioffi = alerts.find((a) => a.id === "option-verbal:verb-soon");
-  assert.ok(cioffi);
-  assert.equal(cioffi.badgeLabel, "In scadenza");
+  assert.equal(alerts.find((a) => a.id.includes("verb-old")), undefined);
+  assert.equal(alerts.find((a) => a.id.includes("verb-soon")), undefined);
 
   // Brand Vault audit
   const alertsSrc = fs.readFileSync(

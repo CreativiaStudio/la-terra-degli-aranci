@@ -3,7 +3,15 @@ import { getQuotesFast, getClientsFast } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getGCalClientsMap } from "@/lib/gcalProjection";
-import { DEFAULT_UNKNOWN_CLIENT_NAME, formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
+import {
+  collectPaymentsForEvent,
+  DEFAULT_UNKNOWN_CLIENT_NAME,
+  formatClientCode,
+  formatEventCode,
+  isQuestionMarkUnpaidEvent,
+  mergePaymentsDeduplicated,
+} from "@/lib/gcalSmartParser";
+import { fetchAllPaymentsFromSupabase } from "@/lib/supabaseDb";
 import { computeEventLedger } from "@/lib/eventLedger";
 import { deriveEventStage } from "@/lib/eventStage";
 import {
@@ -11,6 +19,7 @@ import {
   isConfirmedRealEvent,
   isOptionDeadlineRecord,
 } from "@/lib/clientJourneyHelper";
+import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
 import ClientiClient, { type ClienteRow, type ClienteEventoRow } from "./ClientiClient";
 
 export const dynamic = "force-dynamic";
@@ -79,33 +88,23 @@ const SIGNED_CONTRACT_STAGES = new Set(["confermato", "in_regia", "svolto"]);
 
 /** Un contratto è "firmato" se la quote lo dichiara o esiste un record firmato. */
 function matchesSignedContract(record: any, quote: any): boolean {
-  const qid = String(record?.quote_id || record?.preventivo || record?.quoteId || "").toLowerCase();
-  if (!qid) return false;
-  const id = String(quote?.id || "").toLowerCase();
-  if (!id) return false;
-  return qid === id || id.startsWith(qid) || qid.startsWith(id) || qid.startsWith(id.slice(0, 8));
+  return matchesContractRecordForQuote(record, quote);
 }
 
 export default async function ClientiPage() {
   await hydrateStoreFromCloud();
-  const [store, quotes, openDayData, supabaseClients, gcalClientsData] = await Promise.all([
+  const [store, quotes, openDayData, supabaseClients, gcalClientsData, sbPayments] = await Promise.all([
     Promise.resolve(getStore()),
     getQuotesFast(),
     getOpenDayAdminData().catch(() => ({ openDayClients: [] })),
     getClientsFast().catch(() => []),
     getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
+    fetchAllPaymentsFromSupabase().catch(() => null),
   ]);
   const today = new Date().toISOString().slice(0, 10);
 
-  /* Indici in memoria per pagamenti e variazioni (evita N letture del file). */
-  const paymentsByQuote = new Map<string, any[]>();
-  for (const p of store.payments || []) {
-    const key = String(p?.quote_id || "").toLowerCase();
-    if (!key) continue;
-    const list = paymentsByQuote.get(key);
-    if (list) list.push(p);
-    else paymentsByQuote.set(key, [p]);
-  }
+  /* Pagamenti deduplicati (Supabase + locale) per lookup multi-chiave. */
+  const mergedPayments = mergePaymentsDeduplicated(store.payments, sbPayments);
 
   const changesByQuote = new Map<string, any[]>();
   for (const c of store.quote_changes || []) {
@@ -253,6 +252,7 @@ export default async function ClientiPage() {
         q.status === "firmato" ||
           q.data_firma ||
           q.signed_at ||
+          isQuestionMarkUnpaidEvent(q) ||
           signedContracts.some((record: any) => matchesSignedContract(record, q))
       )
     );
@@ -275,7 +275,12 @@ export default async function ClientiPage() {
           }
         : q;
 
-      const payments = paymentsByQuote.get(qid) || [];
+      const payments = collectPaymentsForEvent(mergedPayments, [
+        enrichedQ.id,
+        enrichedQ.gcal_id,
+        enrichedQ.gcal_id ? `gcal-ev-${enrichedQ.gcal_id}` : null,
+        enrichedQ.tda_entity_id,
+      ]);
       const changes = changesByQuote.get(qid) || [];
       const confirmed = changes.filter((c) => c?.status === "confermato");
       const pending = changes.filter((c) => c?.status === "pending");
@@ -297,6 +302,11 @@ export default async function ClientiPage() {
       else hasPrivato = true;
 
       const stage = deriveEventStage(enrichedQ, { today, isSigned });
+      const hasValidQPayment = payments.some(
+        (p: any) => p && p.stato !== "annullato" && Number(p.importo_cents) > 0
+      );
+      const qAwaitingDepositLabel =
+        isQuestionMarkUnpaidEvent(enrichedQ) && !hasValidQPayment ? " (? Senza acconto)" : "";
       eventi.push({
         id: String(enrichedQ.id || ""),
         codice: formatEventCode(String(enrichedQ.id || ""), enrichedQ.contract_code),
@@ -304,7 +314,7 @@ export default async function ClientiPage() {
         data: data || null,
         formula: formulaLabel(enrichedQ),
         stage: stage.stage,
-        stageLabel: stage.label,
+        stageLabel: `${stage.label}${qAwaitingDepositLabel}`,
         badgeColor: stage.badgeColor,
       });
     }
@@ -330,8 +340,9 @@ export default async function ClientiPage() {
 
       const summaryText = `${g?.summary || ""} ${g?.description || ""}`.toLowerCase();
       const isWedding = g?.tipo_evento === "wedding" || /\b(matrimonio|sposi|nozze|wedding)\b/.test(summaryText);
-      const isVerbal = Boolean(g?.is_verbal_confirmation) && !isAppointment;
-      if (!isAppointment && isVerbal) {
+      const isUnpaidQ = !isAppointment && isQuestionMarkUnpaidEvent(g);
+      const isTrueOption = !isAppointment && !isUnpaidQ && g?.event_kind === "opzione";
+      if (!isAppointment && isTrueOption) {
         const gOptCls = classifyClientOptionQuote(
           { ...g, data_evento: data },
           confirmedQuotesForClient,
@@ -341,16 +352,25 @@ export default async function ClientiPage() {
       }
       if (isWedding) hasWedding = true;
       else if (!isAppointment) hasPrivato = true;
+      const gPayments = collectPaymentsForEvent(mergedPayments, [
+        eventId,
+        g?.gcal_id,
+        g?.id,
+        (g as any)?.tda_entity_id,
+      ]);
+      const hasValidPayment = gPayments.some(
+        (p: any) => p && p.stato !== "annullato" && Number(p.importo_cents) > 0
+      );
       const pseudoQuote = {
         id: eventId,
-        status: isAppointment ? "bozza" : isVerbal ? "opzione" : "firmato",
+        status: isAppointment ? "bozza" : isTrueOption ? "opzione" : "firmato",
         data_evento: data,
         tipo_evento: isWedding ? "wedding" : "eventi",
         sotto_tipo_evento: g?.sotto_tipo_evento,
         titolo: g?.summary,
         note: g?.description,
       };
-      const stage = deriveEventStage(pseudoQuote, { today, isSigned: !isVerbal && !isAppointment });
+      const stage = deriveEventStage(pseudoQuote, { today, isSigned: !isTrueOption && !isAppointment });
       const location = String(g?.location || "");
       const formula =
         location === "sala_tufo"
@@ -370,6 +390,7 @@ export default async function ClientiPage() {
           : "Visita / Appuntamento"
         : deriveEventTitle(pseudoQuote);
 
+      const awaitingDepositLabel = isUnpaidQ && !hasValidPayment ? " (? Senza acconto)" : "";
       eventi.push({
         id: eventId,
         codice: formatEventCode(eventId, g?.contract_code),
@@ -378,7 +399,11 @@ export default async function ClientiPage() {
         data,
         formula,
         stage: isAppointment ? (data < today ? "svolto" : "visita") : stage.stage,
-        stageLabel: isAppointment ? (data < today ? "Visita effettuata" : "Appuntamento") : stage.label,
+        stageLabel: isAppointment
+          ? data < today
+            ? "Visita effettuata"
+            : "Appuntamento"
+          : `${stage.label}${awaitingDepositLabel}`,
         badgeColor: isAppointment ? "#2563eb" : stage.badgeColor,
       });
     }

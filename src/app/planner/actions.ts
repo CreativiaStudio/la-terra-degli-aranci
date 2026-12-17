@@ -7,6 +7,7 @@ import {
   readMetaPayloadFromSupabase,
   writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 
 export interface PlannerNoteEntry {
   note: string;
@@ -55,17 +56,24 @@ export async function savePlannerNoteAction(input: {
       [quoteId]: entry,
     };
 
-    // 1. Scrittura primaria su Supabase PostgreSQL EU
-    const sbRes = await writeMetaPayloadToSupabase("planner_notes", nextMap);
-    if (!sbRes.ok) {
-      console.warn("[planner/actions] Avviso scrittura Supabase planner_notes:", sbRes.error);
+    const isDemoTarget = isDemoEntity({ id: quoteId });
+
+    // 1. Scrittura primaria su Supabase PostgreSQL EU (mai su record demo)
+    if (!isDemoTarget) {
+      const sbSafeMap: PlannerNotesMap = Object.fromEntries(
+        Object.entries(nextMap).filter(([k]) => !isDemoEntity({ id: k }))
+      );
+      const sbRes = await writeMetaPayloadToSupabase("planner_notes", sbSafeMap);
+      if (!sbRes.ok) {
+        console.warn("[planner/actions] Avviso scrittura Supabase planner_notes:", sbRes.error);
+      }
     }
 
     // 2. Aggiorna store & backup cifrato R2
     const store = getStore() as any;
     store.planner_notes = nextMap;
     saveStore(store);
-    await persistStoreToCloud(store).catch(() => undefined);
+    await persistStoreToCloud(store, { skipSupabase: isDemoTarget }).catch(() => undefined);
 
     revalidatePath("/planner");
     revalidatePath(`/admin/eventi/${quoteId}`);

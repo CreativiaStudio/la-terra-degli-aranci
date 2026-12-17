@@ -13,6 +13,7 @@ import {
   extractTargetDateFromDeadlineSummary,
   isOptionDeadlineRecord,
 } from "./clientJourneyHelper";
+import { isQuestionMarkUnpaidEvent } from "./gcalSmartParser";
 
 export const OPTION_DEFAULT_DAYS = 7;
 const UPCOMING_NOTIFY_DAYS = 3;
@@ -162,19 +163,14 @@ export function buildOptionExpiryNotifications(params: {
   }
 
   // Clienti che hanno già un promemoria esplicito "Scadenza opzione"
-  const clientsWithExplicitDeadline = new Set<string>();
   const deadlineRows: OptionAlertGCalInput[] = [];
-  const verbalRows: OptionAlertGCalInput[] = [];
 
   for (const row of gcalOptions) {
     if (!row) continue;
+    if (isQuestionMarkUnpaidEvent(row)) continue; // '?' = conferma senza acconto (evento reale, NON opzione)
     const isDeadline = Boolean(row.is_option_deadline || isOptionDeadlineRecord(row));
     if (isDeadline) {
       deadlineRows.push(row);
-      const cid = String(row.client_id || "").trim();
-      if (cid) clientsWithExplicitDeadline.add(cid);
-    } else if (row.is_verbal_confirmation || /^\s*\?/.test(String(row.summary || ""))) {
-      verbalRows.push(row);
     }
   }
 
@@ -261,78 +257,7 @@ export function buildOptionExpiryNotifications(params: {
     });
   }
 
-  /* B) Opzioni verbali "?" future senza "Scadenza opzione" collegata ---- */
-  for (const v of verbalRows) {
-    const eventIso = isoDateOnly(v.start_at);
-    if (!eventIso || eventIso < todayIso) continue;
-
-    const cid = String(v.client_id || "").trim();
-    if (cid && clientsWithExplicitDeadline.has(cid)) continue;
-
-    if (cid && confirmedByClient.has(cid)) {
-      const cls = classifyClientOptionQuote(
-        {
-          is_option_deadline: false,
-          status: "opzione",
-          data_evento: eventIso,
-          gcal_raw_summary: v.summary || "",
-        },
-        confirmedByClient.get(cid) || [],
-        todayIso
-      );
-      if (cls.outcome === "confirmed") continue;
-    }
-
-    const baseDateIso =
-      isoDateOnly(v.gcal_updated_at) ||
-      isoDateOnly(v.created_at) ||
-      isoDateOnly(v.imported_at);
-    if (!baseDateIso) continue;
-
-    const expiryIso = addDaysIso(baseDateIso, OPTION_DEFAULT_DAYS);
-    const diffDays = diffDaysIso(todayIso, expiryIso);
-    if (diffDays < -PAST_VERBAL_WINDOW_DAYS || diffDays > UPCOMING_NOTIFY_DAYS) continue;
-
-    const clientLabel = buildDisplayName(v.client_nome, v.client_cognome, v.summary);
-    const isExpired = diffDays < 0;
-    const daysSinceInsert = Math.max(OPTION_DEFAULT_DAYS, diffDaysIso(baseDateIso, todayIso));
-    const locLabel = v.location === "villa_pagodina" ? " · Villa Pagodina" : "";
-
-    const titolo = isExpired
-      ? "⚠️ Opzione (?) scaduta (7gg)"
-      : diffDays === 0
-        ? "⏳ Opzione (?) in scadenza OGGI"
-        : `⏳ Opzione (?) in scadenza tra ${diffDays} ${diffDays === 1 ? "giorno" : "giorni"}`;
-
-    const messaggio = isExpired
-      ? `${clientLabel} — evento del ${formatItalianDate(eventIso)}${locLabel} (aperta da ${daysSinceInsert} gg su GCal). Chiedi conferma o libera la data.`
-      : `${clientLabel} — evento del ${formatItalianDate(eventIso)}${locLabel} (scadenza 7gg: ${formatItalianDate(expiryIso)}).`;
-
-    const keyId = String(v.gcal_id || v.id || `${cid}-${eventIso}`);
-    pushCandidate({
-      urgencyRank: isExpired ? 0 : diffDays === 0 ? 1 : 2,
-      sortKey: expiryIso,
-      dedupKey: cid ? `verbal:${cid}:${eventIso}` : `verbal:${keyId}`,
-      item: {
-        id: `option-verbal:${keyId}`,
-        tipo: "scadenza_opzione",
-        titolo,
-        messaggio,
-        data: `${expiryIso}T09:00:00.000Z`,
-        link: buildTargetLink(cid, eventIso, eventIso),
-        badgeLabel: isExpired ? "Opzione scaduta" : diffDays === 0 ? "Scade oggi" : "In scadenza",
-        badgeColor: isExpired ? "#b91c1c" : "#b45309",
-        badgeBg: isExpired ? "#fee2e2" : "#fef9c3",
-        priorita: isExpired || diffDays === 0 ? "alta" : "media",
-        whatsappUrl: buildOptionFollowUpWhatsAppUrl(
-          v.client_telefono,
-          clientLabel,
-          eventIso,
-          isExpired
-        ),
-      },
-    });
-  }
+  /* B) Gli eventi con prefisso '?' NON sono opzioni ma conferme senza acconto: nessuna notifica opzione. */
 
   /* C) Opzioni rapide create localmente nel gestionale ------------------ */
   for (const qo of quickOptions) {

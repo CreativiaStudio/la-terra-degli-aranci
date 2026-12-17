@@ -39,7 +39,10 @@ export interface SmartGCalParseResult {
   tipo_evento: SmartTipoEvento;
   sotto_tipo_evento: string;
   location: SmartLocation;
+  /** true se il titolo inizia con `?` (Conferma senza acconto — evento reale, NON opzione). */
   is_verbal_confirmation: boolean;
+  /** Alias esplicito per conferma senza acconto (`?`). */
+  is_unpaid_confirmation: boolean;
   is_option_deadline: boolean;
   is_amici: boolean;
   is_internal_memo: boolean;
@@ -77,6 +80,178 @@ export interface SmartGCalParseResult {
 
 const INTERNAL_EMAIL_DOMAINS = ["calendar.google.com", "laterradegliaranci.it"];
 const INTERNAL_EMAILS = new Set(["segreteriatda@gmail.com"]);
+
+/**
+ * Determina se un record (evento GCal o quote) rappresenta una "Conferma senza acconto" (`?`),
+ * cioè una DATA CERTA fissata su Google Calendar in attesa del versamento acconto (NON un'opzione).
+ *
+ * Client-safe (zero dipendenze Node), usabile in componenti server e client.
+ */
+export function isQuestionMarkUnpaidEvent(
+  record:
+    | {
+        is_verbal_confirmation?: boolean | null;
+        is_unpaid_confirmation?: boolean | null;
+        is_option_deadline?: boolean | null;
+        is_amici?: boolean | null;
+        summary?: string | null;
+        gcal_raw_summary?: string | null;
+        titolo?: string | null;
+        event_kind?: string | null;
+        status?: string | null;
+        fase_contratto?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!record) return false;
+  if (Boolean(record.is_option_deadline) || Boolean(record.is_amici)) return false;
+  const eventKind = String(record.event_kind || "").trim().toLowerCase();
+  if (eventKind === "interno" || eventKind === "appuntamento" || eventKind === "amici") return false;
+  const statusLower = String(record.status || "").trim().toLowerCase();
+  if (
+    statusLower === "annullato" ||
+    statusLower === "archiviato" ||
+    statusLower === "rifiutato" ||
+    statusLower === "opzione_convertita"
+  ) {
+    return false;
+  }
+  if (String(record.fase_contratto || "").toLowerCase() === "opzione_rapida") return false;
+
+  const fields = [record.summary, record.gcal_raw_summary, record.titolo]
+    .map((v) => String(v || "").trim())
+    .filter(Boolean);
+
+  if (fields.some((f) => /\bscad(?:enza|\.)?\s+op[zt]ion/i.test(f))) return false;
+  if (fields.some((f) => /^\s*\?+/.test(f))) return true;
+  if (Boolean(record.is_unpaid_confirmation)) return true;
+  // Retrocompatibilità con record `?` già salvati su Supabase/R2 prima della rettifica:
+  // is_verbal_confirmation=true senza is_option_deadline e senza dicitura esplicita "opzione verbale" indica un evento `?`.
+  if (Boolean(record.is_verbal_confirmation) && !fields.some((f) => /opzione\s+verbale/i.test(f))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Unisce pagamenti locali e Supabase deduplicando per `p.id`.
+ * Se lo stesso `id` risulta `"annullato"` in una delle due fonti (soft delete append-only),
+ * prevale sempre la copia `"annullato"` rispetto a una eventuale cache locale/cloud stantia `"valido"`;
+ * negli altri casi prevale la copia Supabase quando disponibile.
+ */
+export function mergePaymentsDeduplicated<
+  T extends { id?: string | null; quote_id?: string | null; stato?: string | null; importo_cents?: number | null },
+>(localPayments?: T[] | null, supabasePayments?: T[] | null): T[] {
+  const byId = new Map<string, T>();
+  let fallbackIdx = 0;
+
+  const upsert = (p: T, preferIncoming: boolean) => {
+    if (!p) return;
+    const rawId = String(p.id || "").trim();
+    const key = rawId || `__anon_${fallbackIdx++}`;
+    const existing = byId.get(key);
+    if (!existing) {
+      byId.set(key, p);
+      return;
+    }
+    const existingAnnulled = String(existing.stato || "").trim().toLowerCase() === "annullato";
+    const incomingAnnulled = String(p.stato || "").trim().toLowerCase() === "annullato";
+    if (incomingAnnulled && !existingAnnulled) {
+      byId.set(key, p);
+    } else if (existingAnnulled && !incomingAnnulled) {
+      return;
+    } else if (preferIncoming) {
+      byId.set(key, p);
+    }
+  };
+
+  for (const p of localPayments || []) upsert(p, false);
+  for (const p of supabasePayments || []) upsert(p, true);
+  return Array.from(byId.values());
+}
+
+/**
+ * Costruisce il Set normalizzato degli ID quote/eventi con almeno un pagamento valido (> 0 e non annullato),
+ * includendo anche gli alias con e senza prefisso `gcal-ev-` / `gcal-`.
+ */
+export function buildPaidQuoteIdsSet(
+  payments: Array<{ quote_id?: string | null; stato?: string | null; importo_cents?: number | null }>
+): Set<string> {
+  const paidIds = new Set<string>();
+  for (const p of payments || []) {
+    if (!p || p.stato === "annullato" || !(Number(p.importo_cents) > 0)) continue;
+    const qid = String(p.quote_id || "").trim().toLowerCase();
+    if (!qid) continue;
+    paidIds.add(qid);
+    const stripped = qid.replace(/^(?:gcal-ev-|gcal-)/, "");
+    if (stripped) {
+      paidIds.add(stripped);
+      paidIds.add(`gcal-ev-${stripped}`);
+    }
+  }
+  return paidIds;
+}
+
+/**
+ * Filtra i pagamenti associati a un evento confrontando tutti gli ID candidati
+ * (`quote.id`, `gcal_id`, `gcal-ev-<gcal_id>`, `tda_entity_id`) e rispettando le varianti di prefisso.
+ */
+export function collectPaymentsForEvent<T extends { id?: string | null; quote_id?: string | null }>(
+  payments: T[],
+  candidateIds: Array<string | null | undefined>
+): T[] {
+  const keys = new Set<string>();
+  for (const raw of candidateIds) {
+    const clean = String(raw || "").trim().toLowerCase();
+    if (!clean) continue;
+    keys.add(clean);
+    const stripped = clean.replace(/^(?:gcal-ev-|gcal-)/, "");
+    if (stripped) {
+      keys.add(stripped);
+      keys.add(`gcal-ev-${stripped}`);
+    }
+  }
+  if (keys.size === 0) return [];
+  const seen = new Set<string>();
+  const matched: T[] = [];
+  for (const p of payments || []) {
+    if (!p) continue;
+    const qid = String(p.quote_id || "").trim().toLowerCase();
+    if (!qid) continue;
+    const stripped = qid.replace(/^(?:gcal-ev-|gcal-)/, "");
+    if (keys.has(qid) || (stripped && (keys.has(stripped) || keys.has(`gcal-ev-${stripped}`)))) {
+      const pid = String(p.id || "");
+      if (pid) {
+        if (seen.has(pid)) continue;
+        seen.add(pid);
+      }
+      matched.push(p);
+    }
+  }
+  return matched;
+}
+
+/**
+ * Verifica se un evento ha almeno un pagamento registrato confrontando gli ID candidati
+ * (con o senza prefisso `gcal-ev-` / `gcal-`) rispetto al set normalizzato lowercase di quote_id pagati.
+ */
+export function hasRecordedPaymentForEvent(
+  paidIdsSet: ReadonlySet<string>,
+  ids: Array<string | null | undefined>
+): boolean {
+  if (!paidIdsSet || paidIdsSet.size === 0) return false;
+  for (const raw of ids) {
+    const clean = String(raw || "").trim().toLowerCase();
+    if (!clean) continue;
+    if (paidIdsSet.has(clean)) return true;
+    const stripped = clean.replace(/^(?:gcal-ev-|gcal-)/, "");
+    if (stripped && (paidIdsSet.has(stripped) || paidIdsSet.has(`gcal-ev-${stripped}`))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Normalizza un numero di telefono (italiano o internazionale) in chiave di confronto. */
 export function normalizePhoneKey(raw?: string): string {
@@ -1054,16 +1229,17 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
   const bookingInfo = extractFromBookingSchedule(summary, descText);
 
   // 3. Classificazione event_kind
+  // Regola operativa (Call 15/12/2026): il prefisso `?` su Google Calendar NON è un'opzione,
+  // ma una "Conferma senza acconto" (data certa fissata in attesa di versamento).
   const isInternal = isInternalStaffMemo(cleanSummary, descText);
-  const isOptionDeadline = /\b(?:scadenza\s+op[zt]ione|scad\.?\s+op[zt]ione)\b/i.test(summary) ||
-    /^scadenza\b/i.test(cleanSummary);
-  const isVerbal =
-    !isInternal &&
-    (/^\?+/.test(summary) ||
-      rawLoc.includes("opzione verbale") ||
-      isOptionDeadline);
-
   const isAmici = !isInternal && /\bAMIC[OI]\b/i.test(`${summary} ${descText}`);
+  const isOptionDeadline =
+    /\b(?:scadenza\s+op[zt]ione|scad\.?\s+op[zt]ione)\b/i.test(summary) ||
+    /^scadenza\b/i.test(cleanSummary);
+  const isQuestionMarkUnpaid = !isInternal && !isAmici && !isOptionDeadline && /^\?+/.test(summary);
+  const isTrueOption =
+    !isInternal &&
+    (isOptionDeadline || (!isQuestionMarkUnpaid && rawLoc.includes("opzione verbale")));
 
   const isBookingWidgetApp =
     /(?:Appuntamento a La Terra degli Aranci|Definizione ricevimento matrimonio)/i.test(cleanSummary);
@@ -1079,13 +1255,14 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
       cleanSummary
     );
 
-  const isAppuntamento = !isInternal && !isVerbal && !isAmici && isAppuntamentoSummary;
+  const isAppuntamento =
+    !isInternal && !isTrueOption && !isAmici && !isQuestionMarkUnpaid && isAppuntamentoSummary;
 
   const eventKind: SmartEventKind = isInternal
     ? "interno"
     : isAmici
       ? "amici"
-      : isVerbal
+      : isTrueOption
         ? "opzione"
         : isAppuntamento
           ? "appuntamento"
@@ -1330,7 +1507,8 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     tipo_evento: tipoEvento,
     sotto_tipo_evento: sottoTipo,
     location,
-    is_verbal_confirmation: isVerbal,
+    is_verbal_confirmation: isQuestionMarkUnpaid,
+    is_unpaid_confirmation: isQuestionMarkUnpaid,
     is_option_deadline: isOptionDeadline,
     is_amici: isAmici,
     is_internal_memo: isInternal,

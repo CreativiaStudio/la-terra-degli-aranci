@@ -65,14 +65,16 @@ test("1. Cifratura AES-256-GCM del Vault Cloud e rifiuto manomissioni", async (t
 test("2. Parsing completo della nomenclatura Google Calendar TDA & Villa Pagodina", async (t) => {
   const { parseGCalEvent } = loadModule("src/lib/calendarSyncEngine.ts");
 
-  await t.test("Opzione verbale con '?' e 'Scadenza opzione'", () => {
+  await t.test("Conferma senza acconto con '?' (data certa) vs vera 'Scadenza opzione'", () => {
     const opt1 = parseGCalEvent({
       summary: "? Esposito Ciro - 333 1248901",
       start: "2027-06-12T12:30:00",
       gcal_id: "g-opt-1",
     });
     assert.equal(opt1.is_verbal_confirmation, true);
-    assert.equal(opt1.event_kind, "opzione");
+    assert.equal(opt1.is_unpaid_confirmation, true);
+    assert.equal(opt1.is_option_deadline, false);
+    assert.equal(opt1.event_kind, "evento");
     assert.equal(opt1.client_telefono, "333 1248901");
 
     const opt2 = parseGCalEvent({
@@ -80,7 +82,9 @@ test("2. Parsing completo della nomenclatura Google Calendar TDA & Villa Pagodin
       start: "2027-07-03",
       gcal_id: "g-opt-2",
     });
-    assert.equal(opt2.is_verbal_confirmation, true);
+    assert.equal(opt2.is_option_deadline, true);
+    assert.equal(opt2.is_verbal_confirmation, false);
+    assert.equal(opt2.is_unpaid_confirmation, false);
     assert.equal(opt2.event_kind, "opzione");
     assert.equal(opt2.client_email, "elena@example.com");
   });
@@ -197,14 +201,14 @@ test("3. Riconciliazione bidirezionale: anti-loop, update da GCal, promozione CR
     assert.equal(res.newAnomalies.length, 0);
   });
 
-  await t.test("Promozione CRM da Opzione GCal (?) a Evento Confermato GCal + persistenza anagrafica", () => {
+  await t.test("Promozione CRM da Senza acconto (?) / Opzione GCal a Evento Confermato GCal + persistenza anagrafica", () => {
     const initialClient = {
       id: "cli-gcal-1",
       nome: "Chiara",
       cognome: "Moretti",
       telefono: "339 7654321",
       email: "",
-      tags: ["Import GCal", "Opzione GCal", "laterradegliaranci"],
+      tags: ["Import GCal", "Opzione GCal", "Senza acconto (?)", "laterradegliaranci"],
     };
 
     // Passo 1: evento GCal senza '?' (confermato dalla segreteria)
@@ -236,6 +240,7 @@ test("3. Riconciliazione bidirezionale: anti-loop, update da GCal, promozione CR
     assert.ok(promotedClient);
     assert.equal(promotedClient.email, "chiara.moretti@example.com");
     assert.ok(!promotedClient.tags.includes("Opzione GCal"));
+    assert.ok(!promotedClient.tags.includes("Senza acconto (?)"));
     assert.ok(promotedClient.tags.includes("Evento Confermato GCal"));
 
     // Passo 2: l'evento nativo viene poi cancellato da Google Calendar -> evento sparisce, anagrafica resta!

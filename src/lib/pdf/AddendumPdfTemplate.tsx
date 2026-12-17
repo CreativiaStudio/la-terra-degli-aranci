@@ -24,6 +24,8 @@ const styles = StyleSheet.create({
 interface AddendumItem {
   descrizione: string;
   prezzo_unitario: number;
+  quantita?: number;
+  totale?: number;
 }
 
 interface AddendumPdfTemplateProps {
@@ -89,8 +91,12 @@ export const AddendumPdfTemplate = ({
             <View style={styles.table}>
               {added.map((item, idx) => (
                 <View key={idx} style={styles.row}>
-                  <Text style={[styles.rowLabel, styles.added]}>+ {item.descrizione}</Text>
-                  <Text style={[styles.rowValue, styles.added]}>€ {Number(item.prezzo_unitario).toLocaleString('it-IT')}</Text>
+                  <Text style={[styles.rowLabel, styles.added]}>
+                    + {item.descrizione}{Number(item.quantita) > 1 ? ` (×${Number(item.quantita)})` : ''}
+                  </Text>
+                  <Text style={[styles.rowValue, styles.added]}>
+                    € {(Number(item.totale) || (Number(item.prezzo_unitario) || 0) * (Number(item.quantita) || 1)).toLocaleString('it-IT')}
+                  </Text>
                 </View>
               ))}
             </View>
@@ -103,8 +109,12 @@ export const AddendumPdfTemplate = ({
             <View style={styles.table}>
               {removed.map((item, idx) => (
                 <View key={idx} style={styles.row}>
-                  <Text style={[styles.rowLabel, styles.removed]}>- {item.descrizione}</Text>
-                  <Text style={[styles.rowValue, styles.removed]}>€ {Number(item.prezzo_unitario).toLocaleString('it-IT')}</Text>
+                  <Text style={[styles.rowLabel, styles.removed]}>
+                    - {item.descrizione}{Number(item.quantita) > 1 ? ` (×${Number(item.quantita)})` : ''}
+                  </Text>
+                  <Text style={[styles.rowValue, styles.removed]}>
+                    € {(Number(item.totale) || (Number(item.prezzo_unitario) || 0) * (Number(item.quantita) || 1)).toLocaleString('it-IT')}
+                  </Text>
                 </View>
               ))}
             </View>
@@ -117,8 +127,12 @@ export const AddendumPdfTemplate = ({
             <View style={styles.table}>
               {invariati.map((item, idx) => (
                 <View key={idx} style={styles.row}>
-                  <Text style={styles.rowLabel}>{item.descrizione}</Text>
-                  <Text style={styles.rowValue}>€ {Number(item.prezzo_unitario).toLocaleString('it-IT')}</Text>
+                  <Text style={styles.rowLabel}>
+                    {item.descrizione}{Number(item.quantita) > 1 ? ` (×${Number(item.quantita)})` : ''}
+                  </Text>
+                  <Text style={styles.rowValue}>
+                    € {(Number(item.totale) || (Number(item.prezzo_unitario) || 0) * (Number(item.quantita) || 1)).toLocaleString('it-IT')}
+                  </Text>
                 </View>
               ))}
             </View>

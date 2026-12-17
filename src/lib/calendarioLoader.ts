@@ -1,6 +1,15 @@
-import { getQuotesFast, getClientsFast } from "@/lib/dataHelper";
+import { getQuotesFast } from "@/lib/dataHelper";
 import { listPdfsInR2 } from "@/lib/r2";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
+import {
+  fetchAppointmentsWindowFromSupabase,
+  fetchCalendarGCalEventsWindowFromSupabase,
+  fetchCalendarQuotesWindowFromSupabase,
+  fetchPaidPaymentStatusFromSupabase,
+  isSupabasePrimaryEnabled,
+  readMetaPayloadFromSupabase,
+} from "@/lib/supabaseDb";
+import { buildPaidQuoteIdsSet, mergePaymentsDeduplicated } from "@/lib/gcalSmartParser";
 import {
   getPendingContractsLocal,
   getQuickCalendarOptionsLocal,
@@ -14,9 +23,32 @@ import {
   ensureGCalFreshSync,
   getOrSeedGCalEvents,
   isGCalWriteEnabled,
+  triggerGCalIncrementalSyncIfStale,
 } from "@/lib/calendarSyncEngine";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { getGCalSyncStateCloud } from "@/lib/gcalCloudStore";
+import { addSafeContractKey, isDemoEntity, isQuoteIdMatch } from "@/lib/demoRolePlay";
 import type { RegisteredClientOption } from "@/app/admin/calendario/CalendarioClient";
+
+export function computeCalendarWindowBounds(centerMonth?: string): { start: string; end: string } {
+  let year: number;
+  let monthIdx: number; // 0-indexed
+  if (centerMonth && /^\d{4}-\d{2}$/.test(centerMonth.trim())) {
+    const [y, m] = centerMonth.trim().split("-").map(Number);
+    year = y;
+    monthIdx = m - 1;
+  } else {
+    const now = new Date();
+    year = now.getFullYear();
+    monthIdx = now.getMonth();
+  }
+  const startDt = new Date(Date.UTC(year, monthIdx - 3, 1));
+  const endDt = new Date(Date.UTC(year, monthIdx + 13, 0)); // ultimo giorno di +12 mesi
+  return {
+    start: startDt.toISOString().slice(0, 10),
+    end: endDt.toISOString().slice(0, 10),
+  };
+}
 
 export interface CalendarioPagePayload {
   quotes: any[];
@@ -46,6 +78,8 @@ export interface CalendarioPagePayload {
   }>;
   gcalWriteEnabled: boolean;
   registeredClients: RegisteredClientOption[];
+  paidQuoteIds: string[];
+  loadedWindow: { start: string; end: string };
 }
 
 /** Allega il record cliente a una quote proveniente da `store.quotes` (che non lo contiene). */
@@ -95,9 +129,11 @@ function stripPendingFinancials(p: PendingContractLocal): PendingContractLocal {
  */
 export async function loadCalendarioPageData(options: {
   includeFinancials: boolean;
+  centerMonth?: string;
 }): Promise<CalendarioPagePayload> {
-  const { includeFinancials } = options;
-  await hydrateStoreFromCloud();
+  const { includeFinancials, centerMonth } = options;
+  const loadedWindow = computeCalendarWindowBounds(centerMonth);
+  await hydrateStoreFromCloud({ scopes: ["r2"] });
 
   // 1) Opzioni / contratti in attesa di firma (opzione 7 giorni).
   const rawPendingContracts = getPendingContractsLocal();
@@ -105,36 +141,49 @@ export async function loadCalendarioPageData(options: {
   // 2) Storico contratti firmati dal ciclo di vita reale.
   const store = getStore();
   const signedContracts = (store.signed_contracts || []).filter(Boolean);
+  const sbPrimary = isSupabasePrimaryEnabled();
 
-  const [quotesRaw, signedPdfs, supabaseClients, openDayData, freshGCal] = await Promise.all([
-    getQuotesFast(),
-    includeFinancials
-      ? Promise.all([
-          listPdfsInR2("contratti/wedding/"),
-          listPdfsInR2("contratti/eventi/"),
-        ])
-          .then(([w, e]) => [...(w || []), ...(e || [])])
-          .catch(() => [])
-      : Promise.resolve([]),
-    includeFinancials ? getClientsFast().catch(() => []) : Promise.resolve([]),
-    includeFinancials ? getOpenDayAdminData().catch(() => ({ openDayClients: [] })) : Promise.resolve({ openDayClients: [] }),
-    ensureGCalFreshSync(10 * 60_000).catch(() => null),
-  ]);
+  const [quotesRaw, signedPdfs, openDayData, sbGCalWindow, triggerRes, fullFallbackGCal, sbPaymentStatus, sbAnomalies, sbWindowAppointments] =
+    await Promise.all([
+      sbPrimary
+        ? fetchCalendarQuotesWindowFromSupabase(loadedWindow.start, loadedWindow.end).catch(() => [])
+        : getQuotesFast(),
+      includeFinancials
+        ? Promise.all([
+            listPdfsInR2("contratti/wedding/"),
+            listPdfsInR2("contratti/eventi/"),
+          ])
+            .then(([w, e]) => [...(w || []), ...(e || [])])
+            .catch(() => [])
+        : Promise.resolve([]),
+      includeFinancials ? getOpenDayAdminData().catch(() => ({ openDayClients: [] })) : Promise.resolve({ openDayClients: [] }),
+      sbPrimary
+        ? fetchCalendarGCalEventsWindowFromSupabase(loadedWindow.start, loadedWindow.end).catch(() => null)
+        : Promise.resolve(null),
+      sbPrimary ? triggerGCalIncrementalSyncIfStale(90_000).catch(() => null) : Promise.resolve(null),
+      sbPrimary ? Promise.resolve(null) : ensureGCalFreshSync(90_000).catch(() => null),
+      sbPrimary ? fetchPaidPaymentStatusFromSupabase().catch(() => null) : Promise.resolve(null),
+      sbPrimary && includeFinancials
+        ? readMetaPayloadFromSupabase<any[]>("anomalies").catch(() => null)
+        : Promise.resolve(null),
+      sbPrimary
+        ? fetchAppointmentsWindowFromSupabase(loadedWindow.start, loadedWindow.end).catch(() => null)
+        : Promise.resolve(null),
+    ]);
 
   const quotes: any[] = Array.isArray(quotesRaw) ? [...quotesRaw] : [];
   const seenIds = new Set<string>(quotes.map((q) => String(q?.id || "").toLowerCase()));
 
   const signedKeys = new Set<string>();
   signedContracts.forEach((sc) => {
-    const key = String(sc?.quote_id || sc?.preventivo || "").toLowerCase();
-    if (!key) return;
-    signedKeys.add(key);
-    signedKeys.add(key.slice(0, 8));
+    addSafeContractKey(signedKeys, sc?.quote_id);
+    addSafeContractKey(signedKeys, sc?.preventivo);
+    addSafeContractKey(signedKeys, sc?.quoteId);
   });
 
-  // 3) Contratti firmati presenti in `store.quotes` con status 'firmato'.
+  // 3) Contratti firmati o scenari Role Play Demo (`isDemoEntity`) presenti in `store.quotes`.
   (store.quotes || [])
-    .filter((q) => q && q.status === "firmato")
+    .filter((q) => q && (q.status === "firmato" || isDemoEntity(q)))
     .forEach((q) => {
       const id = String(q.id || "").toLowerCase();
       if (!id || seenIds.has(id)) return;
@@ -146,8 +195,10 @@ export async function loadCalendarioPageData(options: {
   //    e aggiorna lo status anche quando la quote non lo riporta esplicitamente.
   for (let i = 0; i < quotes.length; i++) {
     const q = quotes[i];
-    const id = String(q?.id || "").toLowerCase();
-    const isSigned = signedKeys.has(id) || signedKeys.has(id.slice(0, 8));
+    const checkKeys = new Set<string>();
+    addSafeContractKey(checkKeys, q?.id);
+    addSafeContractKey(checkKeys, q?.preventivo);
+    const isSigned = [...checkKeys].some((k) => signedKeys.has(k));
     if (isSigned && q.status !== "firmato") {
       quotes[i] = { ...q, status: "firmato" };
     }
@@ -157,10 +208,8 @@ export async function loadCalendarioPageData(options: {
   signedContracts.forEach((sc) => {
     const quoteId = String(sc?.quote_id || "");
     const key = quoteId.toLowerCase();
-    if (!quoteId || seenIds.has(key) || seenIds.has(key.slice(0, 8))) return;
-    const exists = quotes.some(
-      (q) => String(q?.id || "").toLowerCase().slice(0, 8) === key.slice(0, 8)
-    );
+    if (!quoteId || seenIds.has(key)) return;
+    const exists = quotes.some((q) => isQuoteIdMatch(q?.id, quoteId));
     if (exists) return;
 
     const client =
@@ -186,15 +235,38 @@ export async function loadCalendarioPageData(options: {
     });
   });
 
-  const gcalAuthRaw = freshGCal?.auth || { connected: false };
-  const gcalCloudState = freshGCal?.state;
-  const gcalEvents = gcalAuthRaw.connected
-    ? (gcalCloudState?.events || [])
-    : (gcalCloudState?.events && gcalCloudState.events.length > 0
-        ? gcalCloudState.events
-        : getOrSeedGCalEvents());
+  const gcalAuthRaw = (sbPrimary ? triggerRes?.auth : fullFallbackGCal?.auth) || { connected: false };
+  let resolvedWindowGCal: GoogleCalendarEvent[] = [];
+  let gcalClientsForList: any[] = [];
+  if (sbPrimary) {
+    if (Array.isArray(sbGCalWindow)) {
+      resolvedWindowGCal = sbGCalWindow;
+    } else {
+      const r2State = await getGCalSyncStateCloud().catch(() => null);
+      gcalClientsForList = Array.isArray(r2State?.clients) ? r2State.clients : [];
+      resolvedWindowGCal = (r2State?.events || []).filter((ev) => {
+        const d = String(ev?.start || "").slice(0, 10);
+        return !d || (d >= loadedWindow.start && d <= loadedWindow.end);
+      });
+    }
+  } else {
+    const gcalCloudState = fullFallbackGCal?.state;
+    gcalClientsForList = Array.isArray(gcalCloudState?.clients) ? gcalCloudState.clients : [];
+    resolvedWindowGCal = gcalAuthRaw.connected
+      ? (gcalCloudState?.events || [])
+      : (gcalCloudState?.events && gcalCloudState.events.length > 0
+          ? gcalCloudState.events
+          : getOrSeedGCalEvents());
+  }
+
+  const gcalEvents = resolvedWindowGCal;
+  const rawAnomalies = sbPrimary
+    ? Array.isArray(sbAnomalies)
+      ? sbAnomalies
+      : []
+    : fullFallbackGCal?.state?.anomalies || [];
   const gcalAnomalies = includeFinancials
-    ? (gcalCloudState?.anomalies || []).filter((a) => !a.dismissed)
+    ? rawAnomalies.filter((a: any) => a && !a.dismissed)
     : [];
 
   const gcalAuth = {
@@ -212,23 +284,7 @@ export async function loadCalendarioPageData(options: {
   if (includeFinancials) {
     const clientMap = new Map<string, RegisteredClientOption>();
 
-    for (const sc of (supabaseClients as any[]) || []) {
-      if (sc && sc.id) {
-        clientMap.set(String(sc.id), {
-          id: String(sc.id),
-          nome: String(sc.nome || "").trim(),
-          cognome: String(sc.cognome || "").trim(),
-          partner: String(sc.sposera_nome || sc.partner || sc.partnerNome || "").trim() || undefined,
-          email: String(sc.email || "").trim(),
-          telefono: String(sc.telefono || "").trim(),
-          provenienza: "Rubrica CRM",
-          tags: Array.isArray(sc.tags) ? sc.tags : [],
-          isDemo: Boolean(sc.is_demo),
-        });
-      }
-    }
-
-    for (const c of [...((store.clients as any[]) || []), ...((gcalCloudState?.clients as any[]) || [])]) {
+    for (const c of [...((store.clients as any[]) || []), ...gcalClientsForList]) {
       if (c && c.id) {
         const existing = clientMap.get(String(c.id));
         clientMap.set(String(c.id), {
@@ -308,9 +364,21 @@ export async function loadCalendarioPageData(options: {
       .sort((a, b) => `${a.nome} ${a.cognome}`.localeCompare(`${b.nome} ${b.cognome}`));
   }
 
-  const localAppointments = (Array.isArray(store.appointments) ? store.appointments : []).filter(
-    (a) => a && a.stato !== "annullato" && Boolean(a.dataAppuntamento)
-  );
+  const mergedApptsMap = new Map<string, Appointment>();
+  for (const a of sbWindowAppointments || []) {
+    if (a && a.id && a.stato !== "annullato" && a.dataAppuntamento) {
+      mergedApptsMap.set(String(a.id), a);
+    }
+  }
+  for (const a of Array.isArray(store.appointments) ? store.appointments : []) {
+    if (a && a.id && a.stato !== "annullato" && a.dataAppuntamento && !mergedApptsMap.has(String(a.id))) {
+      mergedApptsMap.set(String(a.id), a);
+    }
+  }
+  const localAppointments = Array.from(mergedApptsMap.values());
+
+  const mergedPayments = mergePaymentsDeduplicated(store.payments, sbPaymentStatus);
+  const paidQuoteIdsSet = buildPaidQuoteIdsSet(mergedPayments);
 
   return {
     quotes: includeFinancials ? quotes : quotes.map(stripQuoteFinancials),
@@ -325,5 +393,7 @@ export async function loadCalendarioPageData(options: {
     gcalAnomalies,
     gcalWriteEnabled: includeFinancials ? isGCalWriteEnabled() : false,
     registeredClients,
+    paidQuoteIds: Array.from(paidQuoteIdsSet),
+    loadedWindow,
   };
 }

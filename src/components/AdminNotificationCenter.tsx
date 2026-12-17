@@ -16,7 +16,8 @@ import {
  */
 
 const STORAGE_KEY = "tda_admin_notifications_read";
-const POLL_INTERVAL_MS = 30_000;
+const POLL_INTERVAL_MS = 180_000;
+const VISIBILITY_REFETCH_MIN_AGE_MS = 60_000;
 const READ_RETENTION_MS = 60 * 24 * 60 * 60 * 1000;
 
 /** Rimuove dalla mappa locale le ricevute di lettura più vecchie di 60 giorni. */
@@ -178,8 +179,11 @@ export default function AdminNotificationCenter() {
     [notifications]
   );
 
-  /* --- Fetch iniziale + polling ----------------------------------- */
+  /* --- Fetch iniziale + polling leggero (3 min, pausa in tab nascosta) --- */
+  const lastFetchAtRef = React.useRef<number>(0);
+
   const fetchNotifications = useCallback(async () => {
+    lastFetchAtRef.current = Date.now();
     try {
       const data = await getAdminNotificationsAction();
       setNotifications(Array.isArray(data) ? data : []);
@@ -191,13 +195,25 @@ export default function AdminNotificationCenter() {
   }, []);
 
   useEffect(() => {
-    // Primo fetch e polling deferiti in callback, così da non aggiornare lo
-    // stato in modo sincrono nel corpo dell'effect.
-    const firstLoad = window.setTimeout(fetchNotifications, 0);
-    const interval = window.setInterval(fetchNotifications, POLL_INTERVAL_MS);
+    const firstLoad = window.setTimeout(() => {
+      void fetchNotifications();
+    }, 0);
+    const interval = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchNotifications();
+    }, POLL_INTERVAL_MS);
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        if (Date.now() - lastFetchAtRef.current >= VISIBILITY_REFETCH_MIN_AGE_MS) {
+          void fetchNotifications();
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.clearTimeout(firstLoad);
       window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [fetchNotifications]);
 

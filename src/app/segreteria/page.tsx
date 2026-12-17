@@ -10,7 +10,10 @@ export const fetchCache = "force-no-store";
 
 export default async function SegreteriaPage() {
   const calendarData = await loadCalendarioPageData({ includeFinancials: false });
-  const appointments = await getMergedRealAppointments(getAllAppointmentsLocal());
+  const apptWindowStart = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+  const appointments = await getMergedRealAppointments(getAllAppointmentsLocal(), {
+    windowStartIso: apptWindowStart,
+  });
 
   const localReservations = getActiveReservations(new Date());
   const gcalReservations = (calendarData.gcalEvents || [])

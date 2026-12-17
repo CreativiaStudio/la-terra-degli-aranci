@@ -22,7 +22,12 @@ import type {
   GoogleCalendarEvent,
 } from "@/lib/localDb";
 import { normalizeTipoEsclusiva, isTufoSide, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
-import { formatClientCode, formatEventCode } from "@/lib/gcalSmartParser";
+import {
+  formatClientCode,
+  formatEventCode,
+  hasRecordedPaymentForEvent,
+  isQuestionMarkUnpaidEvent,
+} from "@/lib/gcalSmartParser";
 import {
   EVENT_TYPE_LEGEND,
   resolveEventCategoryStyle,
@@ -88,6 +93,8 @@ interface CalendarioClientProps {
   initialDate?: string;
   localAppointments?: Appointment[];
   registeredClients?: RegisteredClientOption[];
+  paidQuoteIds?: string[];
+  loadedWindow?: { start: string; end: string };
   roleMode?: "admin" | "segreteria";
   onFocusAppointmentDate?: (isoDate: string) => void;
 }
@@ -136,6 +143,8 @@ interface CalendarEvent {
   gcalCalendarId?: string;
   gcalHtmlLink?: string;
   isVerbalOption?: boolean;
+  /** true se l'evento ha il prefisso '?' su Google Calendar e NON ha ancora alcun acconto registrato in Cassa. */
+  awaitingDeposit?: boolean;
   isOptionDeadline?: boolean;
   isInternalMemo?: boolean;
   hasIncompleteData?: boolean;
@@ -889,10 +898,14 @@ function buildEvents(
   reference: Date,
   quickOptions: QuickCalendarOptionLocal[] = [],
   gcalEvents: GoogleCalendarEvent[] = [],
-  localAppointments: Appointment[] = []
+  localAppointments: Appointment[] = [],
+  paidQuoteIds: string[] = []
 ): CalendarEvent[] {
   const events: CalendarEvent[] = [];
   const handledQuoteIds = new Set<string>();
+  const paidSet = new Set(
+    (paidQuoteIds || []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean)
+  );
 
   // --- Opzioni veloci 7gg da calendario ---
   (quickOptions || []).forEach((o) => {
@@ -975,7 +988,25 @@ function buildEvents(
       handledGCalIds.add(String(matchedGcal.gcal_id || matchedGcal.id).toLowerCase());
     }
 
-    const isSigned = q.status === "firmato";
+    const statusLower = String(q.status || "").trim().toLowerCase();
+    if (
+      statusLower === "annullato" ||
+      statusLower === "archiviato" ||
+      statusLower === "rifiutato" ||
+      statusLower === "opzione_convertita"
+    ) {
+      return;
+    }
+
+    const rawSummaryText = String(matchedGcal?.summary || q.gcal_raw_summary || "").trim();
+    const isUnpaidQ = isQuestionMarkUnpaidEvent({ ...q, summary: rawSummaryText });
+    const isPaid = hasRecordedPaymentForEvent(paidSet, [
+      String(q.id),
+      matchedGcal?.gcal_id,
+      q.gcal_id,
+    ]);
+    const awaitingDeposit = isUnpaidQ && !isPaid;
+    const isSigned = q.status === "firmato" || isUnpaidQ;
     const isOption = !isSigned && OPTION_STATUSES.includes(String(q.status || "").toLowerCase());
     const isVisita = !isSigned && !isOption && (q.status === "bozza_visita" || q.status === "inviato" || q.tipo_evento === "visita");
     if (!isSigned && !isOption && !isVisita) return; // non è ancora una prenotazione reale
@@ -1007,7 +1038,6 @@ function buildEvents(
         q.is_gcal_projected
     );
 
-    const rawSummaryText = String(matchedGcal?.summary || q.gcal_raw_summary || "").trim();
     const isOptDeadlineQuote = Boolean(
       q.is_option_deadline || /\bscad(?:enza|\.)?\s+op[zt]ion/i.test(rawSummaryText)
     );
@@ -1053,6 +1083,8 @@ function buildEvents(
       note: q.note_visita_segreteria || `Preventivo ${q.status || ""}`,
       isSigned,
       isPending: isOption,
+      isVerbalOption: false,
+      awaitingDeposit,
       isOptionDeadline: isOptDeadlineQuote,
       isInternalMemo: isInternalQuote,
       location: quoteLoc,
@@ -1071,13 +1103,28 @@ function buildEvents(
       (!g.contract_code && ADMIN_MEMO_NOISE_RE.test(String(g.summary || "").trim()));
     const isAppointment = g.event_kind === "appuntamento";
     const isOptionDeadline = Boolean(g.is_option_deadline);
-    const isVerbal = Boolean(g.is_verbal_confirmation) && !isAppointment && !isInternal;
+    const isUnpaidQ = !isAppointment && !isInternal && isQuestionMarkUnpaidEvent(g);
+    const isTrueOption =
+      !isAppointment &&
+      !isInternal &&
+      !isUnpaidQ &&
+      (isOptionDeadline || g.event_kind === "opzione");
+    const gcalQuoteId = !isAppointment && !isInternal ? `gcal-ev-${g.gcal_id || g.id}` : undefined;
+    const isPaid = hasRecordedPaymentForEvent(paidSet, [
+      gcalQuoteId,
+      g.gcal_id,
+      g.id,
+      (g as any).tda_entity_id,
+    ]);
+    const awaitingDeposit = isUnpaidQ && !isPaid;
     const loc = g.location || "laterradegliaranci";
     const data = String(g.start).slice(0, 10);
     const hasTime = g.start.includes("T");
     const ora = hasTime ? g.start.slice(11, 16) : "Intera giornata";
     const hourNum = hasTime ? parseInt(ora.slice(0, 2), 10) : NaN;
-    const isWedding = g.tipo_evento === "wedding" || /\b(matrimonio|sposi|nozze|wedding)\b/i.test(`${g.summary} ${g.description || ""}`);
+    const isWedding =
+      g.tipo_evento === "wedding" ||
+      /\b(matrimonio|sposi|nozze|wedding)\b/i.test(`${g.summary} ${g.note_pulite || g.description || ""}`);
     const turno = !hasTime
       ? "intera_giornata"
       : !isNaN(hourNum) && hourNum >= 16
@@ -1097,7 +1144,7 @@ function buildEvents(
 
     events.push({
       id: String(g.id),
-      quoteId: !isAppointment && !isInternal ? `gcal-ev-${g.gcal_id || g.id}` : undefined,
+      quoteId: gcalQuoteId,
       clientId: g.client_id ? String(g.client_id) : undefined,
       sottoTipo: subLabel,
       contractCode: g.contract_code,
@@ -1105,21 +1152,22 @@ function buildEvents(
       title: displayTitle,
       clientName: cleanName,
       tipo: isAppointment || isInternal ? "visita" : loc === "villa_pagodina" ? "villa_pagodina" : (isWedding ? "wedding" : "privato"),
-      status: isAppointment || isInternal ? "visita" : isVerbal ? "opzione" : "firmato",
+      status: isAppointment || isInternal ? "visita" : isTrueOption ? "opzione" : "firmato",
       data,
       ora,
       turno,
       invitati: Number(g.ospiti_previsti || 0),
       importo: 0,
       sala: loc === "giardino" ? "evento_in_giardino" : isFullVillaGCal ? "esclusiva_villa" : loc,
-      note: g.description || `Sincronizzato da Google Calendar (${g.summary})`,
-      isSigned: !isAppointment && !isInternal && !isVerbal,
-      isPending: isVerbal,
+      note: g.note_pulite || g.description || `Sincronizzato da Google Calendar (${g.summary})`,
+      isSigned: !isAppointment && !isInternal && !isTrueOption,
+      isPending: isTrueOption,
       tipoEsclusiva: isFullVillaGCal ? "esclusiva" : "semi_esclusiva",
       isGCal: true,
       gcalId: g.gcal_id || String(g.id).replace(/^gcal-/, ""),
       gcalCalendarId: g.calendar_id,
-      isVerbalOption: isVerbal,
+      isVerbalOption: false,
+      awaitingDeposit,
       isOptionDeadline,
       isInternalMemo: isInternal,
       hasIncompleteData: Boolean(g.has_incomplete_data),
@@ -1761,11 +1809,33 @@ export default function CalendarioClient({
   initialDate,
   localAppointments = [],
   registeredClients = [],
+  paidQuoteIds = [],
+  loadedWindow,
   roleMode = "admin",
   onFocusAppointmentDate,
 }: CalendarioClientProps) {
   const isSegreteria = roleMode === "segreteria";
   const router = useRouter();
+  const [activeQuotes, setActiveQuotes] = useState<any[]>(quotes);
+  const [activeGcalEvents, setActiveGcalEvents] = useState<GoogleCalendarEvent[]>(gcalEvents);
+  const [activeAppointments, setActiveAppointments] = useState<Appointment[]>(localAppointments);
+  const [activePaidQuoteIds, setActivePaidQuoteIds] = useState<string[]>(paidQuoteIds);
+  const [currentWindow, setCurrentWindow] = useState<{ start: string; end: string } | undefined>(
+    loadedWindow
+  );
+  const [loadingWindow, setLoadingWindow] = useState(false);
+  const [windowError, setWindowError] = useState<string | null>(null);
+  const [windowRetryNonce, setWindowRetryNonce] = useState<number>(0);
+
+  useEffect(() => {
+    setActiveQuotes(quotes);
+    setActiveGcalEvents(gcalEvents);
+    setActiveAppointments(localAppointments);
+    setActivePaidQuoteIds(paidQuoteIds);
+    setCurrentWindow(loadedWindow);
+    setWindowError(null);
+  }, [quotes, gcalEvents, localAppointments, paidQuoteIds, loadedWindow]);
+
   // Supporta parametro mese iniziale (es. 2027-07) o fallback mese corrente.
   const [currentMonth, setCurrentMonth] = useState<Date>(() => {
     if (initialMonth && /^\d{4}-\d{2}$/.test(initialMonth)) {
@@ -1778,6 +1848,54 @@ export default function CalendarioClient({
     }
     return new Date();
   });
+
+  useEffect(() => {
+    if (!currentWindow?.start || !currentWindow?.end) return;
+    const activeYmStart = format(currentMonth, "yyyy-MM-01");
+    if (activeYmStart >= currentWindow.start && activeYmStart <= currentWindow.end) {
+      setWindowError(null);
+      return;
+    }
+
+    const ym = format(currentMonth, "yyyy-MM");
+    const controller = new AbortController();
+    let cancelled = false;
+    setLoadingWindow(true);
+    setWindowError(null);
+    fetch(`/api/calendario-window?month=${ym}`, {
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(`Errore HTTP ${res.status}`);
+        }
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        if (Array.isArray(data.quotes)) setActiveQuotes(data.quotes);
+        if (Array.isArray(data.gcalEvents)) setActiveGcalEvents(data.gcalEvents);
+        if (Array.isArray(data.localAppointments)) setActiveAppointments(data.localAppointments);
+        if (Array.isArray(data.paidQuoteIds)) setActivePaidQuoteIds(data.paidQuoteIds);
+        if (data.loadedWindow) setCurrentWindow(data.loadedWindow);
+        setWindowError(null);
+      })
+      .catch((err) => {
+        if (cancelled || err?.name === "AbortError") return;
+        setWindowError(
+          `Impossibile caricare gli eventi di ${format(currentMonth, "MM/yyyy")}. Non fare affidamento sulle celle vuote prima di riprovare.`
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingWindow(false);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [currentMonth, currentWindow, windowRetryNonce]);
+
   const [viewMode, setViewMode] = useState<ViewMode>(initialView || "griglia");
   const [selectedDayIso, setSelectedDayIso] = useState<string>(() =>
     initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)
@@ -1788,13 +1906,13 @@ export default function CalendarioClient({
   const [locationFilter, setLocationFilter] = useState<LocationKey>("tutte");
   const [expandedMobileDays, setExpandedMobileDays] = useState<Record<string, boolean>>({});
   const [eventsList, setEventsList] = useState<CalendarEvent[]>(() =>
-    buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents, localAppointments)
+    buildEvents(activeQuotes, signedPdfs, pendingContracts, new Date(), quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds)
   );
   useEffect(() => {
     setEventsList(
-      buildEvents(quotes, signedPdfs, pendingContracts, new Date(), quickOptions, gcalEvents, localAppointments)
+      buildEvents(activeQuotes, signedPdfs, pendingContracts, new Date(), quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds)
     );
-  }, [quotes, signedPdfs, pendingContracts, quickOptions, gcalEvents, localAppointments]);
+  }, [activeQuotes, signedPdfs, pendingContracts, quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds]);
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [editForm, setEditForm] = useState<CalendarEvent | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -1908,21 +2026,73 @@ export default function CalendarioClient({
   const [cancelPending, setCancelPending] = useState<boolean>(false);
   const [cancelError, setCancelError] = useState<string>("");
 
+  const [remoteClientPool, setRemoteClientPool] = useState<RegisteredClientOption[]>([]);
+
+  useEffect(() => {
+    if (isSegreteria) return;
+    const rawQuery = (optionModalOpen ? optClientSearch : slotClientSearch).trim();
+    if (rawQuery.length < 2) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetch(`/api/admin/clients-search?q=${encodeURIComponent(rawQuery)}&limit=15`, {
+        signal: controller.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          const items = Array.isArray(data?.clients) ? data.clients : [];
+          if (items.length === 0) return;
+          setRemoteClientPool((prev) => {
+            const byId = new Map<string, RegisteredClientOption>();
+            for (const c of prev) byId.set(c.id, c);
+            for (const item of items) {
+              if (!item?.id) continue;
+              byId.set(String(item.id), {
+                id: String(item.id),
+                nome: String(item.nome || "").trim(),
+                cognome: String(item.cognome || "").trim(),
+                partner: item.partner ? String(item.partner) : undefined,
+                email: String(item.email || "").trim(),
+                telefono: String(item.telefono || "").trim(),
+                provenienza: "Rubrica CRM",
+                tags: Array.isArray(item.tags) ? item.tags : [],
+              });
+            }
+            return Array.from(byId.values());
+          });
+        })
+        .catch(() => undefined);
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isSegreteria, optionModalOpen, optClientSearch, slotClientSearch]);
+
+  const combinedRegisteredClients = useMemo(() => {
+    if (remoteClientPool.length === 0) return registeredClients;
+    const byId = new Map<string, RegisteredClientOption>();
+    for (const c of registeredClients) byId.set(c.id, c);
+    for (const c of remoteClientPool) {
+      if (!byId.has(c.id)) byId.set(c.id, c);
+    }
+    return Array.from(byId.values());
+  }, [registeredClients, remoteClientPool]);
+
   const filteredSlotClients = useMemo(() => {
     const q = slotClientSearch.trim().toLowerCase();
-    if (!q) return registeredClients.slice(0, 6);
-    return registeredClients.filter((c) =>
+    if (!q) return combinedRegisteredClients.slice(0, 6);
+    return combinedRegisteredClients.filter((c) =>
       `${c.nome} ${c.cognome} ${c.partner || ""} ${c.telefono} ${c.email}`.toLowerCase().includes(q)
     );
-  }, [registeredClients, slotClientSearch]);
+  }, [combinedRegisteredClients, slotClientSearch]);
 
   const filteredOptClients = useMemo(() => {
     const q = optClientSearch.trim().toLowerCase();
-    if (!q) return registeredClients.slice(0, 8);
-    return registeredClients.filter((c) =>
+    if (!q) return combinedRegisteredClients.slice(0, 8);
+    return combinedRegisteredClients.filter((c) =>
       `${c.nome} ${c.cognome} ${c.partner || ""} ${c.telefono} ${c.email}`.toLowerCase().includes(q)
     );
-  }, [registeredClients, optClientSearch]);
+  }, [combinedRegisteredClients, optClientSearch]);
 
   // Google Calendar OAuth: stato sincronizzazione live e anomalie
   const [isSyncingGCal, setIsSyncingGCal] = useState(false);
@@ -2509,8 +2679,26 @@ export default function CalendarioClient({
       >
         <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.92 }}>
           {badgeText} · {eventCat.icon} {eventCat.label}{occ.ora && occ.ora !== "Intera giornata" ? ` · Ore ${occ.ora}` : ""}
+          {occ.awaitingDeposit ? " · ? Senza acconto" : ""}
         </span>
         <span style={{ fontSize: "0.8rem", fontWeight: 800, lineHeight: 1.25 }}>
+          {occ.awaitingDeposit && (
+            <span
+              title="Conferma senza acconto"
+              style={{
+                display: "inline-block",
+                background: "rgba(255,255,255,0.95)",
+                color: "#9a3412",
+                fontWeight: 900,
+                fontSize: "0.7rem",
+                padding: "0 4px",
+                borderRadius: "4px",
+                marginRight: "5px",
+              }}
+            >
+              ?
+            </span>
+          )}
           {occ.isAmici ? "🏷️ " : ""}{occ.clientName}
         </span>
       </button>
@@ -2933,7 +3121,12 @@ export default function CalendarioClient({
           "Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno",
           "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre",
         ];
-        const yearChoices = [2025, 2026, 2027, 2028, 2029];
+        const maxChoiceYear = Math.max(2030, new Date().getFullYear() + 4, currentMonth.getFullYear());
+        const minChoiceYear = Math.min(2013, currentMonth.getFullYear());
+        const yearChoices = Array.from(
+          { length: maxChoiceYear - minChoiceYear + 1 },
+          (_, idx) => minChoiceYear + idx
+        );
 
         return (
           <div
@@ -3145,6 +3338,46 @@ export default function CalendarioClient({
                 <span style={{ fontWeight: 800, color: "#544e45", textTransform: "capitalize" }}>
                   {format(currentMonth, "MMMM yyyy", { locale: it })}:
                 </span>
+                {loadingWindow && (
+                  <span style={{ background: "#fef3c7", color: "#92400e", border: "1px solid #f59e0b", padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
+                    ⏳ Caricamento finestra...
+                  </span>
+                )}
+                {windowError && (
+                  <span
+                    role="alert"
+                    style={{
+                      background: "#fef2f2",
+                      color: "#991b1b",
+                      border: "1px solid #fca5a5",
+                      padding: "3px 10px",
+                      borderRadius: "999px",
+                      fontWeight: 800,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    ⚠️ {windowError}
+                    <button
+                      type="button"
+                      onClick={() => setWindowRetryNonce((n) => n + 1)}
+                      style={{
+                        border: "1px solid #b91c1c",
+                        background: "#ffffff",
+                        color: "#991b1b",
+                        borderRadius: "6px",
+                        padding: "1px 7px",
+                        fontSize: "0.72rem",
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      Riprova
+                    </button>
+                  </span>
+                )}
                 <span style={{ background: GREEN_BG, color: GREEN_TEXT, border: `1px solid ${GREEN_BORDER}`, padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
                   🟢 {monthFreeDays} liberi
                 </span>
@@ -3162,11 +3395,18 @@ export default function CalendarioClient({
                 <span style={{ background: TDA_CONFIRMED_BG, color: TDA_CONFIRMED_TEXT, padding: "2px 8px", borderRadius: "999px" }}>
                   🟠 TDA Confermato
                 </span>
+                <span
+                  title="Data certa fissata su Google Calendar senza acconto registrato; il '?' scompare appena si registra l'acconto."
+                  style={{ background: TDA_CONFIRMED_BG, color: TDA_CONFIRMED_TEXT, padding: "2px 8px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "4px" }}
+                >
+                  <span style={{ background: "#fff", color: "#9a3412", fontWeight: 900, padding: "0 4px", borderRadius: "4px", fontSize: "0.65rem", lineHeight: 1.15 }}>?</span>
+                  Senza acconto
+                </span>
                 <span style={{ background: PAGODINA_BG, color: PAGODINA_TEXT, padding: "2px 8px", borderRadius: "999px" }}>
                   🏡 Villa Pagodina
                 </span>
                 <span style={{ background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px dashed ${OPTION_LIGHT_BORDER}`, padding: "2px 8px", borderRadius: "999px" }}>
-                  🟡 Opzione (?)
+                  🟡 Opzione (Scadenza)
                 </span>
                 <span style={{ background: VISIT_BG, color: VISIT_TEXT, border: `1px solid ${VISIT_BORDER}`, padding: "2px 8px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                   <span style={{ width: "7px", height: "7px", borderRadius: "999px", background: TDA_CONFIRMED_BG, display: "inline-block" }} />
@@ -3506,7 +3746,7 @@ export default function CalendarioClient({
                                   setSelectedDayIso(plan.iso);
                                   handleOpenEdit(evt);
                                 }}
-                                title={`${evt.title}${eventCat ? ` · ${eventCat.label}` : ""}${evt.ora ? ` (${evt.ora})` : ""}${isVisita ? ` · ${isVP ? "Villa Pagodina" : "La Terra degli Aranci"}` : ""}`}
+                                title={`${evt.title}${eventCat ? ` · ${eventCat.label}` : ""}${evt.ora ? ` (${evt.ora})` : ""}${evt.awaitingDeposit ? " · Conferma senza acconto (?)" : ""}${isVisita ? ` · ${isVP ? "Villa Pagodina" : "La Terra degli Aranci"}` : ""}`}
                                 style={pillStyle}
                               >
                                 {isVisita && (
@@ -3530,7 +3770,26 @@ export default function CalendarioClient({
                                       : undefined
                                   }
                                 >
-                                  {prefix}{evt.clientName}
+                                  {prefix}
+                                  {evt.awaitingDeposit && (
+                                    <span
+                                      title="Data confermata senza acconto — registra l'acconto nella scheda evento per rimuovere il ?"
+                                      style={{
+                                        display: "inline-block",
+                                        background: "rgba(255,255,255,0.95)",
+                                        color: "#9a3412",
+                                        fontWeight: 900,
+                                        fontSize: "0.62rem",
+                                        lineHeight: 1.15,
+                                        padding: "0 4px",
+                                        borderRadius: "4px",
+                                        marginRight: "4px",
+                                      }}
+                                    >
+                                      ?
+                                    </span>
+                                  )}
+                                  {evt.clientName}
                                 </span>
                               </button>
                             );
@@ -3854,7 +4113,26 @@ export default function CalendarioClient({
                                   />
                                 )}
                                 <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-                                  {prefix}{evt.clientName}
+                                  {prefix}
+                                  {evt.awaitingDeposit && (
+                                    <span
+                                      title="Conferma senza acconto"
+                                      style={{
+                                        display: "inline-block",
+                                        background: "rgba(255,255,255,0.95)",
+                                        color: "#9a3412",
+                                        fontWeight: 900,
+                                        fontSize: "0.7rem",
+                                        lineHeight: 1.15,
+                                        padding: "0 5px",
+                                        borderRadius: "4px",
+                                        marginRight: "5px",
+                                      }}
+                                    >
+                                      ?
+                                    </span>
+                                  )}
+                                  {evt.clientName}
                                 </span>
                               </span>
                               {eventCat && (
@@ -4722,12 +5000,66 @@ export default function CalendarioClient({
                   <span style={{ fontWeight: 800, color: selectedEvent.location === "villa_pagodina" ? PAGODINA_SOFT_TEXT : TDA_SOFT_TEXT }}>
                     {selectedEvent.location === "villa_pagodina" ? "🏡 VILLA PAGODINA (GCal)" : "📅 SINCRONIZZATO DA GOOGLE CALENDAR"}
                   </span>
-                  {selectedEvent.isVerbalOption && (
+                  {selectedEvent.awaitingDeposit && (
+                    <span
+                      style={{
+                        background: "#fff",
+                        color: "#9a3412",
+                        border: "1.5px solid #e58c2c",
+                        padding: "2px 9px",
+                        borderRadius: "8px",
+                        fontSize: "0.75rem",
+                        fontWeight: 800,
+                      }}
+                    >
+                      ❓ Conferma senza acconto (?)
+                    </span>
+                  )}
+                  {(selectedEvent.isOptionDeadline || selectedEvent.isPending) && !selectedEvent.awaitingDeposit && (
                     <span style={{ background: "#fef3c7", color: "#92400e", padding: "2px 8px", borderRadius: "8px", fontSize: "0.75rem", fontWeight: 700 }}>
-                      ⚠️ Opzione Verbale (?)
+                      ⏳ Opzione attiva
                     </span>
                   )}
                 </div>
+                {selectedEvent.awaitingDeposit && (
+                  <div
+                    style={{
+                      marginBottom: "0.75rem",
+                      padding: "0.65rem 0.85rem",
+                      borderRadius: "10px",
+                      background: "#ffffff",
+                      border: "1px solid #fed7aa",
+                      fontSize: "0.8rem",
+                      color: "#7c2d12",
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "0.5rem",
+                    }}
+                  >
+                    <span>
+                      <strong>Data certa senza acconto registrato:</strong> appena registri l&apos;acconto nella scheda evento il <strong>?</strong> scompare automaticamente.
+                    </span>
+                    {!isSegreteria && selectedEvent.quoteId && (
+                      <Link
+                        href={`/admin/eventi/${selectedEvent.quoteId}?tab=cassa`}
+                        style={{
+                          padding: "0.4rem 0.75rem",
+                          borderRadius: "8px",
+                          background: "#e58c2c",
+                          color: "#ffffff",
+                          fontSize: "0.76rem",
+                          fontWeight: 800,
+                          textDecoration: "none",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        💶 Registra Acconto →
+                      </Link>
+                    )}
+                  </div>
+                )}
 
                 {!isSegreteria && isReadOnlyGCalEvent && (
                   <div

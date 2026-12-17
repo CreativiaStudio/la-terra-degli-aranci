@@ -11,22 +11,35 @@ import {
   type GoogleCalendarEvent,
   type Appointment,
 } from "./localDb";
+import { isDemoEntity } from "./demoRolePlay";
 import {
   getGCalAuthCloud,
   saveGCalAuthCloud,
   getGCalSyncStateCloud,
   saveGCalSyncStateCloud,
   mutateGCalSyncStateCloud,
+  mutateGCalSyncStateCloudWithReport,
+  patchGCalStateMirrorLocalAndR2,
   type GCalCloudSyncState,
   type GCalSyncAnomaly,
   type GCalSyncLink,
   type ManualEventOverride,
 } from "./gcalCloudStore";
 import {
+  acquireGCalSyncLock,
+  applyGCalDeltaWritesToSupabase,
+  consumeGCalSyncDirty,
+  fetchTargetedGCalDeltaContextFromSupabase,
+  isSupabasePrimaryEnabled,
+  markGCalSyncDirty,
+  readGCalSyncCursorMetaFromSupabase,
   readManualEventOverridesFromSupabase,
+  releaseGCalSyncLock,
   resolveManualOverrideForEvent,
+  saveGCalSyncCursorMetaToSupabase,
 } from "./supabaseDb";
 import { invalidateDataCache } from "./dataHelper";
+import { invalidateGCalProjectionCache } from "./gcalProjection";
 import { logActivity, logError } from "./blackbox";
 
 let lastGCalSuccessLogAt = 0;
@@ -34,6 +47,7 @@ const GCAL_SUCCESS_LOG_THROTTLE_MS = 5 * 60_000;
 import {
   DEFAULT_UNKNOWN_CLIENT_NAME,
   extractNameFromEmail,
+  isQuestionMarkUnpaidEvent,
   isUnknownOrDirtyClientName,
   normalizePhoneKey,
   parseSmartGCalEvent,
@@ -99,12 +113,12 @@ const SEED_GCAL_EVENTS: GoogleCalendarEvent[] = [
     id: "gcal-seed-01",
     gcal_id: "gcal_tda_20261024",
     summary: "? Esposito Ciro - 333 1248901",
-    description: "Opzione verbale telefonica per matrimonio pranzo. Richiesta disponibilità data.",
+    description: "Conferma senza acconto per matrimonio pranzo. Richiesta disponibilità data.",
     location: "laterradegliaranci",
     start: "2026-10-24T12:30:00",
     end: "2026-10-24T18:00:00",
     is_verbal_confirmation: true,
-    event_kind: "opzione",
+    event_kind: "evento",
     tipo_evento: "wedding",
     client_nome: "Esposito Ciro",
     client_telefono: "333 1248901",
@@ -130,12 +144,12 @@ const SEED_GCAL_EVENTS: GoogleCalendarEvent[] = [
     id: "gcal-seed-03",
     gcal_id: "gcal_tufo_20261114",
     summary: "? Matrimonio Sorrentino (Sala Tufo)",
-    description: "Opzione verbale presa da Roberto. In attesa di visita con genitori.",
+    description: "Conferma senza acconto presa da Roberto. In attesa di visita con genitori.",
     location: "sala_tufo",
     start: "2026-11-14T19:30:00",
     end: "2026-11-15T01:30:00",
     is_verbal_confirmation: true,
-    event_kind: "opzione",
+    event_kind: "evento",
     tipo_evento: "wedding",
     client_nome: "Sorrentino",
     has_incomplete_data: true,
@@ -161,12 +175,12 @@ const SEED_GCAL_EVENTS: GoogleCalendarEvent[] = [
     id: "gcal-seed-05",
     gcal_id: "gcal_bianca_20261205",
     summary: "? Festa 18 Anni Ferrara (Sala Bianca)",
-    description: "Opzione verbale sabato sera in Sala Bianca. In attesa di acconto.",
+    description: "Conferma senza acconto sabato sera in Sala Bianca. In attesa di acconto.",
     location: "sala_bianca",
     start: "2026-12-05T20:00:00",
     end: "2026-12-06T02:00:00",
     is_verbal_confirmation: true,
-    event_kind: "opzione",
+    event_kind: "evento",
     tipo_evento: "privato",
     client_nome: "Ferrara",
     has_incomplete_data: true,
@@ -252,6 +266,7 @@ export function parseGCalEvent(input: ParsedGCalEventInput): GoogleCalendarEvent
     start: input.start,
     end: input.end || input.start,
     is_verbal_confirmation: smart.is_verbal_confirmation,
+    is_unpaid_confirmation: smart.is_unpaid_confirmation,
     is_option_deadline: smart.is_option_deadline,
     client_nome: smart.client_display_name || undefined,
     client_cognome: smart.client_cognome || undefined,
@@ -510,13 +525,18 @@ function updateClientTagsForEvent(existingTags: unknown, parsed: GoogleCalendarE
 
   if (parsed.event_kind === "amici") {
     tags.add("Amici");
+  } else if (isQuestionMarkUnpaidEvent(parsed)) {
+    tags.delete("Opzione GCal");
+    tags.add("Evento Confermato GCal");
+    tags.add("Senza acconto (?)");
   } else if (parsed.event_kind === "opzione") {
     if (!tags.has("Evento Confermato GCal")) tags.add("Opzione GCal");
   } else if (parsed.event_kind === "appuntamento") {
     tags.add("Appuntamento GCal");
   } else {
-    // Promozione automatica: se il cliente era in "Opzione GCal" e l'evento perde il '?', diventa confermato.
+    // Promozione automatica: se il cliente era in "Opzione GCal" o "Senza acconto (?)" e l'evento è confermato, aggiorna i tag.
     tags.delete("Opzione GCal");
+    tags.delete("Senza acconto (?)");
     tags.add("Evento Confermato GCal");
   }
 
@@ -530,21 +550,7 @@ function updateClientTagsForEvent(existingTags: unknown, parsed: GoogleCalendarE
  * - Esegue Dual-Key Matching (link precedente, telefono, email) sui contatti CRM
  * - Rileva cancellazioni su Google Calendar di entità future del gestionale (anomalie Task #18)
  */
-export function reconcileInboundGCalItems(params: {
-  items: GoogleCalendarApiEvent[];
-  currentState: GCalCloudSyncState;
-  localClients: any[];
-  localQuotes?: any[];
-  localAppointments?: any[];
-  syncedCalendarIds: string[];
-  syncWindowMinIso?: string;
-  manualOverrides?: Record<string, ManualEventOverride>;
-  now?: Date;
-}): InboundReconciliationResult {
-  const now = params.now || new Date();
-  const nowIso = now.toISOString();
-  const todayIso = nowIso.slice(0, 10);
-
+function createClientMatcherPool(initialClients: any[], initialEvents?: GoogleCalendarEvent[]) {
   const clientPool: any[] = [];
   const seenClientIds = new Set<string>();
   const clientById = new Map<string, any>();
@@ -555,7 +561,7 @@ export function reconcileInboundGCalItems(params: {
   const buildFullNameMatchKey = (nome?: string, cognome?: string, partner?: string): string => {
     const full = [nome, cognome].filter(Boolean).join(" ").trim();
     if (!full || isUnknownOrDirtyClientName(full)) return "";
-    if (partner) return ""; // Le coppie si matchano per telefono/email o match esatto completo
+    if (partner) return "";
     const tokens = full
       .toLowerCase()
       .normalize("NFD")
@@ -564,7 +570,6 @@ export function reconcileInboundGCalItems(params: {
       .split(/\s+/)
       .filter((t) => t.length >= 2);
     if (tokens.length < 2) return "";
-    // Evita di fondere cognomi composti di 2 parole tipo "Di Palo" o "De Rosa" senza nome di battesimo
     const compoundPrefixes = new Set(["di", "de", "del", "della", "delle", "da", "la", "lo", "san"]);
     if (tokens.length === 2 && compoundPrefixes.has(tokens[0])) return "";
     return [...tokens].sort().join("|");
@@ -600,8 +605,6 @@ export function reconcileInboundGCalItems(params: {
     }
     for (const p of phones) {
       const prevOwner = clientByPhone.get(p);
-      // Un profilo verificato manualmente da Roberto (`crm_verified`) ha sempre la precedenza
-      // nell'instradamento di numeri condivisi o aggiunti ai recapiti secondari.
       if (!prevOwner || (c.crm_verified && !prevOwner.crm_verified)) {
         clientByPhone.set(p, c);
       }
@@ -629,10 +632,9 @@ export function reconcileInboundGCalItems(params: {
     }
   };
 
-  for (const c of [...(params.localClients || []), ...(params.currentState.clients || [])]) {
+  for (const c of initialClients) {
     if (!c || !c.id || seenClientIds.has(String(c.id))) continue;
     const emailLower = String(c.email || "").trim().toLowerCase();
-    // Non re-inietta mai vecchi lead sintetici di test Open Day da cache /tmp o state legacy
     if (
       emailLower.endsWith("@tda.it") ||
       emailLower === "matteo.esposito.test@gmail.com" ||
@@ -640,10 +642,8 @@ export function reconcileInboundGCalItems(params: {
     ) {
       continue;
     }
-    // Se un vecchio record importato da GCal ha nome sporco (es. "a La Terra degli Aranci."),
-    // lo bonifica subito dall'email o lo azzera a quality 0 così gli eventi reali lo aggiornano col nome pulito.
     const fullExisting = [c.nome, c.cognome].filter(Boolean).join(" ").trim();
-    let cloned = { ...c, tags: Array.isArray(c.tags) ? [...c.tags] : [] };
+    const cloned = { ...c, tags: Array.isArray(c.tags) ? [...c.tags] : [] };
     if (!cloned.crm_verified && isUnknownOrDirtyClientName(fullExisting)) {
       const fromMail = extractNameFromEmail(cloned.email);
       if (fromMail) {
@@ -663,11 +663,185 @@ export function reconcileInboundGCalItems(params: {
   }
 
   const previousClientByGcalId = new Map<string, string>();
-  for (const prev of params.currentState.events || []) {
+  for (const prev of initialEvents || []) {
     if (prev?.gcal_id && prev?.client_id) {
       previousClientByGcalId.set(prev.gcal_id, prev.client_id);
     }
   }
+
+  const matchOrCreateClient = (
+    parsed: GoogleCalendarEvent,
+    manualOv: ManualEventOverride | undefined,
+    nowIso: string
+  ): any => {
+    const eventPhones = Array.from(
+      new Set(
+        [normalizePhoneNumber(parsed.client_telefono), ...(parsed.all_phones || []).map((p) => normalizePhoneNumber(p))].filter(
+          Boolean
+        )
+      )
+    );
+    const eventEmails = Array.from(
+      new Set(
+        [
+          String(parsed.client_email || "").trim().toLowerCase(),
+          ...(parsed.all_emails || []).map((e) => String(e || "").trim().toLowerCase()),
+        ].filter(Boolean)
+      )
+    );
+
+    const splitParsed = splitCleanClientName(parsed.client_nome);
+    const parsedQuality = Number(parsed.name_quality || 0);
+    const parsedFullNameKey =
+      parsedQuality >= 80
+        ? buildFullNameMatchKey(splitParsed.nome, splitParsed.cognome, splitParsed.partner)
+        : "";
+
+    let client: any | undefined;
+    if (manualOv?.clientId && clientById.has(String(manualOv.clientId))) {
+      client = clientById.get(String(manualOv.clientId));
+    }
+    if (!client) {
+      for (const p of eventPhones) {
+        if (clientByPhone.has(p)) {
+          client = clientByPhone.get(p);
+          break;
+        }
+      }
+    }
+    if (!client) {
+      for (const e of eventEmails) {
+        if (clientByEmail.has(e)) {
+          client = clientByEmail.get(e);
+          break;
+        }
+      }
+    }
+    if (!client && parsed.gcal_id) {
+      const prevClientId = previousClientByGcalId.get(parsed.gcal_id);
+      if (prevClientId) {
+        const prevCandidate = clientById.get(prevClientId);
+        if (prevCandidate && !isUnknownOrDirtyClientName(`${prevCandidate.nome || ""} ${prevCandidate.cognome || ""}`)) {
+          client = prevCandidate;
+        }
+      }
+    }
+    if (!client && parsedFullNameKey) {
+      const nameCandidate = clientByFullName.get(parsedFullNameKey);
+      if (nameCandidate) {
+        const candPhone = normalizePhoneNumber(nameCandidate.telefono);
+        const phoneConflict = Boolean(candPhone && eventPhones.length > 0 && !eventPhones.includes(candPhone));
+        if (!phoneConflict) {
+          client = nameCandidate;
+        }
+      }
+    }
+
+    if (!client) {
+      const isAnonIsolated = parsedQuality === 0 && eventPhones.length === 0 && eventEmails.length === 0;
+      client = {
+        id: isAnonIsolated
+          ? `gcal-client-anon-${parsed.gcal_id || crypto.randomUUID().slice(0, 8)}`
+          : crypto.randomUUID(),
+        nome: splitParsed.nome || DEFAULT_UNKNOWN_CLIENT_NAME,
+        cognome: splitParsed.cognome || "",
+        ...(splitParsed.partner ? { partner: splitParsed.partner, sposera_nome: splitParsed.partner } : {}),
+        email: String(parsed.client_email || "").trim(),
+        telefono: String(parsed.client_telefono || "").trim(),
+        ...(eventPhones.length > 1 ? { telefoni_secondari: eventPhones.slice(1) } : {}),
+        ...(eventEmails.length > 1 ? { email_secondarie: eventEmails.slice(1) } : {}),
+        name_quality: parsedQuality,
+        ...(parsedQuality === 0 ? { needs_review: true } : {}),
+        provenienza: `Google Calendar (${parsed.calendar_name || "Segreteria"})`,
+        lead_source: `gcal_${parsed.location || "laterradegliaranci"}`,
+        note: `Importato da Google Calendar (${parsed.summary}).`,
+        tags: updateClientTagsForEvent([], parsed),
+        created_at: nowIso,
+      };
+      clientPool.push(client);
+      indexClient(client);
+    } else {
+      if (!client.email && parsed.client_email) client.email = parsed.client_email;
+      if (!client.telefono && parsed.client_telefono) client.telefono = parsed.client_telefono;
+
+      const existingSecondaryPhones = new Set<string>(
+        Array.isArray(client.telefoni_secondari) ? client.telefoni_secondari : []
+      );
+      const mainClientPhone = normalizePhoneNumber(client.telefono);
+      for (const p of eventPhones) {
+        if (p && p !== mainClientPhone) existingSecondaryPhones.add(p);
+      }
+      if (existingSecondaryPhones.size > 0) {
+        client.telefoni_secondari = Array.from(existingSecondaryPhones);
+      }
+
+      const existingSecondaryEmails = new Set<string>(
+        Array.isArray(client.email_secondarie) ? client.email_secondarie : []
+      );
+      const mainClientEmail = String(client.email || "").trim().toLowerCase();
+      for (const e of eventEmails) {
+        if (e && e !== mainClientEmail) existingSecondaryEmails.add(e);
+      }
+      if (existingSecondaryEmails.size > 0) {
+        client.email_secondarie = Array.from(existingSecondaryEmails);
+      }
+
+      const currentQuality = getClientEffectiveNameQuality(client);
+      if (!client.crm_verified) {
+        if (parsedQuality > currentQuality) {
+          client.nome = splitParsed.nome;
+          client.cognome = splitParsed.cognome;
+          if (splitParsed.partner) {
+            client.partner = splitParsed.partner;
+            client.sposera_nome = splitParsed.partner;
+          }
+          client.name_quality = parsedQuality;
+          if (parsedQuality > 0) delete client.needs_review;
+        } else if (parsedQuality >= 50) {
+          if (!client.cognome && splitParsed.cognome) {
+            if (splitParsed.nome && !isUnknownOrDirtyClientName(splitParsed.nome)) {
+              client.nome = splitParsed.nome;
+            }
+            client.cognome = splitParsed.cognome;
+            client.name_quality = Math.max(currentQuality, parsedQuality);
+          }
+          if (!client.partner && !client.sposera_nome && splitParsed.partner) {
+            client.partner = splitParsed.partner;
+            client.sposera_nome = splitParsed.partner;
+            client.name_quality = Math.max(Number(client.name_quality || currentQuality), parsedQuality);
+          }
+        }
+      }
+
+      client.tags = updateClientTagsForEvent(client.tags, parsed);
+      indexClient(client);
+    }
+    return client;
+  };
+
+  return { clientPool, clientById, matchOrCreateClient, formatClientFullDisplay };
+}
+
+export function reconcileInboundGCalItems(params: {
+  items: GoogleCalendarApiEvent[];
+  currentState: GCalCloudSyncState;
+  localClients: any[];
+  localQuotes?: any[];
+  localAppointments?: any[];
+  syncedCalendarIds: string[];
+  syncWindowMinIso?: string;
+  manualOverrides?: Record<string, ManualEventOverride>;
+  now?: Date;
+}): InboundReconciliationResult {
+  const now = params.now || new Date();
+  const nowIso = now.toISOString();
+  const todayIso = nowIso.slice(0, 10);
+
+  const { clientPool, clientById, matchOrCreateClient, formatClientFullDisplay } =
+    createClientMatcherPool(
+      [...(params.localClients || []), ...(params.currentState.clients || [])],
+      params.currentState.events || []
+    );
 
   const syncLinks: Record<string, GCalSyncLink> = { ...(params.currentState.syncLinks || {}) };
   const existingAnomalies: GCalSyncAnomaly[] = Array.isArray(params.currentState.anomalies)
@@ -769,8 +943,6 @@ export function reconcileInboundGCalItems(params: {
       }
     }
 
-    // Promemoria operativi interni dello staff (BNI, No simona, dentista, ecc.):
-    // conservati sull'agenda senza creare clienti CRM fittizi.
     if (parsed.event_kind === "interno") {
       parsed.client_id = undefined;
       parsed.client_nome = undefined;
@@ -779,156 +951,7 @@ export function reconcileInboundGCalItems(params: {
       continue;
     }
 
-    const eventPhones = Array.from(
-      new Set(
-        [normalizePhoneNumber(parsed.client_telefono), ...(parsed.all_phones || []).map((p) => normalizePhoneNumber(p))].filter(
-          Boolean
-        )
-      )
-    );
-    const eventEmails = Array.from(
-      new Set(
-        [
-          String(parsed.client_email || "").trim().toLowerCase(),
-          ...(parsed.all_emails || []).map((e) => String(e || "").trim().toLowerCase()),
-        ].filter(Boolean)
-      )
-    );
-
-    const splitParsed = splitCleanClientName(parsed.client_nome);
-    const parsedQuality = Number(parsed.name_quality || 0);
-    const parsedFullNameKey =
-      parsedQuality >= 80
-        ? buildFullNameMatchKey(splitParsed.nome, splitParsed.cognome, splitParsed.partner)
-        : "";
-
-    // Matching relazionale 1-a-N Cliente <-> Eventi
-    // Priorità #0: Riassociazione manuale salvata in Direzione (`manualOverrides`) — mai sovrascritta dal sync!
-    // Poi: Telefono -> Email -> Link precedente pulito -> Nome+Cognome univoco
-    let client: any | undefined;
-    if (manualOv?.clientId && clientById.has(String(manualOv.clientId))) {
-      client = clientById.get(String(manualOv.clientId));
-    }
-    if (!client) {
-      for (const p of eventPhones) {
-        if (clientByPhone.has(p)) {
-          client = clientByPhone.get(p);
-          break;
-        }
-      }
-    }
-    if (!client) {
-      for (const e of eventEmails) {
-        if (clientByEmail.has(e)) {
-          client = clientByEmail.get(e);
-          break;
-        }
-      }
-    }
-    if (!client && parsed.gcal_id) {
-      const prevClientId = previousClientByGcalId.get(parsed.gcal_id);
-      if (prevClientId) {
-        const prevCandidate = clientById.get(prevClientId);
-        if (prevCandidate && !isUnknownOrDirtyClientName(`${prevCandidate.nome || ""} ${prevCandidate.cognome || ""}`)) {
-          client = prevCandidate;
-        }
-      }
-    }
-    if (!client && parsedFullNameKey) {
-      const nameCandidate = clientByFullName.get(parsedFullNameKey);
-      if (nameCandidate) {
-        const candPhone = normalizePhoneNumber(nameCandidate.telefono);
-        // Non fonde due omonimi se hanno numeri di telefono esplicitamente diversi
-        const phoneConflict = Boolean(candPhone && eventPhones.length > 0 && !eventPhones.includes(candPhone));
-        if (!phoneConflict) {
-          client = nameCandidate;
-        }
-      }
-    }
-
-    if (!client) {
-      const isAnonIsolated = parsedQuality === 0 && eventPhones.length === 0 && eventEmails.length === 0;
-      client = {
-        id: isAnonIsolated
-          ? `gcal-client-anon-${parsed.gcal_id || crypto.randomUUID().slice(0, 8)}`
-          : crypto.randomUUID(),
-        nome: splitParsed.nome || DEFAULT_UNKNOWN_CLIENT_NAME,
-        cognome: splitParsed.cognome || "",
-        ...(splitParsed.partner ? { partner: splitParsed.partner, sposera_nome: splitParsed.partner } : {}),
-        email: String(parsed.client_email || "").trim(),
-        telefono: String(parsed.client_telefono || "").trim(),
-        ...(eventPhones.length > 1 ? { telefoni_secondari: eventPhones.slice(1) } : {}),
-        ...(eventEmails.length > 1 ? { email_secondarie: eventEmails.slice(1) } : {}),
-        name_quality: parsedQuality,
-        ...(parsedQuality === 0 ? { needs_review: true } : {}),
-        provenienza: `Google Calendar (${parsed.calendar_name || "Segreteria"})`,
-        lead_source: `gcal_${parsed.location || "laterradegliaranci"}`,
-        note: `Importato da Google Calendar (${parsed.summary}).`,
-        tags: updateClientTagsForEvent([], parsed),
-        created_at: nowIso,
-      };
-      clientPool.push(client);
-      indexClient(client);
-    } else {
-      // Arricchimento contatti senza sovrascrivere i primari già esistenti
-      if (!client.email && parsed.client_email) client.email = parsed.client_email;
-      if (!client.telefono && parsed.client_telefono) client.telefono = parsed.client_telefono;
-
-      const existingSecondaryPhones = new Set<string>(
-        Array.isArray(client.telefoni_secondari) ? client.telefoni_secondari : []
-      );
-      const mainClientPhone = normalizePhoneNumber(client.telefono);
-      for (const p of eventPhones) {
-        if (p && p !== mainClientPhone) existingSecondaryPhones.add(p);
-      }
-      if (existingSecondaryPhones.size > 0) {
-        client.telefoni_secondari = Array.from(existingSecondaryPhones);
-      }
-
-      const existingSecondaryEmails = new Set<string>(
-        Array.isArray(client.email_secondarie) ? client.email_secondarie : []
-      );
-      const mainClientEmail = String(client.email || "").trim().toLowerCase();
-      for (const e of eventEmails) {
-        if (e && e !== mainClientEmail) existingSecondaryEmails.add(e);
-      }
-      if (existingSecondaryEmails.size > 0) {
-        client.email_secondarie = Array.from(existingSecondaryEmails);
-      }
-
-      // Upgrade qualità anagrafica: un nome più pulito/completo (es. form booking o nome+cognome)
-      // migliora sempre un nome provvisorio o "Cliente da definire", e integra cognome/partner mancanti.
-      const currentQuality = getClientEffectiveNameQuality(client);
-      if (!client.crm_verified) {
-        if (parsedQuality > currentQuality) {
-          client.nome = splitParsed.nome;
-          client.cognome = splitParsed.cognome;
-          if (splitParsed.partner) {
-            client.partner = splitParsed.partner;
-            client.sposera_nome = splitParsed.partner;
-          }
-          client.name_quality = parsedQuality;
-          if (parsedQuality > 0) delete client.needs_review;
-        } else if (parsedQuality >= 50) {
-          if (!client.cognome && splitParsed.cognome) {
-            if (splitParsed.nome && !isUnknownOrDirtyClientName(splitParsed.nome)) {
-              client.nome = splitParsed.nome;
-            }
-            client.cognome = splitParsed.cognome;
-            client.name_quality = Math.max(currentQuality, parsedQuality);
-          }
-          if (!client.partner && !client.sposera_nome && splitParsed.partner) {
-            client.partner = splitParsed.partner;
-            client.sposera_nome = splitParsed.partner;
-            client.name_quality = Math.max(Number(client.name_quality || currentQuality), parsedQuality);
-          }
-        }
-      }
-
-      client.tags = updateClientTagsForEvent(client.tags, parsed);
-      indexClient(client);
-    }
-
+    const client = matchOrCreateClient(parsed, manualOv, nowIso);
     parsed.client_id = client.id;
     nativeEvents.push(parsed);
   }
@@ -947,6 +970,9 @@ export function reconcileInboundGCalItems(params: {
 
     seenGcalIds.add(prevGid);
     const clonedPrev: GoogleCalendarEvent = { ...prev };
+    if (isQuestionMarkUnpaidEvent(clonedPrev) && clonedPrev.event_kind === "opzione") {
+      clonedPrev.event_kind = "evento";
+    }
     const ov = resolveManualOverrideForEvent(effectiveOverrides, clonedPrev, `gcal-ev-${prevGid}`);
     if (ov?.clientId && clientById.has(String(ov.clientId))) {
       clonedPrev.client_id = String(ov.clientId);
@@ -1052,24 +1078,309 @@ export function reconcileInboundGCalItems(params: {
   };
 }
 
-async function fetchCalendarEventsWindow(
+export interface IncrementalDeltaResult {
+  upsertedEvents: GoogleCalendarEvent[];
+  upsertedClients: any[];
+  deletedGcalIds: string[];
+  safePruneQuoteIds: string[];
+  syncLinks: Record<string, GCalSyncLink>;
+  anomalies: GCalSyncAnomaly[];
+  newAnomalies: GCalSyncAnomaly[];
+  syncLinksChanged: boolean;
+  anomaliesChanged: boolean;
+  linkedUpdates: InboundReconciliationResult["linkedUpdates"];
+}
+
+/**
+ * Riconcilia SOLO il delta incrementale di eventi cambiati/cancellati da Google Calendar:
+ * - Usa gli stessi matcher CRM (`crm_verified`, `manualOverrides`, telefono, email, doppio cognome).
+ * - Per gli eventi `status === "cancelled"`, NON cancella mai `clients`, `appointments` storici né `quotes` commerciali/pagate.
+ */
+export function reconcileIncrementalGCalDelta(params: {
+  changedItems: GoogleCalendarApiEvent[];
+  existingEventsByGcalId: Map<string, GoogleCalendarEvent>;
+  existingQuotesByKey: Map<string, any>;
+  candidateClients: any[];
+  paidQuoteIdsForDeleted: Set<string>;
+  manualOverrides?: Record<string, ManualEventOverride>;
+  syncLinks?: Record<string, GCalSyncLink>;
+  anomalies?: GCalSyncAnomaly[];
+  now?: Date;
+}): IncrementalDeltaResult {
+  const now = params.now || new Date();
+  const nowIso = now.toISOString();
+  const todayIso = nowIso.slice(0, 10);
+
+  const initialEvents = Array.from(params.existingEventsByGcalId.values());
+  const { clientById, matchOrCreateClient, formatClientFullDisplay } = createClientMatcherPool(
+    params.candidateClients || [],
+    initialEvents
+  );
+
+  const syncLinks: Record<string, GCalSyncLink> = { ...(params.syncLinks || {}) };
+  const anomalies: GCalSyncAnomaly[] = Array.isArray(params.anomalies) ? [...params.anomalies] : [];
+  const newAnomalies: GCalSyncAnomaly[] = [];
+  const linkedUpdates: InboundReconciliationResult["linkedUpdates"] = [];
+  const manualOverrides = params.manualOverrides || {};
+
+  const upsertedEventsMap = new Map<string, GoogleCalendarEvent>();
+  const upsertedClientsMap = new Map<string, any>();
+  const deletedGcalIdsSet = new Set<string>();
+  const safePruneQuoteIdsSet = new Set<string>();
+
+  let syncLinksChanged = false;
+  let anomaliesChanged = false;
+
+  const linkByGcalId = new Map<string, { linkKey: string; link: GCalSyncLink }>();
+  for (const [k, v] of Object.entries(syncLinks)) {
+    if (v?.gcalEventId) linkByGcalId.set(String(v.gcalEventId), { linkKey: k, link: v });
+  }
+
+  for (const item of params.changedItems || []) {
+    if (!item?.id) continue;
+    const gid = String(item.id).trim();
+    if (!gid) continue;
+
+    if (item.status === "cancelled") {
+      upsertedEventsMap.delete(gid);
+      deletedGcalIdsSet.add(gid);
+      const prevEv = params.existingEventsByGcalId.get(gid);
+      const linkEntry = linkByGcalId.get(gid);
+      const linkedQuote =
+        (prevEv?.tda_entity_id ? params.existingQuotesByKey.get(String(prevEv.tda_entity_id)) : undefined) ||
+        params.existingQuotesByKey.get(`gcal-ev-${gid}`);
+
+      const isProtectedAppt = prevEv?.event_kind === "appuntamento" || linkEntry?.link.entityType === "appointment";
+      const hasCommercialData = Boolean(
+        linkedQuote &&
+          (Number(linkedQuote.totale_calcolato || linkedQuote.prezzo || 0) > 0 ||
+            Number(linkedQuote.importo_caparra || 0) > 0 ||
+            Number(linkedQuote.importo_secondo_acconto || 0) > 0 ||
+            Boolean(linkedQuote.data_firma) ||
+            (Array.isArray(linkedQuote.items) && linkedQuote.items.length > 0))
+      );
+      const quoteKeyLower = String(linkedQuote?.id || `gcal-ev-${gid}`).toLowerCase();
+      const entityKeyLower = prevEv?.tda_entity_id ? String(prevEv.tda_entity_id).toLowerCase() : "";
+      const hasPaymentOrChild =
+        params.paidQuoteIdsForDeleted.has(quoteKeyLower) ||
+        (entityKeyLower ? params.paidQuoteIdsForDeleted.has(entityKeyLower) : false) ||
+        params.paidQuoteIdsForDeleted.has(`gcal-ev-${gid}`.toLowerCase()) ||
+        params.paidQuoteIdsForDeleted.has(gid.toLowerCase());
+
+      if (!isProtectedAppt) {
+        if (hasCommercialData || hasPaymentOrChild || linkEntry) {
+          const anomalyDate = String(
+            linkEntry?.link.start || prevEv?.start || linkedQuote?.data_evento || ""
+          ).slice(0, 10);
+          if (!anomalyDate || anomalyDate >= todayIso) {
+            const alreadyFlagged = anomalies.some((a) => !a.dismissed && a.gcalEventId === gid);
+            if (!alreadyFlagged) {
+              const anomaly: GCalSyncAnomaly = {
+                id: `anom-${crypto.randomUUID().slice(0, 8)}`,
+                entityType: linkEntry?.link.entityType || "contract",
+                entityId: linkEntry?.link.entityId || String(linkedQuote?.id || `gcal-ev-${gid}`),
+                gcalEventId: gid,
+                calendarId: item.calendarId || linkEntry?.link.calendarId || prevEv?.calendar_id || "primary",
+                summary:
+                  linkEntry?.link.summary || prevEv?.summary || linkedQuote?.gcal_raw_summary || `Evento ${gid}`,
+                eventDate: anomalyDate || undefined,
+                detectedAt: nowIso,
+                reason: "deleted_on_gcal",
+                dismissed: false,
+              };
+              anomalies.push(anomaly);
+              newAnomalies.push(anomaly);
+              anomaliesChanged = true;
+            }
+          }
+        } else if (linkedQuote?.id && String(linkedQuote.id).startsWith("gcal-ev-")) {
+          safePruneQuoteIdsSet.add(String(linkedQuote.id));
+        }
+      }
+      continue;
+    }
+
+    const start = item.start?.dateTime || item.start?.date;
+    if (!start) continue;
+    const end = item.end?.dateTime || item.end?.date || start;
+    const priv = item.extendedProperties?.private;
+
+    if (priv?.tdaSource === "ecosistema-tda" && priv?.tdaEntityId && priv?.tdaEntityType) {
+      const entityType = priv.tdaEntityType as "option" | "contract" | "appointment";
+      const entityId = String(priv.tdaEntityId);
+      const linkKey = `${entityType}:${entityId}`;
+      const existingLink = syncLinks[linkKey];
+
+      const itemSummary = String(item.summary || "").trim();
+      const itemDate = start.slice(0, 10);
+      const oldDate = existingLink?.start ? existingLink.start.slice(0, 10) : "";
+      const wasQuestion = existingLink?.summary ? existingLink.summary.trim().startsWith("?") : false;
+      const isQuestionNow = itemSummary.startsWith("?");
+      const dateChanged = Boolean(oldDate && itemDate && itemDate !== oldDate);
+      const timeChanged = Boolean(
+        entityType === "appointment" && existingLink?.start && existingLink.start.slice(0, 16) !== start.slice(0, 16)
+      );
+      const questionRemoved = wasQuestion && !isQuestionNow;
+
+      if (dateChanged || timeChanged || questionRemoved) {
+        linkedUpdates.push({ entityType, entityId, newStart: start, newSummary: itemSummary, questionRemoved });
+      }
+
+      syncLinks[linkKey] = {
+        entityType,
+        entityId,
+        calendarId: item.calendarId || existingLink?.calendarId || "primary",
+        gcalEventId: gid,
+        lastHash:
+          existingLink?.lastHash ||
+          hashPayload({ summary: itemSummary, start, end, description: item.description }),
+        lastSyncedAt: nowIso,
+        lastGcalUpdated: item.updated || nowIso,
+        summary: itemSummary,
+        start,
+      };
+      syncLinksChanged = true;
+      continue;
+    }
+
+    const parsed = parseGCalEvent({
+      summary: item.summary || "",
+      description: item.description || "",
+      start,
+      end,
+      gcal_id: gid,
+      location: item.location || "",
+      calendarId: item.calendarId,
+      calendarName: item.calendarName,
+      calendarRole: item.calendarRole,
+      attendees: item.attendees,
+      updated: item.updated,
+      etag: item.etag,
+      extendedProperties: item.extendedProperties,
+    });
+
+    const manualOv = resolveManualOverrideForEvent(manualOverrides, parsed, `gcal-ev-${gid}`);
+    if (manualOv?.sottoTipoEvento) {
+      parsed.sotto_tipo_evento = manualOv.sottoTipoEvento;
+      if (manualOv.tipoEvento === "wedding" || /matrimon|wedding/i.test(manualOv.sottoTipoEvento)) {
+        parsed.tipo_evento = "wedding";
+      } else if (parsed.location === "villa_pagodina") {
+        parsed.tipo_evento = "villa_pagodina";
+      } else {
+        parsed.tipo_evento = "privato";
+      }
+    }
+
+    if (parsed.event_kind === "interno") {
+      parsed.client_id = undefined;
+      parsed.client_nome = undefined;
+      parsed.has_incomplete_data = false;
+      upsertedEventsMap.set(gid, parsed);
+      continue;
+    }
+
+    const client = matchOrCreateClient(parsed, manualOv, nowIso);
+    parsed.client_id = client.id;
+    const resolvedClient = clientById.get(String(client.id)) || client;
+    const displayName = formatClientFullDisplay(resolvedClient);
+    parsed.client_nome = displayName;
+    parsed.client_cognome = String(resolvedClient.cognome || "").trim() || undefined;
+    parsed.client_partner = String(resolvedClient.partner || resolvedClient.sposera_nome || "").trim() || undefined;
+    parsed.client_email = String(resolvedClient.email || parsed.client_email || "").trim() || undefined;
+    parsed.client_telefono = String(resolvedClient.telefono || parsed.client_telefono || "").trim() || undefined;
+    const hasContact = Boolean(parsed.client_email || parsed.client_telefono);
+    parsed.has_incomplete_data = isUnknownOrDirtyClientName(displayName) || !hasContact;
+
+    upsertedClientsMap.set(String(resolvedClient.id), resolvedClient);
+    upsertedEventsMap.set(gid, parsed);
+    deletedGcalIdsSet.delete(gid);
+  }
+
+  return {
+    upsertedEvents: Array.from(upsertedEventsMap.values()),
+    upsertedClients: Array.from(upsertedClientsMap.values()),
+    deletedGcalIds: Array.from(deletedGcalIdsSet),
+    safePruneQuoteIds: Array.from(safePruneQuoteIdsSet),
+    syncLinks,
+    anomalies,
+    newAnomalies,
+    syncLinksChanged,
+    anomaliesChanged,
+    linkedUpdates,
+  };
+}
+
+export interface FetchCalendarEventsIncrementalResult {
+  items: GoogleCalendarApiEvent[];
+  nextSyncToken?: string;
+  nextCursorIso?: string;
+  isIncremental: boolean;
+  tokenExpired?: boolean;
+  failed?: boolean;
+}
+
+/**
+ * Fetch intelligente Google Calendar API v3:
+ * - Mode 1 (`syncToken`): scarica SOLO le modifiche/cancellazioni (`showDeleted=true`), vietando `timeMin`/`timeMax`/`orderBy`.
+ * - Mode 2 (`updatedMin`): cursore temporale incrementale di sicurezza.
+ * - Mode 3 (Bootstrap Full): senza `orderBy` così Google rilascia `nextSyncToken` sull'ultima pagina.
+ */
+export async function fetchCalendarEventsIncremental(
   accessToken: string,
   calendar: SelectedCalendarInfo,
-  timeMin: string,
-  timeMax: string
-): Promise<GoogleCalendarApiEvent[] | null> {
+  opts: {
+    syncToken?: string;
+    updatedMin?: string;
+    timeMin: string;
+    timeMax: string;
+    forceFull?: boolean;
+  }
+): Promise<FetchCalendarEventsIncrementalResult> {
+  const useSyncToken = Boolean(!opts.forceFull && opts.syncToken);
+  const useUpdatedMin = Boolean(!opts.forceFull && !useSyncToken && opts.updatedMin);
+  const isIncremental = useSyncToken || useUpdatedMin;
+
   const collected: GoogleCalendarApiEvent[] = [];
   let pageToken: string | undefined = undefined;
+  let nextSyncToken: string | undefined = undefined;
+  const startedAtIso = new Date().toISOString();
+  const maxPages = isIncremental ? 15 : 30;
 
-  for (let page = 0; page < 5; page++) {
+  let safeUpdatedMinIso: string | undefined;
+  if (useUpdatedMin && opts.updatedMin) {
+    const parsedMs = Date.parse(opts.updatedMin);
+    if (!Number.isFinite(parsedMs)) {
+      return {
+        items: [],
+        isIncremental: false,
+        tokenExpired: true,
+        failed: true,
+      };
+    }
+    safeUpdatedMinIso = new Date(Math.max(0, parsedMs - 120_000)).toISOString();
+  }
+
+  let reachedEndCleanly = false;
+  for (let page = 0; page < maxPages; page++) {
     const url = new URL(
       `${GOOGLE_CALENDAR_API_BASE}/calendars/${encodeURIComponent(calendar.id)}/events`
     );
-    url.searchParams.set("singleEvents", "true");
-    url.searchParams.set("orderBy", "startTime");
     url.searchParams.set("maxResults", "2500");
-    url.searchParams.set("timeMin", timeMin);
-    url.searchParams.set("timeMax", timeMax);
+
+    if (useSyncToken && opts.syncToken) {
+      url.searchParams.set("syncToken", opts.syncToken);
+      url.searchParams.set("showDeleted", "true");
+    } else if (safeUpdatedMinIso) {
+      url.searchParams.set("singleEvents", "true");
+      url.searchParams.set("showDeleted", "true");
+      url.searchParams.set("updatedMin", safeUpdatedMinIso);
+    } else {
+      // Bootstrap: `singleEvents=true` senza `orderBy`, così Google restituisce `nextSyncToken` sull'ultima pagina
+      url.searchParams.set("singleEvents", "true");
+      url.searchParams.set("showDeleted", "false");
+      url.searchParams.set("timeMin", opts.timeMin);
+      url.searchParams.set("timeMax", opts.timeMax);
+    }
     if (pageToken) url.searchParams.set("pageToken", pageToken);
 
     const res = await fetch(url.toString(), {
@@ -1080,20 +1391,37 @@ async function fetchCalendarEventsWindow(
       cache: "no-store",
     });
 
+    if (res.status === 410 && useSyncToken) {
+      logActivity({
+        level: "WARN",
+        category: "EVENTI",
+        actor: "Google Calendar Sync",
+        action: "GCAL_SYNC_TOKEN_EXPIRED",
+        message: `Sync token Google scaduto per ${calendar.summary}: rieseguo bootstrap completo`,
+        metadata: { calendarId: calendar.id },
+      });
+      return { items: [], isIncremental: false, tokenExpired: true };
+    }
+
     if (!res.ok) {
       logError(
         "EVENTI",
         "Google Calendar Sync",
         "GCAL_API_HTTP_ERRORE",
         new Error(`Google Calendar API HTTP ${res.status} (${calendar.summary})`),
-        { calendarId: calendar.id, calendarName: calendar.summary, status: res.status, page }
+        { calendarId: calendar.id, calendarName: calendar.summary, status: res.status, page, isIncremental }
       );
-      return page === 0 ? null : collected;
+      return {
+        items: collected,
+        isIncremental,
+        failed: true,
+      };
     }
 
     const data = (await res.json()) as {
       items?: GoogleCalendarApiEvent[];
       nextPageToken?: string;
+      nextSyncToken?: string;
     };
     const items = Array.isArray(data.items) ? data.items : [];
     for (const item of items) {
@@ -1104,26 +1432,58 @@ async function fetchCalendarEventsWindow(
         calendarRole: calendar.role,
       });
     }
-    if (!data.nextPageToken) break;
+    if (data.nextSyncToken) {
+      nextSyncToken = data.nextSyncToken;
+    }
+    if (!data.nextPageToken) {
+      reachedEndCleanly = true;
+      break;
+    }
     pageToken = data.nextPageToken;
   }
 
-  return collected;
+  if (!reachedEndCleanly) {
+    logError(
+      "EVENTI",
+      "Google Calendar Sync",
+      "GCAL_API_PAGINATION_TRUNCATED",
+      new Error(`Paginazione troncata oltre ${maxPages} pagine (${calendar.summary})`),
+      { calendarId: calendar.id, maxPages, itemsCollected: collected.length }
+    );
+    return {
+      items: collected,
+      isIncremental,
+      failed: true,
+    };
+  }
+
+  return {
+    items: collected,
+    nextSyncToken,
+    nextCursorIso: startedAtIso,
+    isIncremental,
+  };
 }
 
 /**
  * Sincronizzazione live bidirezionale da tutti i calendari Google collegati (TDA + Villa Pagodina):
- * legge in ingresso, aggiorna anagrafiche CRM e stato cloud cifrato su R2, rileva anomalie.
+ * - Di default usa `syncToken` incrementale (<500ms, scarica solo le voci variate/cancellate).
+ * - I token avanzano SOLO dopo persistenza confermata su Supabase (garanzia zero perdita dati).
+ * - Protetta da lock distribuito anti-race su `gcal_sync_meta`.
  */
 export async function syncGoogleCalendarLive(options?: {
   force?: boolean;
+  fullSync?: boolean;
+  timeMinOverride?: string;
 }): Promise<{
   success: boolean;
+  skipped?: boolean;
+  reason?: string;
+  mode?: "incremental" | "full";
   count?: number;
   anomaliesCount?: number;
   error?: string;
 }> {
-  void options;
   const auth = await getGCalAuthCloud();
 
   if (!auth.connected || !auth.refresh_token) {
@@ -1140,167 +1500,552 @@ export async function syncGoogleCalendarLive(options?: {
     return { success: false, error: "configurazione_oauth_mancante" };
   }
 
+  const lockOwner = `sync-${crypto.randomUUID().slice(0, 8)}`;
+  const acquired = await acquireGCalSyncLock(lockOwner, 45_000).catch(() => false);
+  if (!acquired) {
+    if (options?.force) {
+      await markGCalSyncDirty().catch(() => undefined);
+    }
+    return { success: true, skipped: true, reason: "sync_in_progress" };
+  }
+
   try {
-    const tokenInfo = await getValidGCalAccessToken(auth);
-    if (!tokenInfo) {
-      logError(
-        "EVENTI",
-        "Google Calendar Sync",
-        "GCAL_TOKEN_REFRESH_FALLITO",
-        new Error("Rinnovo token OAuth Google Calendar fallito")
-      );
-      return { success: false, error: "refresh_token_fallito" };
-    }
-
-    let calendars =
-      Array.isArray(auth.selected_calendars) && auth.selected_calendars.length > 0
-        ? auth.selected_calendars
-        : await discoverUserCalendars(tokenInfo.accessToken);
-
-    if (calendars.length === 0) {
-      calendars = [{ id: "primary", summary: "La Terra degli Aranci", role: "tda", primary: true }];
-    }
-
-    const now = new Date();
-    // Finestra 4 anni indietro + 3 anni avanti per importare tutto lo storico clienti nel CRM Club TDA
-    const timeMin = addDaysIso(now, -365 * 4);
-    const timeMax = addDaysIso(now, 365 * 3);
-
-    const allItems: GoogleCalendarApiEvent[] = [];
-    const syncedCalendarIds: string[] = [];
-
-    for (const cal of calendars) {
-      const items = await fetchCalendarEventsWindow(tokenInfo.accessToken, cal, timeMin, timeMax);
-      if (items === null) {
-        if (cal.primary || calendars.length === 1) {
-          logError(
-            "EVENTI",
-            "Google Calendar Sync",
-            "GCAL_DOWNLOAD_EVENTI_FALLITO",
-            new Error(`Download eventi fallito per calendario ${cal.summary}`),
-            { calendarId: cal.id }
-          );
-          return { success: false, error: "download_eventi_fallito" };
-        }
-        continue;
-      }
-      syncedCalendarIds.push(cal.id);
-      allItems.push(...items);
-    }
-
-    const sbManualOverrides = await readManualEventOverridesFromSupabase().catch(() => ({}));
-
-    const outcome = await mutateGCalSyncStateCloud(async (cloudState) => {
-      const store = getStore();
-      const res = reconcileInboundGCalItems({
-        items: allItems,
-        currentState: cloudState,
-        localClients: Array.isArray(store.clients) ? store.clients : [],
-        localQuotes: Array.isArray(store.quotes) ? store.quotes : [],
-        localAppointments: Array.isArray(store.appointments) ? store.appointments : [],
-        syncedCalendarIds,
-        syncWindowMinIso: timeMin,
-        manualOverrides: {
-          ...(cloudState.manualOverrides || {}),
-          ...(sbManualOverrides || {}),
-        },
-        now,
-      });
-
-      // Applica eventuali modifiche rilevate su Google Calendar verso il gestionale (solo inbound)
-      for (const upd of res.linkedUpdates) {
-        if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
-          updateQuoteScheduleLocal(upd.entityId, {
-            data_evento: upd.newStart.slice(0, 10),
-          });
-        } else if (upd.entityType === "appointment" && upd.newStart) {
-          const dataAppuntamento = upd.newStart.slice(0, 10);
-          const orarioAppuntamento = upd.newStart.includes("T") ? upd.newStart.slice(11, 16) : undefined;
-          updateAppointmentLocal(upd.entityId, {
-            dataOra: upd.newStart.slice(0, 16),
-            dataAppuntamento,
-            ...(orarioAppuntamento ? { orarioAppuntamento } : {}),
-          });
-        }
+    for (let pass = 0; pass < 2; pass++) {
+      const currentAuth = pass === 0 ? auth : await getGCalAuthCloud();
+      if (!currentAuth.connected || !currentAuth.refresh_token) {
+        return { success: false, error: "non_connesso" };
       }
 
-      // Scrive la lista clienti aggiornata nello store locale e aggiorna lo state cloud
-      const latestStore = getStore();
-      latestStore.clients = res.mergedClients;
-      saveStore(latestStore);
-
-      cloudState.events = res.nextState.events;
-      cloudState.clients = res.nextState.clients;
-      cloudState.syncLinks = res.nextState.syncLinks;
-      cloudState.anomalies = res.nextState.anomalies;
-      cloudState.syncWindowMinIso = res.nextState.syncWindowMinIso;
-      cloudState.manualOverrides = res.nextState.manualOverrides;
-
-      for (const anomaly of res.newAnomalies) {
+      const tokenInfo = await getValidGCalAccessToken(currentAuth);
+      if (!tokenInfo) {
         logError(
           "EVENTI",
           "Google Calendar Sync",
-          "EVENTO_MANCANTE_SU_GCAL",
-          new Error(`Evento rimosso su Google Calendar: ${anomaly.summary}`),
-          { entityType: anomaly.entityType, entityId: anomaly.entityId, gcalEventId: anomaly.gcalEventId }
+          "GCAL_TOKEN_REFRESH_FALLITO",
+          new Error("Rinnovo token OAuth Google Calendar fallito")
         );
+        return { success: false, error: "refresh_token_fallito" };
       }
 
-      return res;
-    });
+      let calendars =
+        Array.isArray(currentAuth.selected_calendars) && currentAuth.selected_calendars.length > 0
+          ? currentAuth.selected_calendars
+          : await discoverUserCalendars(tokenInfo.accessToken);
 
-    await saveGCalAuthCloud({
-      ...auth,
-      selected_calendars: calendars,
-      access_token: tokenInfo.accessToken,
-      expires_at: tokenInfo.expiresAt,
-      last_synced_at: now.toISOString(),
-    });
+      if (calendars.length === 0) {
+        calendars = [{ id: "primary", summary: "La Terra degli Aranci", role: "tda", primary: true }];
+      }
 
-    invalidateDataCache();
+      const now = new Date();
+      const cursorMeta = await readGCalSyncCursorMetaFromSupabase().catch(() => ({
+        syncTokens: {} as Record<string, string>,
+        syncCursors: {} as Record<string, string>,
+        crystallizedBeforeDate: undefined as string | undefined,
+      }));
+      const existingSyncTokens: Record<string, string> = {
+        ...(currentAuth.sync_tokens || {}),
+        ...(cursorMeta.syncTokens || {}),
+      };
+      const existingSyncCursors: Record<string, string> = {
+        ...(currentAuth.sync_cursors || {}),
+        ...(cursorMeta.syncCursors || {}),
+      };
 
-    const anomaliesCount = (outcome.nextState.anomalies || []).filter((a) => !a.dismissed).length;
-    const nowMs = Date.now();
-    if (options?.force || anomaliesCount > 0 || nowMs - lastGCalSuccessLogAt >= GCAL_SUCCESS_LOG_THROTTLE_MS) {
-      lastGCalSuccessLogAt = nowMs;
-      logActivity({
-        level: anomaliesCount > 0 ? "WARN" : "INFO",
-        category: "EVENTI",
-        actor: "Google Calendar Sync",
-        action: "GCAL_SYNC_COMPLETATA",
-        message: `Sync Google Calendar completata: ${outcome.nativeEventsCount} eventi (${calendars.length} calendari)${anomaliesCount > 0 ? ` · ${anomaliesCount} anomalie` : ""}`,
-        metadata: {
-          eventsCount: outcome.nativeEventsCount,
-          calendars: calendars.map((c) => c.summary),
-          anomaliesCount,
-          forced: Boolean(options?.force),
-        },
+      const crystallizedStart = cursorMeta.crystallizedBeforeDate
+        ? `${cursorMeta.crystallizedBeforeDate}T00:00:00.000Z`
+        : undefined;
+      const timeMin =
+        (pass === 0 ? options?.timeMinOverride : undefined) || crystallizedStart || addDaysIso(now, -365 * 4);
+      const timeMax = addDaysIso(now, 365 * 3);
+
+      const isFirstPassFull = pass === 0 && (Boolean(options?.fullSync) || Boolean(options?.timeMinOverride));
+      const canTryIncremental =
+        !isFirstPassFull &&
+        calendars.every((c) => Boolean(existingSyncTokens[c.id] || existingSyncCursors[c.id]));
+
+      const expiredCalendarIds = new Set<string>();
+
+      if (canTryIncremental) {
+        const nextTokens: Record<string, string> = { ...existingSyncTokens };
+        const nextCursors: Record<string, string> = { ...existingSyncCursors };
+        const changedItems: GoogleCalendarApiEvent[] = [];
+        let needsFullFallback = false;
+
+        for (const cal of calendars) {
+          const res = await fetchCalendarEventsIncremental(tokenInfo.accessToken, cal, {
+            syncToken: existingSyncTokens[cal.id],
+            updatedMin: existingSyncCursors[cal.id],
+            timeMin,
+            timeMax,
+          });
+          if (res.tokenExpired) {
+            delete nextTokens[cal.id];
+            delete nextCursors[cal.id];
+            expiredCalendarIds.add(cal.id);
+            needsFullFallback = true;
+            break;
+          }
+          if (res.failed) {
+            return { success: false, error: `download_delta_fallito (${cal.summary})` };
+          }
+          if (res.nextSyncToken) nextTokens[cal.id] = res.nextSyncToken;
+          if (res.nextCursorIso) nextCursors[cal.id] = res.nextCursorIso;
+          changedItems.push(...res.items);
+        }
+
+        if (!needsFullFallback) {
+          if (changedItems.length === 0) {
+            await Promise.all([
+              saveGCalSyncCursorMetaToSupabase({
+                syncTokens: nextTokens,
+                syncCursors: nextCursors,
+                crystallizedBeforeDate: cursorMeta.crystallizedBeforeDate,
+              }).catch(() => undefined),
+              saveGCalAuthCloud({
+                ...currentAuth,
+                selected_calendars: calendars,
+                access_token: tokenInfo.accessToken,
+                expires_at: tokenInfo.expiresAt,
+                sync_tokens: nextTokens,
+                sync_cursors: nextCursors,
+                last_synced_at: now.toISOString(),
+              }),
+            ]);
+            if (pass === 0 && (await consumeGCalSyncDirty().catch(() => false))) {
+              continue;
+            }
+            return { success: true, mode: "incremental", count: 0, anomaliesCount: 0 };
+          }
+
+          // Delta Sync mirato: carica da Supabase SOLO gli ID/recapiti toccati dalle voci modificate!
+          const gcalIds: string[] = [];
+          const emailSet = new Set<string>();
+          const phoneSet = new Set<string>();
+          const phoneSuffixSet = new Set<string>();
+          const deletedCandidateQuoteIds: string[] = [];
+
+          for (const item of changedItems) {
+            if (!item?.id) continue;
+            const gid = String(item.id).trim();
+            gcalIds.push(gid);
+            if (item.status === "cancelled") {
+              deletedCandidateQuoteIds.push(gid, `gcal-ev-${gid}`);
+              continue;
+            }
+            const smart = parseSmartGCalEvent({
+              summary: item.summary || "",
+              description: item.description || "",
+              start: item.start?.dateTime || item.start?.date,
+              end: item.end?.dateTime || item.end?.date,
+              location: item.location || "",
+              calendarName: item.calendarName,
+              calendarRole: item.calendarRole,
+              attendees: item.attendees,
+            });
+            if (smart.client_email) emailSet.add(smart.client_email.toLowerCase());
+            for (const e of smart.all_emails || []) {
+              if (e) emailSet.add(String(e).toLowerCase());
+            }
+            for (const ph of [smart.client_telefono, ...(smart.all_phones || [])]) {
+              const clean = normalizePhoneNumber(ph);
+              if (clean) {
+                phoneSet.add(clean);
+                if (clean.length >= 7) phoneSuffixSet.add(clean.slice(-7));
+              }
+            }
+          }
+
+          const sbPrimary = isSupabasePrimaryEnabled();
+          let deltaAnomaliesCount = 0;
+
+          if (sbPrimary) {
+            const ctx = await fetchTargetedGCalDeltaContextFromSupabase({
+              gcalIds,
+              clientIds: [],
+              emailCandidates: Array.from(emailSet),
+              phoneCandidates: Array.from(phoneSet),
+              phoneSuffixes: Array.from(phoneSuffixSet),
+              deletedCandidateQuoteIds,
+            });
+
+            const deltaRes = reconcileIncrementalGCalDelta({
+              changedItems,
+              existingEventsByGcalId: ctx.existingEventsByGcalId,
+              existingQuotesByKey: ctx.existingQuotesByKey,
+              candidateClients: ctx.candidateClients,
+              paidQuoteIdsForDeleted: ctx.paidQuoteIdsForDeleted,
+              manualOverrides: ctx.manualOverrides,
+              syncLinks: ctx.syncLinks,
+              anomalies: ctx.anomalies,
+              now,
+            });
+
+            for (const upd of deltaRes.linkedUpdates) {
+              if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
+                updateQuoteScheduleLocal(upd.entityId, { data_evento: upd.newStart.slice(0, 10) });
+              } else if (upd.entityType === "appointment" && upd.newStart) {
+                const dataAppuntamento = upd.newStart.slice(0, 10);
+                const orarioAppuntamento = upd.newStart.includes("T") ? upd.newStart.slice(11, 16) : undefined;
+                updateAppointmentLocal(upd.entityId, {
+                  dataOra: upd.newStart.slice(0, 16),
+                  dataAppuntamento,
+                  ...(orarioAppuntamento ? { orarioAppuntamento } : {}),
+                });
+              }
+            }
+
+            const writeReport = await applyGCalDeltaWritesToSupabase({
+              caps: ctx.caps,
+              upsertedClients: deltaRes.upsertedClients,
+              upsertedEvents: deltaRes.upsertedEvents,
+              existingQuotesByKey: ctx.existingQuotesByKey,
+              existingApptsByKey: ctx.existingApptsByKey,
+              manualOverrides: ctx.manualOverrides,
+              deletedGcalIds: deltaRes.deletedGcalIds,
+              safePruneQuoteIds: deltaRes.safePruneQuoteIds,
+              syncLinks: deltaRes.syncLinks,
+              anomalies: deltaRes.anomalies,
+              syncLinksChanged: deltaRes.syncLinksChanged,
+              anomaliesChanged: deltaRes.anomaliesChanged,
+            });
+
+            if (!writeReport.ok) {
+              logError(
+                "EVENTI",
+                "Google Calendar Sync",
+                "GCAL_DELTA_WRITE_FALLITA",
+                new Error(writeReport.errors.join(" | ") || "Errore scrittura delta su Supabase")
+              );
+              // Garanzia zero perdita dati: NON avanziamo sync_tokens se la scrittura DB fallisce!
+              return {
+                success: false,
+                mode: "incremental",
+                error: writeReport.errors.join(" | ") || "delta_write_failed",
+              };
+            }
+
+            deltaAnomaliesCount = (deltaRes.anomalies || []).filter((a) => !a.dismissed).length;
+
+            await Promise.all([
+              patchGCalStateMirrorLocalAndR2({
+                upsertedEvents: deltaRes.upsertedEvents,
+                upsertedClients: deltaRes.upsertedClients,
+                deletedGcalIds: deltaRes.deletedGcalIds,
+                syncLinks: deltaRes.syncLinks,
+                anomalies: deltaRes.anomalies,
+                syncTokens: nextTokens,
+                syncCursors: nextCursors,
+              }).catch(() => undefined),
+              saveGCalSyncCursorMetaToSupabase({
+                syncTokens: nextTokens,
+                syncCursors: nextCursors,
+                crystallizedBeforeDate: cursorMeta.crystallizedBeforeDate,
+              }).catch(() => undefined),
+            ]);
+          } else {
+            // Modalità R2 / locale offline (usata anche nei fallback senza Supabase)
+            await mutateGCalSyncStateCloud(async (cloudState) => {
+              const store = getStore();
+              const evMap = new Map<string, GoogleCalendarEvent>();
+              for (const ev of cloudState.events || []) {
+                const idKey = String(ev?.gcal_id || ev?.id || "").trim();
+                if (idKey) evMap.set(idKey, ev);
+              }
+              const deltaRes = reconcileIncrementalGCalDelta({
+                changedItems,
+                existingEventsByGcalId: evMap,
+                existingQuotesByKey: new Map(
+                  (store.quotes || []).filter((q: any) => q?.id).map((q: any) => [String(q.id), q])
+                ),
+                candidateClients: [...(store.clients || []), ...(cloudState.clients || [])],
+                paidQuoteIdsForDeleted: new Set<string>(),
+                manualOverrides: cloudState.manualOverrides || {},
+                syncLinks: cloudState.syncLinks || {},
+                anomalies: cloudState.anomalies || [],
+                now,
+              });
+              for (const delId of deltaRes.deletedGcalIds) evMap.delete(delId);
+              for (const upEv of deltaRes.upsertedEvents) {
+                const k = String(upEv.gcal_id || upEv.id || "").trim();
+                if (k) evMap.set(k, upEv);
+              }
+              const cMap = new Map<string, any>();
+              for (const c of cloudState.clients || []) {
+                if (c?.id) cMap.set(String(c.id), c);
+              }
+              for (const c of deltaRes.upsertedClients) {
+                if (c?.id) cMap.set(String(c.id), c);
+              }
+              cloudState.events = Array.from(evMap.values()).sort((a, b) =>
+                String(a.start || "").localeCompare(String(b.start || ""))
+              );
+              cloudState.clients = Array.from(cMap.values());
+              cloudState.syncLinks = deltaRes.syncLinks;
+              cloudState.anomalies = deltaRes.anomalies;
+              cloudState.syncTokens = nextTokens;
+              cloudState.syncCursors = nextCursors;
+              deltaAnomaliesCount = (deltaRes.anomalies || []).filter((a) => !a.dismissed).length;
+            });
+          }
+
+          await saveGCalAuthCloud({
+            ...currentAuth,
+            selected_calendars: calendars,
+            access_token: tokenInfo.accessToken,
+            expires_at: tokenInfo.expiresAt,
+            sync_tokens: nextTokens,
+            sync_cursors: nextCursors,
+            last_synced_at: now.toISOString(),
+          });
+          invalidateDataCache();
+          invalidateGCalProjectionCache();
+
+          logActivity({
+            level: deltaAnomaliesCount > 0 ? "WARN" : "INFO",
+            category: "EVENTI",
+            actor: "Google Calendar Sync",
+            action: "GCAL_SYNC_INCREMENTALE",
+            message: `Sync incrementale completata: ${changedItems.length} variazioni su ${calendars.length} calendari`,
+            metadata: { changedCount: changedItems.length, anomaliesCount: deltaAnomaliesCount },
+          });
+
+          if (pass === 0 && (await consumeGCalSyncDirty().catch(() => false))) {
+            continue;
+          }
+
+          return {
+            success: true,
+            mode: "incremental",
+            count: changedItems.length,
+            anomaliesCount: deltaAnomaliesCount,
+          };
+        }
+      }
+
+      // Mode 3: Bootstrap Full (primo avvio, 410 Gone o `fullSync: true`)
+      const allItems: GoogleCalendarApiEvent[] = [];
+      const syncedCalendarIds: string[] = [];
+      const bootstrapTokens: Record<string, string> = {};
+      const bootstrapCursors: Record<string, string> = {};
+
+      for (const cal of calendars) {
+        if (!expiredCalendarIds.has(cal.id) && existingSyncTokens[cal.id]) {
+          bootstrapTokens[cal.id] = existingSyncTokens[cal.id];
+        }
+        if (!expiredCalendarIds.has(cal.id) && existingSyncCursors[cal.id]) {
+          bootstrapCursors[cal.id] = existingSyncCursors[cal.id];
+        }
+      }
+
+      for (const cal of calendars) {
+        const res = await fetchCalendarEventsIncremental(tokenInfo.accessToken, cal, {
+          timeMin,
+          timeMax,
+          forceFull: true,
+        });
+        if (res.failed) {
+          delete bootstrapTokens[cal.id];
+          delete bootstrapCursors[cal.id];
+          return { success: false, mode: "full", error: `download_eventi_fallito (${cal.summary})` };
+        }
+        syncedCalendarIds.push(cal.id);
+        allItems.push(...res.items);
+        if (res.nextSyncToken) bootstrapTokens[cal.id] = res.nextSyncToken;
+        else delete bootstrapTokens[cal.id];
+        if (res.nextCursorIso) bootstrapCursors[cal.id] = res.nextCursorIso;
+      }
+
+      const sbManualOverrides = await readManualEventOverridesFromSupabase().catch(() => ({}));
+
+      // Scrivi prima i dati senza committare ancora i nuovi sync_tokens/sync_cursors fino a conferma Supabase ACID!
+      const outcomeReport = await mutateGCalSyncStateCloudWithReport(async (cloudState) => {
+        const store = getStore();
+        const res = reconcileInboundGCalItems({
+          items: allItems,
+          currentState: cloudState,
+          localClients: Array.isArray(store.clients) ? store.clients : [],
+          localQuotes: Array.isArray(store.quotes) ? store.quotes : [],
+          localAppointments: Array.isArray(store.appointments) ? store.appointments : [],
+          syncedCalendarIds,
+          syncWindowMinIso: timeMin,
+          manualOverrides: {
+            ...(cloudState.manualOverrides || {}),
+            ...(sbManualOverrides || {}),
+          },
+          now,
+        });
+
+        for (const upd of res.linkedUpdates) {
+          if ((upd.entityType === "option" || upd.entityType === "contract") && upd.newStart) {
+            updateQuoteScheduleLocal(upd.entityId, { data_evento: upd.newStart.slice(0, 10) });
+          } else if (upd.entityType === "appointment" && upd.newStart) {
+            const dataAppuntamento = upd.newStart.slice(0, 10);
+            const orarioAppuntamento = upd.newStart.includes("T") ? upd.newStart.slice(11, 16) : undefined;
+            updateAppointmentLocal(upd.entityId, {
+              dataOra: upd.newStart.slice(0, 16),
+              dataAppuntamento,
+              ...(orarioAppuntamento ? { orarioAppuntamento } : {}),
+            });
+          }
+        }
+
+        const latestStore = getStore();
+        latestStore.clients = res.mergedClients;
+        saveStore(latestStore);
+
+        cloudState.events = res.nextState.events;
+        cloudState.clients = res.nextState.clients;
+        cloudState.syncLinks = res.nextState.syncLinks;
+        cloudState.anomalies = res.nextState.anomalies;
+        cloudState.syncWindowMinIso = res.nextState.syncWindowMinIso;
+        cloudState.manualOverrides = res.nextState.manualOverrides;
+
+        for (const anomaly of res.newAnomalies) {
+          logError(
+            "EVENTI",
+            "Google Calendar Sync",
+            "EVENTO_MANCANTE_SU_GCAL",
+            new Error(`Evento rimosso su Google Calendar: ${anomaly.summary}`),
+            { entityType: anomaly.entityType, entityId: anomaly.entityId, gcalEventId: anomaly.gcalEventId }
+          );
+        }
+
+        return res;
       });
-    }
 
-    return {
-      success: true,
-      count: outcome.nativeEventsCount,
-      anomaliesCount,
-    };
+      if (isSupabasePrimaryEnabled() && !outcomeReport.supabaseOk) {
+        logError(
+          "EVENTI",
+          "Google Calendar Sync",
+          "GCAL_FULL_WRITE_FALLITA",
+          new Error(outcomeReport.supabaseErrors.join(" | ") || "Errore scrittura bootstrap su Supabase")
+        );
+        return {
+          success: false,
+          mode: "full",
+          error: outcomeReport.supabaseErrors.join(" | ") || "persistenza_supabase_fallita",
+        };
+      }
+
+      const outcome = outcomeReport.result;
+      await Promise.all([
+        patchGCalStateMirrorLocalAndR2({
+          upsertedEvents: [],
+          upsertedClients: [],
+          deletedGcalIds: [],
+          syncTokens: bootstrapTokens,
+          syncCursors: bootstrapCursors,
+        }).catch(() => undefined),
+        saveGCalSyncCursorMetaToSupabase({
+          syncTokens: bootstrapTokens,
+          syncCursors: bootstrapCursors,
+          crystallizedBeforeDate: cursorMeta.crystallizedBeforeDate,
+        }).catch(() => undefined),
+        saveGCalAuthCloud({
+          ...currentAuth,
+          selected_calendars: calendars,
+          access_token: tokenInfo.accessToken,
+          expires_at: tokenInfo.expiresAt,
+          sync_tokens: bootstrapTokens,
+          sync_cursors: bootstrapCursors,
+          last_synced_at: now.toISOString(),
+        }),
+      ]);
+
+      invalidateDataCache();
+      invalidateGCalProjectionCache();
+
+      const anomaliesCount = (outcome.nextState.anomalies || []).filter((a) => !a.dismissed).length;
+      const nowMs = Date.now();
+      if (options?.force || anomaliesCount > 0 || nowMs - lastGCalSuccessLogAt >= GCAL_SUCCESS_LOG_THROTTLE_MS) {
+        lastGCalSuccessLogAt = nowMs;
+        logActivity({
+          level: anomaliesCount > 0 ? "WARN" : "INFO",
+          category: "EVENTI",
+          actor: "Google Calendar Sync",
+          action: "GCAL_SYNC_COMPLETATA",
+          message: `Sync Google Calendar completa: ${outcome.nativeEventsCount} eventi (${calendars.length} calendari)${anomaliesCount > 0 ? ` · ${anomaliesCount} anomalie` : ""}`,
+          metadata: {
+            eventsCount: outcome.nativeEventsCount,
+            calendars: calendars.map((c) => c.summary),
+            anomaliesCount,
+            forced: Boolean(options?.force),
+          },
+        });
+      }
+
+      if (pass === 0 && (await consumeGCalSyncDirty().catch(() => false))) {
+        continue;
+      }
+
+      return {
+        success: true,
+        mode: "full",
+        count: outcome.nativeEventsCount,
+        anomaliesCount,
+      };
+    }
+    return { success: false, error: "sync_loop_terminato" };
   } catch (err) {
     logError("EVENTI", "Google Calendar Sync", "GCAL_SYNC_ERRORE", err);
     return {
       success: false,
       error: err instanceof Error ? err.message : "errore_sync_google_calendar",
     };
+  } finally {
+    await releaseGCalSyncLock(lockOwner).catch(() => undefined);
   }
 }
 
-/** Auto-sync intelligente con TTL (default 2 minuti) e timeout protetto per SSR. */
+/** Auto-sync intelligente incrementale (default 90s di stale check). */
 let bgGCalSyncInFlight: Promise<unknown> | null = null;
+
+function launchBackgroundIncrementalSync() {
+  if (!bgGCalSyncInFlight) {
+    bgGCalSyncInFlight = syncGoogleCalendarLive()
+      .catch((err) => {
+        logError("EVENTI", "Google Calendar Sync", "GCAL_BG_SYNC_ERRORE", err);
+        return { success: false };
+      })
+      .finally(() => {
+        bgGCalSyncInFlight = null;
+      });
+  }
+  return bgGCalSyncInFlight;
+}
+
+/**
+ * Trigger ultra-leggero ($0 egress Supabase): controlla solo `getGCalAuthCloud()` su R2
+ * e se sono passati > `maxAgeMs` (90s) avvia la sync incrementale in background con `after()`,
+ * senza MAI rileggere l'intera tabella `gcal_events`.
+ */
+export async function triggerGCalIncrementalSyncIfStale(maxAgeMs: number = 90_000): Promise<{
+  auth: GoogleCalendarAuth;
+  triggered: boolean;
+}> {
+  const auth = await getGCalAuthCloud();
+  if (!auth.connected || !auth.refresh_token) {
+    return { auth, triggered: false };
+  }
+  const lastMs = auth.last_synced_at ? new Date(auth.last_synced_at).getTime() : 0;
+  const stale = !Number.isFinite(lastMs) || Date.now() - lastMs > maxAgeMs;
+  if (stale) {
+    try {
+      after(() => launchBackgroundIncrementalSync());
+    } catch {
+      void launchBackgroundIncrementalSync();
+    }
+    return { auth, triggered: true };
+  }
+  return { auth, triggered: false };
+}
 
 /**
  * Sincronizzazione automatica "stale-while-revalidate": se Google Calendar è connesso
  * e abbiamo già gli eventi salvati in cloud, restituisce subito la vista salvata (<50ms)
  * senza bloccare la navigazione e aggiorna in background se più vecchio di `maxAgeMs`.
  */
-export async function ensureGCalFreshSync(maxAgeMs: number = 10 * 60_000): Promise<{
+export async function ensureGCalFreshSync(maxAgeMs: number = 90_000): Promise<{
   synced: boolean;
   auth: GoogleCalendarAuth;
   state: GCalCloudSyncState;
@@ -1314,34 +2059,19 @@ export async function ensureGCalFreshSync(maxAgeMs: number = 10 * 60_000): Promi
   const stale = !Number.isFinite(lastMs) || Date.now() - lastMs > maxAgeMs;
 
   if (stale) {
-    const startBgSync = () => {
-      if (!bgGCalSyncInFlight) {
-        bgGCalSyncInFlight = syncGoogleCalendarLive()
-          .catch((err) => {
-            logError("EVENTI", "Google Calendar Sync", "GCAL_BG_SYNC_ERRORE", err);
-            return { success: false };
-          })
-          .finally(() => {
-            bgGCalSyncInFlight = null;
-          });
-      }
-      return bgGCalSyncInFlight;
-    };
-
     if (!state.events || state.events.length === 0) {
       await Promise.race([
-        startBgSync(),
+        launchBackgroundIncrementalSync(),
         new Promise((resolve) => setTimeout(resolve, 4000)),
       ]);
       const [freshAuth, freshState] = await Promise.all([getGCalAuthCloud(), getGCalSyncStateCloud()]);
       return { synced: true, auth: freshAuth, state: freshState };
     }
 
-    // Abbiamo già dati reali: aggiorniamo in background con `after()` senza rallentare il click dell'utente
     try {
-      after(() => startBgSync());
+      after(() => launchBackgroundIncrementalSync());
     } catch {
-      void startBgSync();
+      void launchBackgroundIncrementalSync();
     }
   }
 
@@ -1398,6 +2128,15 @@ export async function upsertGCalEntityEvent(params: {
   migrateFromEntityKey?: string;
 }): Promise<{ synced: boolean; skipped?: boolean; readOnlyLocked?: boolean; gcalEventId?: string; error?: string }> {
   try {
+    if (isDemoEntity({ id: params.entityId, summary: params.summary })) {
+      logActivity({
+        category: "EVENTI",
+        actor: "Google Calendar Guard",
+        action: "GCAL_DEMO_ISOLATED",
+        message: `Scrittura outbound bloccata (entità demo isolata): ${params.entityType}:${params.entityId}`,
+      });
+      return { synced: false, skipped: true, readOnlyLocked: true };
+    }
     if (!isGCalWriteEnabled()) {
       logActivity({
         category: "EVENTI",
@@ -1527,6 +2266,9 @@ export async function deleteEntityFromGCal(
   entityId: string
 ): Promise<{ deleted: boolean; skipped?: boolean; readOnlyLocked?: boolean }> {
   try {
+    if (isDemoEntity({ id: entityId })) {
+      return { deleted: false, skipped: true, readOnlyLocked: true };
+    }
     if (!isGCalWriteEnabled()) {
       logActivity({
         category: "EVENTI",

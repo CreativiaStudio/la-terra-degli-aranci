@@ -17,6 +17,7 @@ import type {
 import type { Quote, ServiceTicket } from "@/lib/localDb";
 import { getTurnoTime, checkVenueConflict } from "@/lib/eventStage";
 import type { EventStageInfo } from "@/lib/eventStage";
+import { getEventFreezeStatus, type EventFreezeStatus } from "@/lib/eventWindow";
 import {
   WEDDING_DIARY_SECTIONS,
   computeDiaryProgress,
@@ -55,6 +56,7 @@ interface EventRegiaClientProps {
   conflictQuotes: Array<Partial<Quote>>;
   contractPdfUrl: string | null;
   isSigned: boolean;
+  awaitingDeposit?: boolean;
   hasPendingOption: boolean;
   initialTab: TabKey;
   plannerNoteEntry?: PlannerNoteEntry | null;
@@ -146,6 +148,7 @@ export default function EventRegiaClient({
   conflictQuotes,
   contractPdfUrl,
   isSigned,
+  awaitingDeposit = false,
   hasPendingOption,
   initialTab,
   plannerNoteEntry = null,
@@ -209,6 +212,13 @@ export default function EventRegiaClient({
   const displayPayments = [...payments].sort((a, b) =>
     String(b.data_incasso).localeCompare(String(a.data_incasso))
   );
+  const freezeStatus = useMemo(
+    () => getEventFreezeStatus((quote as any).data_evento, today),
+    [quote, today]
+  );
+  const statementPdfUrl = quote?.id
+    ? `/api/estratto-conto?quoteId=${encodeURIComponent(String(quote.id))}`
+    : null;
 
   const guests = {
     adulti: Number((quote as any).ospiti_adulti ?? (quote as any).numero_ospiti ?? 0) || 0,
@@ -520,8 +530,31 @@ export default function EventRegiaClient({
             >
               {stage.label}
             </span>
-            {isSigned && (
+            {isSigned && !awaitingDeposit && (
               <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#16a34a" }}>✍️ Contratto firmato</span>
+            )}
+            {awaitingDeposit && (
+              <button
+                type="button"
+                onClick={() => {
+                  selectTab("cassa");
+                  setPayOpen(true);
+                }}
+                title="Data fissata su Google Calendar (?) senza acconto registrato: clicca per registrare l'acconto e rimuovere il ?"
+                style={{
+                  background: "#fff7ed",
+                  color: "#9a3412",
+                  border: "1.5px solid #e58c2c",
+                  padding: "0.3rem 0.8rem",
+                  borderRadius: "999px",
+                  fontSize: "0.76rem",
+                  fontWeight: 800,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                ❓ Conferma senza acconto (?) · Registra Acconto
+              </button>
             )}
             {hasPendingOption && (
               <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#d97706" }}>⏳ Opzione / Allegato in attesa</span>
@@ -833,6 +866,27 @@ export default function EventRegiaClient({
               📄 Contratto PDF
             </span>
           )}
+          {statementPdfUrl && (
+            <a
+              href={statementPdfUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                ...actionLinkStyle,
+                background: freezeStatus.isFrozen ? "#fef3c7" : "#f0fdf4",
+                borderColor: freezeStatus.isFrozen ? "#fcd34d" : "#bbf7d0",
+                color: freezeStatus.isFrozen ? "#92400e" : "#166534",
+                fontWeight: 700,
+              }}
+              title={
+                freezeStatus.isFrozen
+                  ? "Estratto Conto Definitivo (servizi congelati a -10 giorni per ordini fornitori)"
+                  : "Estratto Conto Provvisorio (aggiornato dinamicamente con Allegati B e acconti)"
+              }
+            >
+              📊 Estratto Conto PDF ({freezeStatus.isFrozen ? "Definitivo -10gg" : "Provvisorio"})
+            </a>
+          )}
           {isReadOnlyGCalSchedule && gcalEventUrl ? (
             <a
               href={gcalEventUrl}
@@ -927,6 +981,7 @@ export default function EventRegiaClient({
             ledger={ledger}
             bozzaCents={bozzaCents}
             pendingTicketsCount={pendingTicketsCount}
+            freezeStatus={freezeStatus}
             onGoToTickets={() => selectTab("ticket")}
           />
         )}
@@ -935,6 +990,7 @@ export default function EventRegiaClient({
             tickets={tickets}
             quoteId={String(quote.id ?? "")}
             isWedding={isWeddingEvent}
+            freezeStatus={freezeStatus}
             onChanged={() => router.refresh()}
           />
         )}
@@ -1789,6 +1845,7 @@ function ServiziTab({
   ledger,
   bozzaCents,
   pendingTicketsCount,
+  freezeStatus,
   onGoToTickets,
 }: {
   quote: Quote;
@@ -1797,6 +1854,7 @@ function ServiziTab({
   ledger: EventLedger;
   bozzaCents: number;
   pendingTicketsCount: number;
+  freezeStatus: EventFreezeStatus;
   onGoToTickets: () => void;
 }) {
   const scontoCents =
@@ -1804,6 +1862,12 @@ function ServiziTab({
       ? Number((quote as any).sconto_cents)
       : euroToCents((quote as any).sconto_fisso);
   const quoteId = String(quote.id ?? "");
+  const freezeDateIt = freezeStatus.freezeDateIso
+    ? freezeStatus.freezeDateIso.split("-").reverse().join("/")
+    : null;
+  const statementPdfUrl = quoteId
+    ? `/api/estratto-conto?quoteId=${encodeURIComponent(quoteId)}`
+    : null;
 
   return (
     <div>
@@ -1889,15 +1953,44 @@ function ServiziTab({
 
         <Panel title="Gestione Listino & Allegati" icon="🛠️">
           <p style={{ color: "#6a6764", fontSize: "0.88rem", marginTop: 0 }}>
-            Modifica i servizi contrattualizzati, applica sconti o genera l&apos;Allegato B con firma digitale.
+            {freezeStatus.isFrozen
+              ? `🔒 Blocco -10 giorni attivo${freezeDateIt ? ` dal ${freezeDateIt}` : ""}: i servizi sono congelati definitivamente per ordini cucina e fornitori.`
+              : `Modifica i servizi contrattualizzati o genera l'Allegato B con firma digitale${freezeDateIt ? ` (finestra aperta fino al ${freezeDateIt})` : ""}.`}
           </p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
-            <Link href={`/admin/preventivi/${quoteId}/modifica-servizi`} style={actionLinkStyle}>
-              ➕ Aggiungi Servizio dal Listino
-            </Link>
-            <Link href={`/admin/preventivi/${quoteId}/modifica-servizi`} style={actionLinkStyle}>
-              📄 Genera Allegato B
-            </Link>
+            {!freezeStatus.isFrozen ? (
+              <>
+                <Link href={`/admin/preventivi/${quoteId}/modifica-servizi`} style={actionLinkStyle}>
+                  ➕ Aggiungi Servizio dal Listino
+                </Link>
+                <Link href={`/admin/preventivi/${quoteId}/modifica-servizi`} style={actionLinkStyle}>
+                  📄 Genera Allegato B
+                </Link>
+              </>
+            ) : (
+              <span
+                style={{ ...actionLinkStyle, opacity: 0.55, cursor: "not-allowed", background: "#fef3c7", borderColor: "#fcd34d", color: "#92400e" }}
+                title="Modifiche servizi bloccate a meno di 10 giorni dall'evento"
+              >
+                🔒 Modifiche Congelate (-10gg)
+              </span>
+            )}
+            {statementPdfUrl && (
+              <a
+                href={statementPdfUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  ...actionLinkStyle,
+                  background: "#1e1b18",
+                  borderColor: "#1e1b18",
+                  color: "#ffffff",
+                  fontWeight: 700,
+                }}
+              >
+                📊 Estratto Conto PDF
+              </a>
+            )}
           </div>
         </Panel>
       </div>
@@ -1921,11 +2014,13 @@ function TicketTab({
   tickets,
   quoteId,
   isWedding,
+  freezeStatus,
   onChanged,
 }: {
   tickets: ServiceTicket[];
   quoteId: string;
   isWedding: boolean;
+  freezeStatus: EventFreezeStatus;
   onChanged: () => void;
 }) {
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -2175,18 +2270,33 @@ function TicketTab({
             )}
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", marginTop: "1.2rem" }}>
-              <Link
-                href={`/admin/preventivi/${quoteId}/modifica-servizi?ticketId=${ticket.id}`}
-                style={{
-                  ...actionLinkStyle,
-                  border: "1px solid #e58c2c",
-                  background: "linear-gradient(90deg, #e58c2c 0%, #d47b1e 100%)",
-                  color: "#fff",
-                  fontWeight: 700,
-                }}
-              >
-                ⚡ Approva &amp; Genera Allegato B
-              </Link>
+              {isPending && !freezeStatus.isFrozen ? (
+                <Link
+                  href={`/admin/preventivi/${quoteId}/modifica-servizi?ticketId=${ticket.id}`}
+                  style={{
+                    ...actionLinkStyle,
+                    border: "1px solid #e58c2c",
+                    background: "linear-gradient(90deg, #e58c2c 0%, #d47b1e 100%)",
+                    color: "#fff",
+                    fontWeight: 700,
+                  }}
+                >
+                  ⚡ Approva &amp; Genera Allegato B
+                </Link>
+              ) : isPending && freezeStatus.isFrozen ? (
+                <span
+                  style={{
+                    ...actionLinkStyle,
+                    background: "#fef3c7",
+                    borderColor: "#fcd34d",
+                    color: "#92400e",
+                    cursor: "not-allowed",
+                  }}
+                  title="A meno di 10 giorni dall'evento i servizi sono congelati: non è più possibile emettere Allegato B"
+                >
+                  🔒 Servizi Congelati (-10gg)
+                </span>
+              ) : null}
               {ticket.status === "nuovo" && (
                 <ActionButton disabled={busy} onClick={() => applyStatus(ticket, "in_valutazione")}>
                   🕓 {rowBusy ? "Salvataggio…" : "Segna In Valutazione"}

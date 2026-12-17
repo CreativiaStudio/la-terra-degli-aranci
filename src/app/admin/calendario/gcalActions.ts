@@ -15,20 +15,25 @@ import {
   clearGCalAuthCloud,
   getGCalSyncStateCloud,
   mutateGCalSyncStateCloud,
+  patchGCalStateMirrorLocalAndR2,
 } from "@/lib/gcalCloudStore";
 import { getStore, saveGoogleCalendarEventsLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 import { invalidateGCalProjectionCache } from "@/lib/gcalProjection";
 import {
+  getGCalEventByIdFromSupabase,
+  isSupabasePrimaryEnabled,
   readManualEventOverridesFromSupabase,
+  readMetaPayloadFromSupabase,
   saveManualEventOverridesToSupabase,
   updateGCalEventFieldsInSupabase,
   upsertClientsToSupabase,
+  writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
 
-export async function syncGCalLiveAction() {
-  const result = await syncGoogleCalendarLive({ force: true });
+export async function syncGCalLiveAction(options?: { fullSync?: boolean }) {
+  const result = await syncGoogleCalendarLive({ force: true, fullSync: Boolean(options?.fullSync) });
   if (!result.success) {
     logError("EVENTI", "Direzione Roberto", "GCAL_SYNC_MANUALE_ERRORE", new Error(result.error || "Sync manuale fallita"));
   }
@@ -77,13 +82,27 @@ export async function associateGCalAction(
     note?: string;
   }
 ) {
-  await hydrateStoreFromCloud().catch(() => undefined);
+  const sbPrimary = isSupabasePrimaryEnabled();
+  await hydrateStoreFromCloud({ scopes: sbPrimary ? ["r2"] : undefined }).catch(() => undefined);
   let result = associateGCalEventToClient(eventId, clientData);
   if (!result.success) {
-    const cloudState = await getGCalSyncStateCloud().catch(() => null);
-    if (cloudState?.events?.length) {
-      saveGoogleCalendarEventsLocal(cloudState.events);
-      result = associateGCalEventToClient(eventId, clientData);
+    if (sbPrimary) {
+      const singleEv = await getGCalEventByIdFromSupabase(eventId).catch(() => null);
+      if (singleEv) {
+        const existingLocal = getOrSeedGCalEvents();
+        saveGoogleCalendarEventsLocal([
+          ...existingLocal.filter((e) => e.id !== singleEv.id && e.gcal_id !== singleEv.gcal_id),
+          singleEv,
+        ]);
+        result = associateGCalEventToClient(eventId, clientData);
+      }
+    }
+    if (!result.success) {
+      const cloudState = await getGCalSyncStateCloud().catch(() => null);
+      if (cloudState?.events?.length) {
+        saveGoogleCalendarEventsLocal(cloudState.events);
+        result = associateGCalEventToClient(eventId, clientData);
+      }
     }
   }
   if (result.success && result.event) {
@@ -93,62 +112,69 @@ export async function associateGCalAction(
     const gid = String(result.event.gcal_id || eventId || "").replace(/^gcal-(?:ev-)?/i, "");
     const overrideKey = gid ? `gcal-ev-${gid}` : eventId;
 
-    await mutateGCalSyncStateCloud((state) => {
-      const idx = state.events.findIndex(
-        (e) =>
-          e.id === eventId ||
-          e.gcal_id === eventId ||
-          e.gcal_id === gid ||
-          e.id === result.event?.id
-      );
-      if (idx >= 0) {
-        state.events[idx] = result.event!;
-      } else {
-        state.events.push(result.event!);
-      }
+    if (sbPrimary) {
       if (matchedClient) {
-        const cIdx = state.clients.findIndex((c) => c?.id === matchedClient.id);
-        if (cIdx >= 0) state.clients[cIdx] = { ...state.clients[cIdx], ...matchedClient };
-        else state.clients.push(matchedClient);
+        await upsertClientsToSupabase([matchedClient]).catch(() => undefined);
       }
-      if (result.clientId) {
-        state.manualOverrides = {
-          ...(state.manualOverrides || {}),
-          [overrideKey]: {
-            ...(state.manualOverrides?.[overrideKey] || {}),
-            entityId: overrideKey,
-            gcalId: gid || undefined,
-            clientId: result.clientId,
-            updatedAt: new Date().toISOString(),
-            updatedBy: "Direzione TDA (Associa Calendario)",
-          },
+      if (gid && result.clientId) {
+        await updateGCalEventFieldsInSupabase(gid, {
+          client_id: result.clientId,
+          client_nome: result.event.client_nome,
+          client_cognome: result.event.client_cognome || null,
+          client_email: result.event.client_email || null,
+          client_telefono: result.event.client_telefono || null,
+          has_incomplete_data: false,
+        }).catch(() => undefined);
+
+        const sbOverrides = (await readManualEventOverridesFromSupabase().catch(() => null)) || {};
+        sbOverrides[overrideKey] = {
+          ...(sbOverrides[overrideKey] || {}),
+          entityId: overrideKey,
+          gcalId: gid,
+          clientId: result.clientId,
+          updatedAt: new Date().toISOString(),
+          updatedBy: "Direzione TDA (Associa Calendario)",
         };
+        await saveManualEventOverridesToSupabase(sbOverrides).catch(() => undefined);
       }
-    }).catch(() => undefined);
-
-    if (matchedClient) {
-      await upsertClientsToSupabase([matchedClient]).catch(() => undefined);
-    }
-    if (gid && result.clientId) {
-      await updateGCalEventFieldsInSupabase(gid, {
-        client_id: result.clientId,
-        client_nome: result.event.client_nome,
-        client_cognome: result.event.client_cognome || null,
-        client_email: result.event.client_email || null,
-        client_telefono: result.event.client_telefono || null,
-        has_incomplete_data: false,
+      await patchGCalStateMirrorLocalAndR2({
+        upsertedEvents: [result.event],
+        upsertedClients: matchedClient ? [matchedClient] : [],
+        deletedGcalIds: [],
       }).catch(() => undefined);
-
-      const sbOverrides = (await readManualEventOverridesFromSupabase().catch(() => null)) || {};
-      sbOverrides[overrideKey] = {
-        ...(sbOverrides[overrideKey] || {}),
-        entityId: overrideKey,
-        gcalId: gid,
-        clientId: result.clientId,
-        updatedAt: new Date().toISOString(),
-        updatedBy: "Direzione TDA (Associa Calendario)",
-      };
-      await saveManualEventOverridesToSupabase(sbOverrides).catch(() => undefined);
+    } else {
+      await mutateGCalSyncStateCloud((state) => {
+        const idx = state.events.findIndex(
+          (e) =>
+            e.id === eventId ||
+            e.gcal_id === eventId ||
+            e.gcal_id === gid ||
+            e.id === result.event?.id
+        );
+        if (idx >= 0) {
+          state.events[idx] = result.event!;
+        } else {
+          state.events.push(result.event!);
+        }
+        if (matchedClient) {
+          const cIdx = state.clients.findIndex((c) => c?.id === matchedClient.id);
+          if (cIdx >= 0) state.clients[cIdx] = { ...state.clients[cIdx], ...matchedClient };
+          else state.clients.push(matchedClient);
+        }
+        if (result.clientId) {
+          state.manualOverrides = {
+            ...(state.manualOverrides || {}),
+            [overrideKey]: {
+              ...(state.manualOverrides?.[overrideKey] || {}),
+              entityId: overrideKey,
+              gcalId: gid || undefined,
+              clientId: result.clientId,
+              updatedAt: new Date().toISOString(),
+              updatedBy: "Direzione TDA (Associa Calendario)",
+            },
+          };
+        }
+      }).catch(() => undefined);
     }
 
     invalidateDataCache();
@@ -189,11 +215,23 @@ export async function deleteGCalEventAction(eventId: string) {
 }
 
 export async function dismissGCalAnomalyAction(anomalyId: string) {
-  await mutateGCalSyncStateCloud((state) => {
-    state.anomalies = (state.anomalies || []).map((a) =>
-      a.id === anomalyId ? { ...a, dismissed: true } : a
-    );
-  });
+  if (isSupabasePrimaryEnabled()) {
+    const existing = (await readMetaPayloadFromSupabase<any[]>("anomalies").catch(() => null)) || [];
+    const nextAnomalies = existing.map((a) => (a?.id === anomalyId ? { ...a, dismissed: true } : a));
+    await writeMetaPayloadToSupabase("anomalies", nextAnomalies).catch(() => undefined);
+    await patchGCalStateMirrorLocalAndR2({
+      upsertedEvents: [],
+      upsertedClients: [],
+      deletedGcalIds: [],
+      anomalies: nextAnomalies,
+    }).catch(() => undefined);
+  } else {
+    await mutateGCalSyncStateCloud((state) => {
+      state.anomalies = (state.anomalies || []).map((a) =>
+        a.id === anomalyId ? { ...a, dismissed: true } : a
+      );
+    });
+  }
   revalidatePath("/admin/calendario");
   return { success: true };
 }

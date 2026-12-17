@@ -21,6 +21,7 @@ import { logActivity, logError } from "@/lib/blackbox";
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { getMergedRealAppointments } from "@/lib/gcalProjection";
 import { getStore, saveStore } from "@/lib/localDb";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 
 export interface LeadVisitData {
   nome: string;
@@ -60,29 +61,31 @@ export async function saveLeadVisitSheet(data: LeadVisitData): Promise<SaveLeadR
       note: data.note,
     });
 
-    // Prova sincronizzazione asincrona su Supabase se configurato
-    try {
-      const { getServiceSupabase } = await import("@/lib/supabase");
-      const supabase = getServiceSupabase();
-      await supabase.from("clients").insert({
-        id: client.id,
-        nome: client.nome,
-        cognome: client.cognome,
-        email: client.email,
-        telefono: client.telefono,
-        provenienza: client.provenienza,
-      });
-      await supabase.from("quotes").insert({
-        id: quoteId,
-        client_id: client.id,
-        tipo_evento: quote.tipo_evento,
-        data_evento: quote.data_evento,
-        numero_ospiti: quote.numero_ospiti,
-        status: "bozza_visita",
-        source: "tablet_segreteria",
-      });
-    } catch {
-      // Ignora silenziosamente: fallback locale completato con successo
+    // Prova sincronizzazione asincrona su Supabase se configurato (mai su entità demo)
+    if (!isDemoEntity(client) && !isDemoEntity(quote)) {
+      try {
+        const { getServiceSupabase } = await import("@/lib/supabase");
+        const supabase = getServiceSupabase();
+        await supabase.from("clients").insert({
+          id: client.id,
+          nome: client.nome,
+          cognome: client.cognome,
+          email: client.email,
+          telefono: client.telefono,
+          provenienza: client.provenienza,
+        });
+        await supabase.from("quotes").insert({
+          id: quoteId,
+          client_id: client.id,
+          tipo_evento: quote.tipo_evento,
+          data_evento: quote.data_evento,
+          numero_ospiti: quote.numero_ospiti,
+          status: "bozza_visita",
+          source: "tablet_segreteria",
+        });
+      } catch {
+        // Ignora silenziosamente: fallback locale completato con successo
+      }
     }
 
     const sposi = `${String(data.nome || "").trim()} ${String(data.cognome || "").trim()}`.trim();
@@ -258,7 +261,8 @@ export async function saveAppointmentPreferencesAction(
       },
     });
 
-    await persistStoreToCloud();
+    const isDemoTarget = isDemoEntity(appointment) || isDemoEntity(client);
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoTarget });
     revalidatePath("/segreteria");
     revalidatePath("/admin");
     revalidatePath("/planner");
