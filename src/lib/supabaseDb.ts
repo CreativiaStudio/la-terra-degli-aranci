@@ -2484,6 +2484,7 @@ export async function searchClientsFromSupabase(
     .slice(0, 4);
 
   let qBuilder = supabase.from("clients").select(cCols);
+  let secondaryPhoneQuery: Promise<any> | null = null;
   if (tokens.length > 0) {
     // Applica filtro sul primo token per restringere su Postgres; raffina tutti i token in RAM su massimo 200 righe.
     const tok = tokens[0];
@@ -2497,6 +2498,25 @@ export async function searchClientsFromSupabase(
       ...(caps.hasClientsExtended ? [`codice_cliente.ilike.%${tok}%`] : []),
     ].join(",");
     qBuilder = qBuilder.or(orFilter).limit(200);
+
+    if (caps.hasClientsExtended) {
+      const phoneOverlapVariants = Array.from(
+        new Set(
+          tokens.flatMap((t) => {
+            const d = t.replace(/\D/g, "");
+            if (d.length < 6) return [];
+            const tail10 = d.length >= 10 ? d.slice(-10) : d;
+            return [t, d, tail10, tail10.length === 10 ? `+39${tail10}` : "", tail10.length === 10 ? `39${tail10}` : ""].filter(Boolean);
+          })
+        )
+      );
+      if (phoneOverlapVariants.length > 0) {
+        const secQb: any = supabase.from("clients").select(cCols);
+        if (typeof secQb?.overlaps === "function") {
+          secondaryPhoneQuery = secQb.overlaps("telefoni_secondari", phoneOverlapVariants).limit(60);
+        }
+      }
+    }
   } else {
     qBuilder = qBuilder
       .order("crm_verified", { ascending: false })
@@ -2504,9 +2524,19 @@ export async function searchClientsFromSupabase(
       .limit(Math.max(limit * 3, 60));
   }
 
-  const { data, error } = await qBuilder;
+  const [{ data, error }, secRes] = await Promise.all([
+    qBuilder,
+    secondaryPhoneQuery ? Promise.resolve(secondaryPhoneQuery).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+  ]);
   if (error || !Array.isArray(data)) return null;
-  const clients = data.map(mapSupabaseRowToClient);
+  const mergedRowsMap = new Map<string, any>();
+  for (const r of data) {
+    if (r?.id) mergedRowsMap.set(String(r.id), r);
+  }
+  for (const r of (secRes as any)?.data || []) {
+    if (r?.id && !mergedRowsMap.has(String(r.id))) mergedRowsMap.set(String(r.id), r);
+  }
+  const clients = Array.from(mergedRowsMap.values()).map(mapSupabaseRowToClient);
 
   const eventsCountByClient = new Map<string, number>();
   const matchedIds = clients.map((c) => String(c.id || "").trim()).filter(Boolean);
@@ -2749,6 +2779,35 @@ export async function fetchTargetedGCalDeltaContextFromSupabase(params: {
     }
     if (allPhones.length > 0) {
       clientLookups.push(supabase.from("clients").select(cCols).in("telefono", allPhones));
+    }
+    if (caps.hasClientsExtended && allPhones.length > 0) {
+      const phoneOverlapVariants = Array.from(
+        new Set(
+          allPhones.flatMap((p) => {
+            const d = p.replace(/\D/g, "");
+            const tail10 = d.length >= 10 ? d.slice(-10) : d;
+            return [
+              p,
+              d,
+              tail10,
+              tail10.length === 10 ? `+39${tail10}` : "",
+              tail10.length === 10 ? `39${tail10}` : "",
+            ].filter(Boolean);
+          })
+        )
+      );
+      if (phoneOverlapVariants.length > 0) {
+        const secPhoneQb: any = supabase.from("clients").select(cCols);
+        if (typeof secPhoneQb?.overlaps === "function") {
+          clientLookups.push(secPhoneQb.overlaps("telefoni_secondari", phoneOverlapVariants));
+        }
+      }
+    }
+    if (caps.hasClientsExtended && allEmails.length > 0) {
+      const secEmailQb: any = supabase.from("clients").select(cCols);
+      if (typeof secEmailQb?.overlaps === "function") {
+        clientLookups.push(secEmailQb.overlaps("email_secondarie", allEmails));
+      }
     }
     if (suffixes.length > 0) {
       const orClauses = suffixes.slice(0, 12).map((suf) => `telefono.ilike.%${suf}%`).join(",");

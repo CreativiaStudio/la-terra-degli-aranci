@@ -61,6 +61,12 @@ import {
   parseSmartGCalEvent,
   splitCleanClientName,
 } from "./gcalSmartParser";
+import {
+  detectClientTipoFromGCal,
+  mergeCoContactIdentity,
+  mergeUniqueEmails,
+  mergeUniquePhones,
+} from "./clientIdentityMerge";
 
 export type LocationKey = "tutte" | "laterradegliaranci" | "villa_pagodina" | "sala_bianca" | "sala_tufo";
 export type CalendarRole = "tda" | "villa_pagodina" | "other";
@@ -747,6 +753,8 @@ function createClientMatcherPool(initialClients: any[], initialEvents?: GoogleCa
 
     if (!client) {
       const isAnonIsolated = parsedQuality === 0 && eventPhones.length === 0 && eventEmails.length === 0;
+      const initPhones = mergeUniquePhones(parsed.client_telefono, [], parsed.all_phones);
+      const initEmails = mergeUniqueEmails(parsed.client_email, [], parsed.all_emails);
       client = {
         id: isAnonIsolated
           ? `gcal-client-anon-${parsed.gcal_id || crypto.randomUUID().slice(0, 8)}`
@@ -754,10 +762,11 @@ function createClientMatcherPool(initialClients: any[], initialEvents?: GoogleCa
         nome: splitParsed.nome || DEFAULT_UNKNOWN_CLIENT_NAME,
         cognome: splitParsed.cognome || "",
         ...(splitParsed.partner ? { partner: splitParsed.partner, sposera_nome: splitParsed.partner } : {}),
-        email: String(parsed.client_email || "").trim(),
-        telefono: String(parsed.client_telefono || "").trim(),
-        ...(eventPhones.length > 1 ? { telefoni_secondari: eventPhones.slice(1) } : {}),
-        ...(eventEmails.length > 1 ? { email_secondarie: eventEmails.slice(1) } : {}),
+        tipo_cliente: detectClientTipoFromGCal(parsed.summary, parsed.description),
+        email: initEmails.email || String(parsed.client_email || "").trim(),
+        telefono: initPhones.telefono || String(parsed.client_telefono || "").trim(),
+        ...(initPhones.telefoni_secondari.length > 0 ? { telefoni_secondari: initPhones.telefoni_secondari } : {}),
+        ...(initEmails.email_secondarie.length > 0 ? { email_secondarie: initEmails.email_secondarie } : {}),
         name_quality: parsedQuality,
         ...(parsedQuality === 0 ? { needs_review: true } : {}),
         provenienza: `Google Calendar (${parsed.calendar_name || "Segreteria"})`,
@@ -769,56 +778,45 @@ function createClientMatcherPool(initialClients: any[], initialEvents?: GoogleCa
       clientPool.push(client);
       indexClient(client);
     } else {
-      if (!client.email && parsed.client_email) client.email = parsed.client_email;
-      if (!client.telefono && parsed.client_telefono) client.telefono = parsed.client_telefono;
-
-      const existingSecondaryPhones = new Set<string>(
-        Array.isArray(client.telefoni_secondari) ? client.telefoni_secondari : []
+      const mergedPhones = mergeUniquePhones(
+        client.telefono,
+        client.telefoni_secondari,
+        [parsed.client_telefono, ...(parsed.all_phones || [])]
       );
-      const mainClientPhone = normalizePhoneNumber(client.telefono);
-      for (const p of eventPhones) {
-        if (p && p !== mainClientPhone) existingSecondaryPhones.add(p);
-      }
-      if (existingSecondaryPhones.size > 0) {
-        client.telefoni_secondari = Array.from(existingSecondaryPhones);
+      if (mergedPhones.telefono) client.telefono = mergedPhones.telefono;
+      if (mergedPhones.telefoni_secondari.length > 0) {
+        client.telefoni_secondari = mergedPhones.telefoni_secondari;
       }
 
-      const existingSecondaryEmails = new Set<string>(
-        Array.isArray(client.email_secondarie) ? client.email_secondarie : []
+      const mergedEmails = mergeUniqueEmails(
+        client.email,
+        client.email_secondarie,
+        [parsed.client_email, ...(parsed.all_emails || [])]
       );
-      const mainClientEmail = String(client.email || "").trim().toLowerCase();
-      for (const e of eventEmails) {
-        if (e && e !== mainClientEmail) existingSecondaryEmails.add(e);
-      }
-      if (existingSecondaryEmails.size > 0) {
-        client.email_secondarie = Array.from(existingSecondaryEmails);
+      if (mergedEmails.email) client.email = mergedEmails.email;
+      if (mergedEmails.email_secondarie.length > 0) {
+        client.email_secondarie = mergedEmails.email_secondarie;
       }
 
-      const currentQuality = getClientEffectiveNameQuality(client);
-      if (!client.crm_verified) {
-        if (parsedQuality > currentQuality) {
-          client.nome = splitParsed.nome;
-          client.cognome = splitParsed.cognome;
-          if (splitParsed.partner) {
-            client.partner = splitParsed.partner;
-            client.sposera_nome = splitParsed.partner;
-          }
-          client.name_quality = parsedQuality;
-          if (parsedQuality > 0) delete client.needs_review;
-        } else if (parsedQuality >= 50) {
-          if (!client.cognome && splitParsed.cognome) {
-            if (splitParsed.nome && !isUnknownOrDirtyClientName(splitParsed.nome)) {
-              client.nome = splitParsed.nome;
-            }
-            client.cognome = splitParsed.cognome;
-            client.name_quality = Math.max(currentQuality, parsedQuality);
-          }
-          if (!client.partner && !client.sposera_nome && splitParsed.partner) {
-            client.partner = splitParsed.partner;
-            client.sposera_nome = splitParsed.partner;
-            client.name_quality = Math.max(Number(client.name_quality || currentQuality), parsedQuality);
-          }
+      if (!client.crm_verified && detectClientTipoFromGCal(parsed.summary, parsed.description) === "azienda") {
+        client.tipo_cliente = "azienda";
+      }
+
+      const mergedIdentity = mergeCoContactIdentity(client, {
+        nome: splitParsed.nome,
+        cognome: splitParsed.cognome,
+        partner: splitParsed.partner,
+        nameQuality: parsedQuality,
+      });
+      if (mergedIdentity.changed) {
+        client.nome = mergedIdentity.nome;
+        client.cognome = mergedIdentity.cognome;
+        if (mergedIdentity.partner) {
+          client.partner = mergedIdentity.partner;
+          client.sposera_nome = mergedIdentity.partner;
         }
+        client.name_quality = mergedIdentity.nameQuality;
+        if (mergedIdentity.nameQuality > 0) delete client.needs_review;
       }
 
       client.tags = updateClientTagsForEvent(client.tags, parsed);
@@ -1007,9 +1005,21 @@ export function reconcileInboundGCalItems(params: {
     ev.client_nome = displayName;
     ev.client_cognome = String(resolvedClient.cognome || "").trim() || undefined;
     ev.client_partner = String(resolvedClient.partner || resolvedClient.sposera_nome || "").trim() || undefined;
-    ev.client_email = String(resolvedClient.email || ev.client_email || "").trim() || undefined;
-    ev.client_telefono = String(resolvedClient.telefono || ev.client_telefono || "").trim() || undefined;
-    const hasContact = Boolean(ev.client_email || ev.client_telefono);
+    const syncedEmails = mergeUniqueEmails(
+      resolvedClient.email,
+      resolvedClient.email_secondarie,
+      [ev.client_email, ...(ev.all_emails || [])]
+    );
+    const syncedPhones = mergeUniquePhones(
+      resolvedClient.telefono,
+      resolvedClient.telefoni_secondari,
+      [ev.client_telefono, ...(ev.all_phones || [])]
+    );
+    ev.client_email = syncedEmails.email || String(ev.client_email || "").trim() || undefined;
+    ev.all_emails = syncedEmails.all_emails;
+    ev.client_telefono = syncedPhones.telefono || String(ev.client_telefono || "").trim() || undefined;
+    ev.all_phones = syncedPhones.all_phones;
+    const hasContact = Boolean(ev.client_email || ev.client_telefono || ev.all_phones.length > 0);
     ev.has_incomplete_data = isUnknownOrDirtyClientName(displayName) || !hasContact;
   }
 
@@ -1294,9 +1304,21 @@ export function reconcileIncrementalGCalDelta(params: {
     parsed.client_nome = displayName;
     parsed.client_cognome = String(resolvedClient.cognome || "").trim() || undefined;
     parsed.client_partner = String(resolvedClient.partner || resolvedClient.sposera_nome || "").trim() || undefined;
-    parsed.client_email = String(resolvedClient.email || parsed.client_email || "").trim() || undefined;
-    parsed.client_telefono = String(resolvedClient.telefono || parsed.client_telefono || "").trim() || undefined;
-    const hasContact = Boolean(parsed.client_email || parsed.client_telefono);
+    const deltaEmails = mergeUniqueEmails(
+      resolvedClient.email,
+      resolvedClient.email_secondarie,
+      [parsed.client_email, ...(parsed.all_emails || [])]
+    );
+    const deltaPhones = mergeUniquePhones(
+      resolvedClient.telefono,
+      resolvedClient.telefoni_secondari,
+      [parsed.client_telefono, ...(parsed.all_phones || [])]
+    );
+    parsed.client_email = deltaEmails.email || String(parsed.client_email || "").trim() || undefined;
+    parsed.all_emails = deltaEmails.all_emails;
+    parsed.client_telefono = deltaPhones.telefono || String(parsed.client_telefono || "").trim() || undefined;
+    parsed.all_phones = deltaPhones.all_phones;
+    const hasContact = Boolean(parsed.client_email || parsed.client_telefono || parsed.all_phones.length > 0);
     parsed.has_incomplete_data = isUnknownOrDirtyClientName(displayName) || !hasContact;
 
     upsertedClientsMap.set(String(resolvedClient.id), resolvedClient);

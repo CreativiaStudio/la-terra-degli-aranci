@@ -58,6 +58,17 @@ export function getGCalOptionsTargetCalendarId(fallbackCalendarId: string): stri
   return override || fallbackCalendarId;
 }
 
+/**
+ * Data minima di scadenza (`YYYY-MM-DD`, default `2026-12-17`) sotto la quale una
+ * scadenza storica importata da Google Calendar viene storicizzata nel CRM ma
+ * MAI cancellata da Google Calendar (protegge le ~57 scadenze pre-go-live).
+ */
+export function getGCalOptionsCleanupMinDate(): string {
+  const raw = String(process.env.GCAL_OPTIONS_CLEANUP_MIN_DATE || "").trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  return "2026-12-17";
+}
+
 function addDaysIsoStr(isoDate: string, days: number): string {
   const ms = Date.parse(`${isoDate.slice(0, 10)}T12:00:00Z`);
   if (!Number.isFinite(ms)) return isoDate.slice(0, 10);

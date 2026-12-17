@@ -137,6 +137,7 @@ interface CalendarEvent {
   isQuickOption?: boolean;
   quoteId?: string;
   telefono?: string;
+  telefoniSecondari?: string[];
   email?: string;
   formulaOpzione?: OptionFormula;
   // Google Calendar Integration
@@ -1118,6 +1119,11 @@ function buildEvents(
       location: quoteLoc,
       tipoEsclusiva,
       spaziRiservati: spazi,
+      telefono: q.clients?.telefono ? String(q.clients.telefono) : undefined,
+      telefoniSecondari: Array.isArray(q.clients?.telefoni_secondari)
+        ? q.clients.telefoni_secondari.map(String).filter((p: string) => p && p !== String(q.clients?.telefono || ""))
+        : undefined,
+      email: q.clients?.email ? String(q.clients.email) : undefined,
       signedPdfUrl: isSigned ? matchSignedPdf(signedPdfs, q) : null,
     });
   });
@@ -1202,6 +1208,9 @@ function buildEvents(
       isAmici: Boolean(g.is_amici),
       location: loc,
       telefono: g.client_telefono,
+      telefoniSecondari: Array.isArray(g.all_phones)
+        ? g.all_phones.map(String).filter((p: string) => p && p !== String(g.client_telefono || ""))
+        : undefined,
       email: g.client_email,
     };
     events.push(gcalEventObj);
@@ -5222,6 +5231,17 @@ export default function CalendarioClient({
                   {selectedEvent.telefono && (
                     <div><strong>Telefono:</strong> <a href={`tel:${selectedEvent.telefono}`} style={{ color: "#ea580c" }}>{selectedEvent.telefono}</a></div>
                   )}
+                  {(selectedEvent.telefoniSecondari || []).length > 0 && (
+                    <div>
+                      <strong>Telefoni alt.:</strong>{" "}
+                      {(selectedEvent.telefoniSecondari || []).map((tel, idx) => (
+                        <React.Fragment key={tel}>
+                          {idx > 0 ? " · " : ""}
+                          <a href={`tel:${tel}`} style={{ color: "#b45309", fontWeight: 700 }}>📞 Alt: {tel}</a>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  )}
                   {selectedEvent.email && (
                     <div><strong>Email:</strong> <a href={`mailto:${selectedEvent.email}`} style={{ color: "#2563eb" }}>{selectedEvent.email}</a></div>
                   )}
@@ -5325,6 +5345,12 @@ export default function CalendarioClient({
                     {selectedEvent.telefono && (
                       <> · <a href={`tel:${selectedEvent.telefono}`} style={{ color: "#b45f0c", fontWeight: 700, textDecoration: "none" }}>📞 {selectedEvent.telefono}</a></>
                     )}
+                    {(selectedEvent.telefoniSecondari || []).map((tel) => (
+                      <React.Fragment key={tel}>
+                        {" · "}
+                        <a href={`tel:${tel}`} style={{ color: "#b45f0c", fontWeight: 700, textDecoration: "none" }}>📞 Alt: {tel}</a>
+                      </React.Fragment>
+                    ))}
                     {selectedEvent.email && <> · ✉️ {selectedEvent.email}</>}
                   </div>
                   <div>

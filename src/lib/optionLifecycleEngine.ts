@@ -9,6 +9,7 @@
 import {
   buildOptionGCalPairPayloads,
   formatItalianDateShort,
+  getGCalOptionsCleanupMinDate,
   getGCalOptionsTargetCalendarId,
   isGCalOptionsWriteEnabled,
   isSafeToDeleteAsOptionOnGCal,
@@ -41,6 +42,7 @@ import { logActivity } from "./blackbox";
 export {
   buildOptionGCalPairPayloads,
   formatItalianDateShort,
+  getGCalOptionsCleanupMinDate,
   getGCalOptionsTargetCalendarId,
   isGCalOptionsWriteEnabled,
   isSafeToDeleteAsOptionOnGCal,
@@ -68,6 +70,7 @@ export interface OptionLifecycleSweepReport {
   expiredGCalRawSnapshotted: number;
   expiredGCalDeleted: number;
   expiredGCalDryRunSkipped: number;
+  historicalCutoffProtected: number;
   confirmedOptionsConverted: number;
   blockedByHardGate: number;
   whatsappMessagesSent: 0;
@@ -218,6 +221,7 @@ export async function runOptionLifecycleSweep(
     expiredGCalRawSnapshotted: 0,
     expiredGCalDeleted: 0,
     expiredGCalDryRunSkipped: 0,
+    historicalCutoffProtected: 0,
     confirmedOptionsConverted: 0,
     blockedByHardGate: 0,
     whatsappMessagesSent: 0,
@@ -467,7 +471,17 @@ export async function runOptionLifecycleSweep(
       }
 
       if (!isDemo && rawGcalId) {
-        if (writeEnabled) {
+        const minCleanupDate = getGCalOptionsCleanupMinDate();
+        if (expiryIso < minCleanupDate) {
+          report.historicalCutoffProtected++;
+          logActivity({
+            category: "EVENTI",
+            actor: "Option Lifecycle Cutoff Guard",
+            action: "GCAL_OPTION_HISTORICAL_CUTOFF_PROTECTED",
+            message: `Scadenza storica ${expiryIso} < cutoff ${minCleanupDate} salvata in CRM ma preservata su Google Calendar (${rawGcalId})`,
+            metadata: { rawGcalId, expiryIso, minCleanupDate, snapshotId },
+          });
+        } else if (writeEnabled) {
           const delRaw = await deleteRawGCalOptionDeadlineIfSafe({
             calendarId: ev.calendar_id || "primary",
             gcalEventId: rawGcalId,

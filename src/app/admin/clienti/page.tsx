@@ -134,11 +134,25 @@ export default async function ClientiPage() {
           ...(Array.isArray(c.tags) ? c.tags : []),
         ])
       );
+      const mergedSecPhones = Array.from(
+        new Set([
+          ...(Array.isArray(existing.telefoni_secondari) ? existing.telefoni_secondari : []),
+          ...(Array.isArray(c.telefoni_secondari) ? c.telefoni_secondari : []),
+        ].filter(Boolean))
+      );
+      const mergedSecEmails = Array.from(
+        new Set([
+          ...(Array.isArray(existing.email_secondarie) ? existing.email_secondarie : []),
+          ...(Array.isArray(c.email_secondarie) ? c.email_secondarie : []),
+        ].filter(Boolean))
+      );
       clientMap.set(cid, {
         ...c,
         ...existing,
         telefono: existing.telefono || c.telefono || "",
         email: existing.email || c.email || "",
+        telefoni_secondari: mergedSecPhones,
+        email_secondarie: mergedSecEmails,
         tags: mergedTags,
       });
     }
@@ -453,6 +467,15 @@ export default async function ClientiPage() {
       String(cid).toLowerCase().startsWith("demo-") ||
       tags.some((t) => t.toUpperCase() === "DEMO");
 
+    const telefoniSecondari = Array.isArray(client?.telefoni_secondari)
+      ? client.telefoni_secondari.map(String).filter((p: string) => p && p !== telefono)
+      : [];
+    const emailSecondarie = Array.isArray(client?.email_secondarie)
+      ? client.email_secondarie.map(String).filter((e: string) => e && e !== email)
+      : [];
+    const tipoCliente: "azienda" | "privato" =
+      client?.tipo_cliente === "azienda" ? "azienda" : "privato";
+
     rows.push({
       id: cid,
       codiceCliente: formatClientCode(cid),
@@ -461,6 +484,9 @@ export default async function ClientiPage() {
       partner: partner || undefined,
       email,
       telefono,
+      telefoniSecondari,
+      emailSecondarie,
+      tipoCliente,
       tags,
       isClub,
       isOpenDay,

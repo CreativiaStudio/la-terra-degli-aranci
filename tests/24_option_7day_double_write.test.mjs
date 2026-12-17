@@ -140,6 +140,7 @@ test("Suite 24 — Sistema Opzioni 7gg a Doppia Presenza, SES -1gg e Hard Gate A
     TDA_LOCAL_ONLY: process.env.TDA_LOCAL_ONLY,
     GCAL_OPTIONS_WRITE_ENABLED: process.env.GCAL_OPTIONS_WRITE_ENABLED,
     GCAL_OPTIONS_TARGET_CALENDAR_ID: process.env.GCAL_OPTIONS_TARGET_CALENDAR_ID,
+    GCAL_OPTIONS_CLEANUP_MIN_DATE: process.env.GCAL_OPTIONS_CLEANUP_MIN_DATE,
     GCAL_WRITE_ENABLED: process.env.GCAL_WRITE_ENABLED,
     AWS_SES_ACCESS_KEY_ID: process.env.AWS_SES_ACCESS_KEY_ID,
     AWS_SES_SECRET_ACCESS_KEY: process.env.AWS_SES_SECRET_ACCESS_KEY,
@@ -571,13 +572,19 @@ test("Suite 24 — Sistema Opzioni 7gg a Doppia Presenza, SES -1gg e Hard Gate A
       });
       assert.equal(expOpt.success, true);
 
-      // B) Aggiungi una Scadenza grezza scaduta + un'opzione il cui slot è stato rinominato da Roberto in "Matrimonio Confermato"
+      // B) Aggiungi Scadenza grezza post-cutoff, scadenza grezza storica pre-cutoff e slot rinominato in "Matrimonio Confermato"
       const testCal = gcalMock.ensureCal("cal-test-isolato");
       testCal.set("raw-expired-1", {
         id: "raw-expired-1",
         summary: "Scadenza opzione Valeria 12 settembre 27 - 3391100220",
         start: { date: "2026-12-19" },
         end: { date: "2026-12-20" },
+      });
+      testCal.set("raw-hist-2026-11-28", {
+        id: "raw-hist-2026-11-28",
+        summary: "Scadenza optione Storica 12 giugno 2027",
+        start: { date: "2026-11-28" },
+        end: { date: "2026-11-29" },
       });
 
       const tamperedOpt = await calActions.saveQuickCalendarOptionAction({
@@ -595,35 +602,54 @@ test("Suite 24 — Sistema Opzioni 7gg a Doppia Presenza, SES -1gg e Hard Gate A
       tamperedLiveEv.summary = "Matrimonio Matteo & Silvia - Acconto versato";
 
       await gcalCloud.mutateGCalSyncStateCloud((s) => {
-        s.events.push({
-          id: "gcal-raw-expired-1",
-          gcal_id: "raw-expired-1",
-          calendar_id: "cal-test-isolato",
-          summary: "Scadenza opzione Valeria 12 settembre 27 - 3391100220",
-          start: "2026-12-19",
-          end: "2026-12-20",
-          is_verbal_confirmation: false,
-          is_option_deadline: true,
-          event_kind: "opzione",
-          has_incomplete_data: false,
-          imported_at: new Date().toISOString(),
-        });
+        s.events.push(
+          {
+            id: "gcal-raw-expired-1",
+            gcal_id: "raw-expired-1",
+            calendar_id: "cal-test-isolato",
+            summary: "Scadenza opzione Valeria 12 settembre 27 - 3391100220",
+            start: "2026-12-19",
+            end: "2026-12-20",
+            is_verbal_confirmation: false,
+            is_option_deadline: true,
+            event_kind: "opzione",
+            has_incomplete_data: false,
+            imported_at: new Date().toISOString(),
+          },
+          {
+            id: "gcal-raw-hist-2026-11-28",
+            gcal_id: "raw-hist-2026-11-28",
+            calendar_id: "cal-test-isolato",
+            summary: "Scadenza optione Storica 12 giugno 2027",
+            start: "2026-11-28",
+            end: "2026-11-29",
+            is_verbal_confirmation: false,
+            is_option_deadline: true,
+            event_kind: "opzione",
+            has_incomplete_data: false,
+            imported_at: new Date().toISOString(),
+          }
+        );
       });
 
       const requestsBeforeSweep = gcalMock.requests.length;
       const sweepExp = await optionLifecycle.runOptionLifecycleSweep({ todayIso: "2026-12-28" });
 
       assert.equal(sweepExp.expiredCrmClosed, 2, "Entrambe le opzioni CRM scadute chiuse in CRM");
-      assert.equal(sweepExp.expiredGCalRawSnapshotted, 1, "Snapshot storico CRM salvato per scadenza grezza");
+      assert.equal(sweepExp.expiredGCalRawSnapshotted, 2, "Snapshot storico CRM salvato per entrambe le scadenze grezze");
+      assert.ok(sweepExp.historicalCutoffProtected >= 1, "Soglia storica GCAL_OPTIONS_CLEANUP_MIN_DATE DEVE proteggere le vecchie scadenze pre-go-live");
       assert.ok(sweepExp.blockedByHardGate >= 1, "Hard Gate DEVE bloccare la DELETE sullo slot rinominato in Matrimonio");
       assert.ok(testCal.has(tamperedSlotGid), "Lo slot rinominato in Matrimonio DEVE restare intatto su Google Calendar");
-      assert.equal(testCal.has("raw-expired-1"), false, "La scadenza grezza davvero scaduta viene rimossa dopo snapshot");
+      assert.ok(testCal.has("raw-hist-2026-11-28"), "La scadenza storica pre-cutoff NON deve MAI essere cancellata da Google Calendar");
+      assert.equal(testCal.has("raw-expired-1"), false, "La scadenza grezza post-cutoff davvero scaduta viene rimossa dopo snapshot");
 
       // Verifica zero perdita dati nel CRM: gli snapshot e le quote scadute esistono ancora in store.quotes!
       const postStore = localDb.getStore();
       assert.equal(postStore.quotes.find((q) => q.id === expOpt.quoteId)?.status, "scaduto");
       assert.equal(postStore.quotes.find((q) => q.id === "gcal-opt-hist-raw-expired-1")?.status, "scaduto");
       assert.equal(postStore.quotes.find((q) => q.id === "gcal-opt-hist-raw-expired-1")?.data_evento, "2027-09-12");
+      assert.equal(postStore.quotes.find((q) => q.id === "gcal-opt-hist-raw-hist-2026-11-28")?.status, "scaduto");
+      assert.equal(postStore.quotes.find((q) => q.id === "gcal-opt-hist-raw-hist-2026-11-28")?.data_evento, "2027-06-12");
 
       const sweepDeletes = gcalMock.requests.slice(requestsBeforeSweep).filter((r) => r.method === "DELETE");
       assert.equal(

@@ -7,7 +7,12 @@ export interface CrmSearchableClient {
   partnerCognome?: string;
   ragioneSociale?: string;
   telefono?: string;
+  telefoni_secondari?: string[];
+  telefoniSecondari?: string[];
+  all_phones?: string[];
   email?: string;
+  email_secondarie?: string[];
+  emailSecondarie?: string[];
 }
 
 export interface CatalogSearchableItem {
@@ -67,13 +72,20 @@ export function filterCrmContacts<T extends CrmSearchableClient>(
   const qRawDigits = trimmed.replace(/\D/g, "");
 
   const matched = list.filter((c) => {
-    const phoneNorm = normalizePhoneSearch(c.telefono || "");
-    const phoneRawDigits = String(c.telefono || "").replace(/\D/g, "");
+    const allPhoneStrings = [
+      c.telefono || "",
+      ...(Array.isArray(c.telefoni_secondari) ? c.telefoni_secondari : []),
+      ...(Array.isArray(c.telefoniSecondari) ? c.telefoniSecondari : []),
+      ...(Array.isArray(c.all_phones) ? c.all_phones : []),
+    ].filter(Boolean);
+    const phoneNorms = allPhoneStrings.map((p) => normalizePhoneSearch(p)).filter(Boolean);
+    const phoneRawList = allPhoneStrings.map((p) => String(p).replace(/\D/g, "")).filter(Boolean);
+    const matchesDigits = (digits: string, rawDigits: string) =>
+      digits.length >= 3 &&
+      (phoneNorms.some((pn) => pn.includes(digits)) ||
+        (rawDigits.length >= 3 && phoneRawList.some((pr) => pr.includes(rawDigits))));
 
-    if (
-      qDigits.length >= 3 &&
-      (phoneNorm.includes(qDigits) || (qRawDigits.length >= 3 && phoneRawDigits.includes(qRawDigits)))
-    ) {
+    if (matchesDigits(qDigits, qRawDigits)) {
       return true;
     }
 
@@ -85,7 +97,9 @@ export function filterCrmContacts<T extends CrmSearchableClient>(
       c.partnerCognome,
       c.ragioneSociale,
       c.email,
-      c.telefono,
+      ...(Array.isArray(c.email_secondarie) ? c.email_secondarie : []),
+      ...(Array.isArray(c.emailSecondarie) ? c.emailSecondarie : []),
+      ...allPhoneStrings,
     ]
       .filter(Boolean)
       .join(" ")
@@ -94,7 +108,8 @@ export function filterCrmContacts<T extends CrmSearchableClient>(
     return tokens.every((tok) => {
       if (haystack.includes(tok)) return true;
       const tokDigits = normalizePhoneSearch(tok);
-      return tokDigits.length >= 3 && (phoneNorm.includes(tokDigits) || phoneRawDigits.includes(tokDigits));
+      const tokRawDigits = tok.replace(/\D/g, "");
+      return matchesDigits(tokDigits, tokRawDigits);
     });
   });
 

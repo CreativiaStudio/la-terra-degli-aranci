@@ -717,6 +717,7 @@ export default function ClienteDettaglioClient({
     coniuge: cliente.coniuge,
     email: cliente.email,
     telefono: cliente.telefono,
+    telefoniSecondariText: (cliente.telefoniSecondari || []).join(", "),
     citta: cliente.citta,
     professione: cliente.professione || "",
     codiceFiscale: cliente.codiceFiscale,
@@ -859,6 +860,10 @@ export default function ClienteDettaglioClient({
         sposera_cognome: coniuge.cognome,
         email: ana.email.trim(),
         telefono: ana.telefono.trim(),
+        telefoni_secondari: ana.telefoniSecondariText
+          .split(/[,;]+/)
+          .map((s) => s.trim())
+          .filter((s) => s && s !== ana.telefono.trim()),
         citta_di_residenza: ana.citta.trim(),
         professione: ana.professione.trim(),
         codice_fiscale: ana.codiceFiscale.trim(),
@@ -1705,6 +1710,16 @@ export default function ClienteDettaglioClient({
             <label style={labelStyle}>
               Telefono
               <input type="text" value={ana.telefono} onChange={(e) => setAna({ ...ana, telefono: e.target.value })} style={inputStyle} />
+            </label>
+            <label style={labelStyle}>
+              Telefoni alternativi (separati da virgola)
+              <input
+                type="text"
+                value={ana.telefoniSecondariText}
+                onChange={(e) => setAna({ ...ana, telefoniSecondariText: e.target.value })}
+                placeholder="Es. 3452916706"
+                style={inputStyle}
+              />
             </label>
             <label style={labelStyle}>
               Città / Provenienza

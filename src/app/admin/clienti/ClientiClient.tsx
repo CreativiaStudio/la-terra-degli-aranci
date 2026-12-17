@@ -32,6 +32,9 @@ export interface ClienteRow {
   partner?: string;
   email: string;
   telefono: string;
+  telefoniSecondari?: string[];
+  emailSecondarie?: string[];
+  tipoCliente?: "azienda" | "privato";
   /** Tag assegnati: VIP Club TDA, Sposi, Privato, Nuovo. */
   tags: string[];
   isClub: boolean;
@@ -400,7 +403,17 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
     if (selectedMonth === "prossimi_60") rangeEnd.setDate(rangeEnd.getDate() + 60);
 
     return clienti.filter((c) => {
-      if (q && !`${c.nome} ${c.cognome} ${c.partner || ""} ${c.email} ${c.telefono}`.toLowerCase().includes(q)) {
+      const allPhones = [c.telefono, ...(c.telefoniSecondari || [])].filter(Boolean);
+      const allEmails = [c.email, ...(c.emailSecondarie || [])].filter(Boolean);
+      const qDigits = q.replace(/\D/g, "");
+      const phoneMatch =
+        qDigits.length >= 4 &&
+        allPhones.some((p) => String(p).replace(/\D/g, "").includes(qDigits));
+      if (
+        q &&
+        !phoneMatch &&
+        !`${c.nome} ${c.cognome} ${c.partner || ""} ${allEmails.join(" ")} ${allPhones.join(" ")}`.toLowerCase().includes(q)
+      ) {
         return false;
       }
 
@@ -837,6 +850,25 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                             🎭 DEMO
                           </span>
                         )}
+                        {c.tipoCliente === "azienda" && !c.isDemo && (
+                          <span
+                            style={{
+                              background: "#eff6ff",
+                              color: "#1e40af",
+                              border: "1px solid #bfdbfe",
+                              fontSize: "0.64rem",
+                              fontWeight: 800,
+                              padding: "0.12rem 0.45rem",
+                              borderRadius: "999px",
+                              letterSpacing: "0.5px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "0.2rem",
+                            }}
+                          >
+                            🏢 AZIENDA
+                          </span>
+                        )}
                         {c.isOpenDay && !c.isDemo && (
                           <span
                             style={{
@@ -967,6 +999,29 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                             </svg>
                           </a>
                         </div>
+                        {(c.telefoniSecondari || []).length > 0 && (
+                          <div style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap", marginTop: "0.22rem" }}>
+                            {(c.telefoniSecondari || []).map((altTel) => (
+                              <a
+                                key={altTel}
+                                href={`tel:${altTel}`}
+                                title="Numero alternativo coniuge/contatto"
+                                style={{
+                                  fontSize: "0.7rem",
+                                  color: "#9a3412",
+                                  background: "#fff7ed",
+                                  border: "1px solid #fed7aa",
+                                  borderRadius: "999px",
+                                  padding: "0.08rem 0.45rem",
+                                  fontWeight: 700,
+                                  textDecoration: "none",
+                                }}
+                              >
+                                📞 Alt: {altTel}
+                              </a>
+                            ))}
+                          </div>
+                        )}
                         {c.hasSignedContract === true && (
                           <div style={{ marginTop: "0.28rem" }}>
                             <button
@@ -1115,7 +1170,26 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                               🎭 DEMO
                             </span>
                           )}
-                          {c.isOpenDay && !c.isDemo && (
+                          {c.tipoCliente === "azienda" && !c.isDemo && (
+                          <span
+                            style={{
+                              background: "#eff6ff",
+                              color: "#1e40af",
+                              border: "1px solid #bfdbfe",
+                              fontSize: "0.64rem",
+                              fontWeight: 800,
+                              padding: "0.12rem 0.45rem",
+                              borderRadius: "999px",
+                              letterSpacing: "0.5px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "0.2rem",
+                            }}
+                          >
+                            🏢 AZIENDA
+                          </span>
+                        )}
+                        {c.isOpenDay && !c.isDemo && (
                             <span style={{ background: "#ecfdf5", color: "#065f46", border: "1px solid #a7f3d0", fontSize: "0.64rem", fontWeight: 800, padding: "0.1rem 0.45rem", borderRadius: "999px" }}>
                               💍 OPEN DAY
                             </span>
