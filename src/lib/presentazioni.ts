@@ -94,11 +94,26 @@ const presentationLoveTales: Presentation = {
   slides: buildSlides("love-tales", 98, "Pagina"),
 };
 
+const presentationEventiBambini: Presentation = {
+  slug: "eventi-bambini",
+  title: "Presentazione Eventi Bambini",
+  subtitle: "Battesimi, comunioni, compleanni e feste a tema immersi nei nostri giardini",
+  description:
+    "Presentazione ufficiale eventi bambini: Sala Bianca, Sala Tufo, Giardino degli Agrumi, Giardino Mediterraneo, Area Giochi, laboratori creativi, animazione e feste a tema personalizzate.",
+  badge: "Eventi • Bambini",
+  category: "Eventi",
+  coverImage: `${R2_PRESENTAZIONI_BASE_URL}/eventi-bambini/slide_01.webp`,
+  totalSlides: 19,
+  createdAt: "2026-12-20T00:00:00.000Z",
+  slides: buildSlides("eventi-bambini", 19),
+};
+
 const presentations: Presentation[] = [
   presentation2026En,
   presentationWeddingIt,
   presentationAziendale,
   presentationLoveTales,
+  presentationEventiBambini,
 ];
 
 export function getAllPresentations(): Presentation[] {

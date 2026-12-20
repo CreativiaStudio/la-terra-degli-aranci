@@ -32,6 +32,11 @@ const ITEMS = [
     url: "https://ecosistema.laterradegliaranci.it/presentazioni/love-tales?src=qr",
   },
   {
+    id: "05_eventi_bambini",
+    title: "Eventi Bambini",
+    url: "https://ecosistema.laterradegliaranci.it/presentazioni/eventi-bambini?src=qr",
+  },
+  {
     id: "00_hub_tutte_le_presentazioni",
     title: "Hub Tutte le Presentazioni",
     url: "https://ecosistema.laterradegliaranci.it/presentazioni?src=qr",
@@ -145,18 +150,25 @@ async function run() {
     console.log(`✅ Generati: ${item.id}.png + ${item.id}.svg -> ${item.url}`);
   }
 
-  // 3. Scheda visiva riepilogativa con i 4 QR delle presentazioni specifiche
+  // 3. Scheda visiva riepilogativa con i QR delle presentazioni specifiche
   const specificItems = ITEMS.filter((i) => !i.id.startsWith("00_"));
+  const rows = Math.ceil(specificItems.length / 2);
   const cardW = 1600;
-  const cardH = 1900;
+  const cardH = 260 + rows * 780 + 80;
   const composites = [];
+  const cardRects = [];
 
   for (let idx = 0; idx < specificItems.length; idx++) {
     const item = specificItems[idx];
     const col = idx % 2;
     const row = Math.floor(idx / 2);
-    const boxX = 100 + col * 720;
+    const isLastOdd = idx === specificItems.length - 1 && specificItems.length % 2 === 1;
+    const boxX = isLastOdd ? Math.round((cardW - 680) / 2) : 100 + col * 720;
     const boxY = 260 + row * 780;
+
+    cardRects.push(
+      `<rect x="${boxX}" y="${boxY}" width="680" height="720" rx="24" fill="#FFFFFF" stroke="#C5A059" stroke-width="2" />`
+    );
 
     const qrBuf = await brandedQrPng(item.url, 520, logo);
 
@@ -184,10 +196,7 @@ async function run() {
     <svg width="${cardW}" height="${cardH}" xmlns="http://www.w3.org/2000/svg">
       <text x="800" y="110" font-family="Georgia, serif" font-size="48" font-weight="bold" fill="#242220" text-anchor="middle">La Terra degli Aranci — Kit QR Stampa Preventivi</text>
       <text x="800" y="165" font-family="sans-serif" font-size="24" fill="#8C6A28" text-anchor="middle">Inquadra per sfogliare la presentazione dedicata</text>
-      <rect x="100" y="260" width="680" height="720" rx="24" fill="#FFFFFF" stroke="#C5A059" stroke-width="2" />
-      <rect x="820" y="260" width="680" height="720" rx="24" fill="#FFFFFF" stroke="#C5A059" stroke-width="2" />
-      <rect x="100" y="1040" width="680" height="720" rx="24" fill="#FFFFFF" stroke="#C5A059" stroke-width="2" />
-      <rect x="820" y="1040" width="680" height="720" rx="24" fill="#FFFFFF" stroke="#C5A059" stroke-width="2" />
+      ${cardRects.join("\n      ")}
     </svg>
   `);
 
@@ -203,7 +212,7 @@ async function run() {
     .png()
     .toBuffer();
 
-  const sheetPath = path.join(outDir, "SCHEDA_RIEPILOGO_4_QR.png");
+  const sheetPath = path.join(outDir, "SCHEDA_RIEPILOGO_QR.png");
   fs.writeFileSync(sheetPath, sheetBuf);
   console.log(`✅ Scheda riepilogativa creata: ${sheetPath}`);
 }

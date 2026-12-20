@@ -33,7 +33,7 @@ const s3 = new S3Client({
   credentials: { accessKeyId, secretAccessKey }
 });
 
-const FOLDERS = ['tda-2026-en', 'wedding-it', 'aziendale', 'love-tales'];
+const FOLDERS = ['tda-2026-en', 'wedding-it', 'aziendale', 'love-tales', 'eventi-bambini'];
 const PRESENTAZIONI_DIR = path.resolve(__dirname, '..', 'public', 'presentazioni');
 const CONCURRENCY = 4;
 const WEBP_QUALITY = 85;

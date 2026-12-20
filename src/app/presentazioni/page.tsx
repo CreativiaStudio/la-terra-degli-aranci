@@ -53,23 +53,26 @@ export default async function PresentazioniHubPage() {
       <PresentationTracker slug="hub" />
       <style>{`
         .tda-pres-grid {
-          display: grid;
-          grid-template-columns: 1fr;
+          display: flex;
+          flex-wrap: wrap;
+          justify-content: center;
           gap: 24px;
           width: 100%;
         }
+        .tda-card {
+          width: 100%;
+          box-sizing: border-box;
+          transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+        }
         @media (min-width: 640px) {
-          .tda-pres-grid {
-            grid-template-columns: repeat(2, 1fr);
+          .tda-card {
+            width: calc(50% - 12px);
           }
         }
         @media (min-width: 1024px) {
-          .tda-pres-grid {
-            grid-template-columns: repeat(4, 1fr);
+          .tda-card {
+            width: calc(33.333% - 16px);
           }
-        }
-        .tda-card {
-          transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
         }
         .tda-card:hover {
           transform: translateY(-5px);
@@ -128,7 +131,7 @@ export default async function PresentazioniHubPage() {
           </p>
         </header>
 
-        {/* Griglia a 4 Box su Singola Riga Desktop */}
+        {/* Griglia Presentazioni Responsive */}
         <div className="tda-pres-grid">
           {presentations.map((p) => (
             <Link

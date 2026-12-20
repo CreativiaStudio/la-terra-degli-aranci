@@ -873,13 +873,13 @@ export default function PresentazioniAdminClient({
                     marginBottom: "0.5rem",
                   }}
                 >
-                  QR Generale • Tutte le 4 Presentazioni
+                  QR Generale • Tutte le {presentations.length} Presentazioni
                 </span>
                 <h2 style={{ margin: "0 0 0.3rem 0", fontSize: "1.2rem", fontWeight: 700 }}>
                   Hub di Smistamento (/presentazioni)
                 </h2>
                 <p style={{ margin: "0 0 0.35rem 0", fontSize: "0.86rem", color: "#66625b" }}>
-                  Porta il cliente alla pagina con tutti i 4 format. Ideale per brochure generiche o accoglienza in villa.
+                  Porta il cliente alla pagina con tutti i {presentations.length} format. Ideale per brochure generiche o accoglienza in villa.
                 </p>
                 <p style={{ margin: "0 0 0.75rem 0", fontSize: "0.78rem", color: "#8c6a28", wordBreak: "break-all" }}>
                   🔗 {PUBLIC_BASE}/presentazioni?src=qr
@@ -922,7 +922,7 @@ export default function PresentazioniAdminClient({
           );
         })()}
 
-        {/* Le 4 Presentazioni Specifiche */}
+        {/* Le Presentazioni Specifiche */}
         {presentations.map((p) => {
           const stats = getStatsFor(p.slug);
           return (

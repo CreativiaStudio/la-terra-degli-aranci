@@ -31,6 +31,7 @@ export async function generateMetadata({
     "tda-presentation-2026-en": "/og-tda-2026-en.jpg",
     "aziendale": "/og-aziendale.jpg",
     "love-tales": "/og-love-tales.jpg",
+    "eventi-bambini": "/og-eventi-bambini.jpg",
   };
 
   const ogCardUrl = `https://ecosistema.laterradegliaranci.it${ogCardMap[slug] || "/og-presentazioni.jpg"}`;
