@@ -1,11 +1,15 @@
 import React from "react";
 import { getQuotesFast } from "@/lib/dataHelper";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { isVisibleInPreventiviOverview } from "@/lib/preventiviFilter";
 import { listPdfsInR2 } from "@/lib/r2";
 import PreventiviOverviewClient from "./PreventiviOverviewClient";
 
 export const revalidate = 0;
 
 export default async function PreventiviPage() {
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+
   const [rawQuotes, signedPdfs] = await Promise.all([
     getQuotesFast(),
     Promise.all([
@@ -16,18 +20,8 @@ export default async function PreventiviPage() {
       .catch(() => []),
   ]);
 
-  // Esclude dal tab Commerciale/Preventivi i segnaposto €0 importati da Google Calendar
-  // finché la Direzione non apre un preventivo economico o un contratto digitale.
-  const quotes = (rawQuotes || []).filter((q: any) => {
-    const isGcalOnly =
-      Boolean(q?.is_gcal_projected || String(q?.id || "").startsWith("gcal-ev-") || q?.source === "google_calendar");
-    if (!isGcalOnly) return true;
-    return (
-      Number(q?.totale_calcolato ?? q?.prezzo ?? 0) > 0 ||
-      Boolean(q?.data_firma) ||
-      (Array.isArray(q?.items) && q.items.length > 0)
-    );
-  });
+  // Esclude snapshot storici opzioni (€0) e segnaposto €0 Google Calendar
+  const quotes = (rawQuotes || []).filter(isVisibleInPreventiviOverview);
 
   return <PreventiviOverviewClient quotes={quotes} signedPdfs={signedPdfs} />;
 }

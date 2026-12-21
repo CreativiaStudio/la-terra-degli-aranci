@@ -45,6 +45,7 @@ export interface SupabaseSchemaCapabilities {
   hasClientsExtended: boolean;
   hasQuotesBase: boolean;
   hasQuotesExtended: boolean;
+  hasQuotesScontoFisso?: boolean;
   hasAppointmentsTable: boolean;
   hasGCalEventsTable: boolean;
   hasPaymentsTable: boolean;
@@ -310,6 +311,7 @@ export async function probeSupabaseRelationalSchema(force = false): Promise<Supa
     hasClientsExtended: false,
     hasQuotesBase: false,
     hasQuotesExtended: false,
+    hasQuotesScontoFisso: false,
     hasAppointmentsTable: false,
     hasGCalEventsTable: false,
     hasPaymentsTable: false,
@@ -340,6 +342,7 @@ export async function probeSupabaseRelationalSchema(force = false): Promise<Supa
         hasClientsExtended,
         hasQuotesBase,
         hasQuotesExtended,
+        hasQuotesScontoFisso,
         hasAppointmentsTable,
         hasGCalEventsTable,
         hasPaymentsTable,
@@ -351,6 +354,7 @@ export async function probeSupabaseRelationalSchema(force = false): Promise<Supa
         probeColumnExists(supabase, "clients", "crm_verified"),
         probeColumnExists(supabase, "quotes", "id"),
         probeColumnExists(supabase, "quotes", "gcal_id"),
+        probeColumnExists(supabase, "quotes", "sconto_fisso"),
         probeColumnExists(supabase, "appointments", "id"),
         probeColumnExists(supabase, "gcal_events", "gcal_id"),
         probeColumnExists(supabase, "payments", "id"),
@@ -365,6 +369,7 @@ export async function probeSupabaseRelationalSchema(force = false): Promise<Supa
         hasClientsExtended,
         hasQuotesBase,
         hasQuotesExtended,
+        hasQuotesScontoFisso,
         hasAppointmentsTable,
         hasGCalEventsTable,
         hasPaymentsTable,
@@ -552,7 +557,27 @@ export function mapSupabaseRowToClient(row: any): any {
   };
 }
 
-export function mapQuoteToSupabaseRow(quote: any, extended: boolean): Record<string, any> {
+function quoteColumnsForCaps(
+  caps: SupabaseSchemaCapabilities,
+  kind: "base" | "extended" | "calendar"
+): string {
+  const raw =
+    kind === "calendar" && caps.hasQuotesExtended
+      ? CALENDAR_QUOTE_COLUMNS
+      : kind === "extended" && caps.hasQuotesExtended
+        ? QUOTE_EXTENDED_COLUMNS
+        : QUOTE_BASE_COLUMNS;
+  if (caps.hasQuotesScontoFisso === false) {
+    return raw.replace(/,sconto_fisso(?=,|$)/g, "");
+  }
+  return raw;
+}
+
+export function mapQuoteToSupabaseRow(
+  quote: any,
+  extended: boolean,
+  includeScontoFisso: boolean = true
+): Record<string, any> {
   const id = String(quote?.id || "").trim();
   const base: Record<string, any> = {
     id,
@@ -565,7 +590,7 @@ export function mapQuoteToSupabaseRow(quote: any, extended: boolean): Record<str
     spazi_riservati: toStringArray(quote?.spazi_riservati),
     numero_ospiti: toFiniteNumber(quote?.numero_ospiti, 0),
     prezzo: toFiniteNumber(quote?.prezzo, 0),
-    sconto_fisso: toFiniteNumber(quote?.sconto_fisso, 0),
+    ...(includeScontoFisso !== false ? { sconto_fisso: toFiniteNumber(quote?.sconto_fisso, 0) } : {}),
     totale_calcolato: toFiniteNumber(quote?.totale_calcolato ?? quote?.prezzo, 0),
     importo_caparra:
       quote?.importo_caparra != null && Number.isFinite(Number(quote.importo_caparra))
@@ -638,7 +663,8 @@ export function mapGCalEventToQuoteRow(
   ev: GoogleCalendarEvent,
   existingQuote: any | undefined,
   extended: boolean,
-  manualOverride?: ManualEventOverride
+  manualOverride?: ManualEventOverride,
+  includeScontoFisso: boolean = true
 ): Record<string, any> | null {
   if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") return null;
   const dataEvento = isoDatePart(ev.start);
@@ -747,7 +773,7 @@ export function mapGCalEventToQuoteRow(
     gcal_updated_at: ev.updated_at || null,
   };
 
-  return mapQuoteToSupabaseRow(quoteObj, extended);
+  return mapQuoteToSupabaseRow(quoteObj, extended, includeScontoFisso);
 }
 
 export function mapGCalEventToRow(ev: GoogleCalendarEvent): Record<string, any> {
@@ -1194,7 +1220,7 @@ export async function fetchAllQuotesFromSupabase(force = false): Promise<any[]> 
     const caps = await probeSupabaseRelationalSchema();
     if (!caps.hasQuotesBase) return [];
 
-    const qCols = caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS;
+    const qCols = quoteColumnsForCaps(caps, "extended");
     const [quoteRows, clients] = await Promise.all([
       fetchAllRowsPaginated("quotes", qCols, { column: "created_at", ascending: false }),
       fetchAllClientsFromSupabase(force).catch(() => []),
@@ -1222,7 +1248,7 @@ export async function upsertQuotesToSupabase(
 
   const rows = (quotes || [])
     .filter((q) => q && q.id && !isDemoEntity(q))
-    .map((q) => mapQuoteToSupabaseRow(q, caps.hasQuotesExtended));
+    .map((q) => mapQuoteToSupabaseRow(q, caps.hasQuotesExtended, caps.hasQuotesScontoFisso !== false));
   if (rows.length === 0) return { ok: true, count: 0, errors: [] };
 
   const res = await upsertRowsInChunks("quotes", rows, "id");
@@ -1639,7 +1665,13 @@ export async function syncGCalStateToSupabase(
         ov && ov.clientId && !validClientIds.has(String(ov.clientId))
           ? { ...ov, clientId: undefined }
           : ov;
-      const row = mapGCalEventToQuoteRow(ev, prev, caps.hasQuotesExtended, safeOv);
+      const row = mapGCalEventToQuoteRow(
+        ev,
+        prev,
+        caps.hasQuotesExtended,
+        safeOv,
+        caps.hasQuotesScontoFisso !== false
+      );
       if (row) quoteRows.push(row);
     }
     if (quoteRows.length > 0) {
@@ -2177,7 +2209,7 @@ export async function fetchCalendarQuotesWindowFromSupabase(
     const caps = await probeSupabaseRelationalSchema();
     if (!caps.hasQuotesBase) return [];
 
-    const qCols = caps.hasQuotesExtended ? CALENDAR_QUOTE_COLUMNS : QUOTE_BASE_COLUMNS;
+    const qCols = quoteColumnsForCaps(caps, "calendar");
     const quoteRows = await fetchAllRowsPaginated<any>(
       "quotes",
       qCols,
@@ -2431,7 +2463,7 @@ export async function fetchAppointmentsAndGCalForClientFromSupabase(
     caps.hasQuotesBase
       ? supabase
           .from("quotes")
-          .select(caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS)
+          .select(quoteColumnsForCaps(caps, "extended"))
           .eq("client_id", id)
       : Promise.resolve({ data: [], error: null }),
   ]);
@@ -2471,7 +2503,7 @@ export async function getQuoteByIdFromSupabase(quoteId: string): Promise<any | n
   if (!caps.hasQuotesBase) return null;
 
   const supabase = getClient();
-  const qCols = caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS;
+  const qCols = quoteColumnsForCaps(caps, "extended");
   let { data, error } = await supabase.from("quotes").select(qCols).eq("id", cleanId).maybeSingle();
   const ilikePrefix = cleanId.replace(/[_%\\]/g, (m) => `\\${m}`);
   if (!error && !data && nonWildcardChars.length >= 8 && cleanId.length <= 36) {
@@ -2644,7 +2676,7 @@ export async function fetchTargetedGCalDeltaContextFromSupabase(params: {
       ? supabase.from("gcal_events").select(GCAL_EVENT_COLUMNS).in("gcal_id", uniqueGcalIds)
       : Promise.resolve({ data: [], error: null });
 
-  const qCols = caps.hasQuotesExtended ? QUOTE_EXTENDED_COLUMNS : QUOTE_BASE_COLUMNS;
+  const qCols = quoteColumnsForCaps(caps, "extended");
   const readQuotesPromise =
     caps.hasQuotesBase && projectedQuoteIds.length > 0
       ? supabase.from("quotes").select(qCols).in("id", projectedQuoteIds)
@@ -2932,7 +2964,13 @@ export async function applyGCalDeltaWritesToSupabase(params: {
         (ev.tda_entity_id ? params.existingQuotesByKey.get(String(ev.tda_entity_id)) : undefined) ||
         params.existingQuotesByKey.get(`gcal-ev-${gcalId}`);
       const ov = resolveManualOverrideForEvent(params.manualOverrides, ev, prev?.id);
-      const row = mapGCalEventToQuoteRow(ev, prev, params.caps.hasQuotesExtended, ov);
+      const row = mapGCalEventToQuoteRow(
+        ev,
+        prev,
+        params.caps.hasQuotesExtended,
+        ov,
+        params.caps.hasQuotesScontoFisso !== false
+      );
       if (row) quoteRows.push(row);
     }
     if (quoteRows.length > 0) {

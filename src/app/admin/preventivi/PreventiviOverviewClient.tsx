@@ -378,6 +378,7 @@ export default function PreventiviOverviewClient({
                   });
 
                   const isBozzaVisita = quote.status === "bozza_visita" || quote.source === "tablet_segreteria";
+                  const isScaduto = quote.status === "scaduto";
                   const isFirmato = quote.status === "firmato" || Boolean(signedPdfMatch);
                   const isAccettato = quote.status === "accettato" && !isFirmato;
                   const isConvertito = quote.status === "convertito" && !isFirmato;
@@ -422,7 +423,7 @@ export default function PreventiviOverviewClient({
 
                       <td style={{ padding: "1rem 0.8rem" }}>
                         <strong style={{ fontSize: "1.1rem", color: "#ea580c" }}>
-                          € {Number(quote.totale_calcolato || 0).toLocaleString("it-IT")}
+                          € {Number(quote.totale_calcolato ?? quote.prezzo ?? 0).toLocaleString("it-IT")}
                         </strong>
                         {Number(quote.sconto_fisso) > 0 && (
                           <small style={{ display: "block", color: "#16a34a" }}>
@@ -442,6 +443,8 @@ export default function PreventiviOverviewClient({
                             display: "inline-block",
                             background: isBozzaVisita
                               ? "#ffedd5"
+                              : isScaduto
+                              ? "#fee2e2"
                               : isFirmato
                               ? "#dcfce7"
                               : isAccettato
@@ -451,6 +454,8 @@ export default function PreventiviOverviewClient({
                               : "#fef3c7",
                             color: isBozzaVisita
                               ? "#c2410c"
+                              : isScaduto
+                              ? "#991b1b"
                               : isFirmato
                               ? "#166534"
                               : isAccettato
@@ -462,6 +467,8 @@ export default function PreventiviOverviewClient({
                         >
                           {isBozzaVisita
                             ? "📱 BOZZA TOUR SEGRETERIA"
+                            : isScaduto
+                            ? "OPZIONE SCADUTA"
                             : isFirmato
                             ? "CONTRATTO FIRMATO ✓"
                             : isAccettato
@@ -754,7 +761,7 @@ export default function PreventiviOverviewClient({
                         {quote.clients?.nome} {quote.clients?.cognome} ↗
                       </Link>
                       <strong style={{ fontSize: "0.98rem", color: "#ea580c", whiteSpace: "nowrap" }}>
-                        € {Number(quote.totale_calcolato || 0).toLocaleString("it-IT")}
+                        € {Number(quote.totale_calcolato ?? quote.prezzo ?? 0).toLocaleString("it-IT")}
                       </strong>
                     </div>
                     <div style={{ fontSize: "0.78rem", color: "#64748b" }}>

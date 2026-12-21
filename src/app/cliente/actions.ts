@@ -24,8 +24,10 @@ import {
   getQuoteByIdFromSupabase,
   isSupabasePrimaryEnabled,
   upsertServiceTicketsToSupabase,
+  writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
 import { isDemoEntity, isDemoRoleAuthorizedForTarget } from "@/lib/demoRolePlay";
+import { sanitizeSeatingPlan, type SeatingPlanState } from "@/lib/seatingPlan";
 
 /**
  * Payload del Wedding Diary.
@@ -347,4 +349,109 @@ export async function getServiceTicketsForQuoteAction(quoteId: string) {
     return [];
   }
   return getServiceTicketsForQuoteLocal(String(quote.id || cleanId));
+}
+
+export interface SaveSeatingPlanPayload {
+  clientId: string;
+  quoteId?: string;
+  seatingPlan: SeatingPlanState;
+}
+
+export type SaveSeatingPlanResult =
+  | { success: true; data: SeatingPlanState }
+  | { success: false; error: string };
+
+/**
+ * Salva la composizione Invitati & Tavoli in cloud:
+ * - Demo (`is_demo`): solo store locale + R2 con `skipSupabase: true` (zero scritture DB reale).
+ * - Clienti reali: patch non distruttiva su `wedding_diaries` (R2) + `seating_plan:<quoteId>` su Supabase meta.
+ * - Rispetta anti-IDOR, RBAC (blocca segreteria/planner) e freeze -10gg per utenti non-admin.
+ */
+export async function saveSeatingPlanAction(
+  payload: SaveSeatingPlanPayload
+): Promise<SaveSeatingPlanResult> {
+  try {
+    const clientId = String(payload?.clientId || "").trim();
+    const quoteId = String(payload?.quoteId || "").trim();
+    if (!clientId && !quoteId) {
+      return { success: false, error: "Identificativo cliente o evento mancante" };
+    }
+
+    const auth = await resolveClientActionAuth();
+    if (auth.role === "segreteria" || auth.role === "planner") {
+      return { success: false, error: "Accesso non autorizzato" };
+    }
+    const isAdmin = auth.role === "admin";
+    const isDemoTarget = isDemoEntity({ id: quoteId, client_id: clientId });
+
+    const store = getLocalStore();
+    const targetQuote = quoteId
+      ? getQuoteLocal(quoteId) ||
+        (store.quotes || []).find((q: any) => String(q?.id || "") === quoteId) ||
+        (isSupabasePrimaryEnabled() && !isDemoTarget
+          ? await getQuoteByIdFromSupabase(quoteId).catch(() => null)
+          : null) ||
+        (await findProjectedGCalQuoteById(quoteId).catch(() => null)) ||
+        null
+      : null;
+
+    const authTarget = targetQuote || {
+      id: quoteId || clientId,
+      client_id: clientId || quoteId,
+      ...(isDemoTarget ? { is_demo: true } : {}),
+    };
+
+    if (!isCallerAuthorizedForQuoteAction(authTarget, auth)) {
+      return {
+        success: false,
+        error: "Accesso non autorizzato: sessione non valida per questo piano tavoli",
+      };
+    }
+
+    // Freeze automatico -10gg per gli utenti cliente (Admin in regia resta abilitato)
+    if (!isAdmin && targetQuote?.data_evento) {
+      const freeze = getEventFreezeStatus(String(targetQuote.data_evento));
+      if (freeze.isFrozen) {
+        return {
+          success: false,
+          error: freeze.isPast
+            ? "Questo evento si è già svolto: il piano tavoli è consultabile in sola lettura."
+            : "A meno di 10 giorni dall'evento la disposizione tavoli è congelata in sola lettura per ordini cucina e sala.",
+        };
+      }
+    }
+
+    const cleanPlan = sanitizeSeatingPlan(payload?.seatingPlan);
+    cleanPlan.updatedAt = new Date().toISOString();
+
+    const effectiveClientId =
+      clientId || String(targetQuote?.client_id || targetQuote?.clients?.id || quoteId);
+    const effectiveQuoteId = quoteId || (targetQuote?.id ? String(targetQuote.id) : "");
+
+    if (isDemoTarget || isDemoEntity(authTarget)) {
+      saveWeddingDiaryLocal({
+        client_id: effectiveClientId,
+        quote_id: effectiveQuoteId || undefined,
+        answers: { seating_plan: cleanPlan },
+        is_demo: true,
+      });
+      await persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined);
+      revalidatePath("/cliente");
+      return { success: true, data: cleanPlan };
+    }
+
+    await saveWeddingDiaryCloud(effectiveClientId, {}, { seating_plan: cleanPlan });
+    if (effectiveQuoteId) {
+      await writeMetaPayloadToSupabase(`seating_plan:${effectiveQuoteId}`, cleanPlan).catch(
+        () => undefined
+      );
+    }
+    revalidatePath("/cliente");
+    return { success: true, data: cleanPlan };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || "Errore durante il salvataggio della disposizione tavoli",
+    };
+  }
 }

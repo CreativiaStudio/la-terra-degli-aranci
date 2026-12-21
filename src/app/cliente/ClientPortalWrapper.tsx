@@ -10,12 +10,16 @@ import VenueGuide from "./components/VenueGuide";
 import ClientTicketingHub from "./components/ClientTicketingHub";
 import GuestManager from "./components/GuestManager";
 import type { ServiceTicket } from "@/lib/localDb";
+import type { SeatingPlanState } from "@/lib/seatingPlan";
+import { getEventFreezeStatus } from "@/lib/eventWindow";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 
 interface ClientPortalWrapperProps {
   quote: any;
   clientQuotes?: any[];
   experiences?: any[];
   initialDiary?: any;
+  initialSeatingPlan?: SeatingPlanState | null;
   initialTickets?: ServiceTicket[];
   signedPdf?: { available?: boolean } | null;
   contractUrl?: string;
@@ -31,6 +35,7 @@ export default function ClientPortalWrapper({
   clientQuotes = [],
   experiences = [],
   initialDiary,
+  initialSeatingPlan = null,
   initialTickets = [],
   signedPdf,
   contractUrl,
@@ -839,7 +844,20 @@ export default function ClientPortalWrapper({
         )}
 
         {activeTab === "tavoli" && isWedding && (
-          isAreaLocked ? lockedSectionNotice : <GuestManager lang={lang} />
+          isAreaLocked ? (
+            lockedSectionNotice
+          ) : (
+            <GuestManager
+              lang={lang}
+              clientId={quote?.client_id || quote?.clients?.id || ""}
+              quoteId={quote?.id || ""}
+              coupleName={clientName}
+              eventDate={eventDateStr}
+              isDemo={isDemoEntity(quote)}
+              isFrozen={getEventFreezeStatus(eventDateStr).isFrozen && !isHistorical}
+              initialPlan={initialSeatingPlan || initialDiary?.answers?.seating_plan || null}
+            />
+          )
         )}
 
         {activeTab === "acconti" && (

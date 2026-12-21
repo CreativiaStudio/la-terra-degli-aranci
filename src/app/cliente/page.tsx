@@ -11,7 +11,9 @@ import {
   fetchPaymentsForQuoteIdsFromSupabase,
   getQuoteByIdFromSupabase,
   isSupabasePrimaryEnabled,
+  readMetaPayloadFromSupabase,
 } from "@/lib/supabaseDb";
+import type { SeatingPlanState } from "@/lib/seatingPlan";
 import { listPdfsInR2 } from "@/lib/r2";
 import { generateSignature } from "@/lib/crypto";
 import { getQuoteChangesHistory } from "@/app/preventivi/modifica/actions";
@@ -301,6 +303,15 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
 
   const initialDiary = getWeddingDiaryLocal(clientId);
   const initialTickets = selectedQuote?.id ? getServiceTicketsForQuoteLocal(selectedQuote.id) : [];
+  const metaSeatingPlan =
+    !initialDiary?.answers?.seating_plan &&
+    selectedQuote?.id &&
+    isSupabasePrimaryEnabled() &&
+    !isDemoEntity(selectedQuote)
+      ? await readMetaPayloadFromSupabase<SeatingPlanState>(`seating_plan:${selectedQuote.id}`).catch(() => null)
+      : null;
+  const initialSeatingPlan: SeatingPlanState | null =
+    initialDiary?.answers?.seating_plan || metaSeatingPlan || null;
   const serviceChangesHistory = selectedQuote.id
     ? await getQuoteChangesHistory(selectedQuote.id)
     : [];
@@ -390,6 +401,7 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
       clientQuotes={clientQuotes}
       experiences={experiences}
       initialDiary={initialDiary}
+      initialSeatingPlan={initialSeatingPlan}
       initialTickets={initialTickets}
       signedPdf={{ available: Boolean(matchedPdf || selectedQuote.status === "firmato") }}
       contractUrl={contractUrl}

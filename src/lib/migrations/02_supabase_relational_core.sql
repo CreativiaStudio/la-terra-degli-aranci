@@ -333,3 +333,6 @@ BEGIN
     );
   END LOOP;
 END $$;
+
+-- Allineamento colonna sconto_fisso su public.quotes (idempotente)
+ALTER TABLE public.quotes ADD COLUMN IF NOT EXISTS sconto_fisso NUMERIC DEFAULT 0;
