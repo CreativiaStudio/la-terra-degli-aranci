@@ -36,6 +36,7 @@ import {
 import {
   acquireGCalSyncLock,
   applyGCalDeltaWritesToSupabase,
+  bumpCalendarRevisionInSupabase,
   consumeGCalSyncDirty,
   fetchTargetedGCalDeltaContextFromSupabase,
   isSupabasePrimaryEnabled,
@@ -1779,6 +1780,7 @@ export async function syncGoogleCalendarLive(options?: {
                 syncCursors: nextCursors,
                 crystallizedBeforeDate: cursorMeta.crystallizedBeforeDate,
               }).catch(() => undefined),
+              bumpCalendarRevisionInSupabase(now.toISOString()).catch(() => undefined),
             ]);
           } else {
             // Modalità R2 / locale offline (usata anche nei fallback senza Supabase)
@@ -2011,6 +2013,7 @@ export async function syncGoogleCalendarLive(options?: {
           syncCursors: bootstrapCursors,
           crystallizedBeforeDate: cursorMeta.crystallizedBeforeDate,
         }).catch(() => undefined),
+        bumpCalendarRevisionInSupabase(now.toISOString()).catch(() => undefined),
         saveGCalAuthCloud({
           ...currentAuth,
           selected_calendars: calendars,
@@ -2071,7 +2074,7 @@ export async function syncGoogleCalendarLive(options?: {
   }
 }
 
-/** Auto-sync intelligente incrementale (default 90s di stale check). */
+/** Auto-sync intelligente incrementale (default 15s di stale check). */
 let bgGCalSyncInFlight: Promise<unknown> | null = null;
 
 function launchBackgroundIncrementalSync() {
@@ -2089,11 +2092,46 @@ function launchBackgroundIncrementalSync() {
 }
 
 /**
+ * Check incrementale sincrono con single-flight & throttle per `/api/calendario-window?live=1`:
+ * - Se fresco (<= maxAgeMs) non chiama Google API ($0 quota).
+ * - Se stale (> maxAgeMs) esegue una sola syncToken incrementale protetta da lock atomico.
+ */
+export async function syncGCalIncrementalFastIfStale(maxAgeMs: number = 15_000): Promise<{
+  checked: boolean;
+  synced: boolean;
+  changedCount: number;
+  lastSyncedAt: string | null;
+}> {
+  const auth = await getGCalAuthCloud();
+  if (!auth.connected || !auth.refresh_token) {
+    return { checked: false, synced: false, changedCount: 0, lastSyncedAt: auth.last_synced_at || null };
+  }
+  const lastMs = auth.last_synced_at ? new Date(auth.last_synced_at).getTime() : 0;
+  const stale = !Number.isFinite(lastMs) || Date.now() - lastMs > maxAgeMs;
+  if (!stale) {
+    return { checked: false, synced: false, changedCount: 0, lastSyncedAt: auth.last_synced_at || null };
+  }
+  const res = (await Promise.race([
+    launchBackgroundIncrementalSync(),
+    new Promise<{ success: false; skipped: true }>((resolve) =>
+      setTimeout(() => resolve({ success: false, skipped: true }), 8000)
+    ),
+  ])) as { success?: boolean; skipped?: boolean; count?: number };
+  const freshAuth = await getGCalAuthCloud().catch(() => auth);
+  return {
+    checked: true,
+    synced: Boolean(res?.success && !res?.skipped),
+    changedCount: res?.success && !res?.skipped ? Number(res.count || 0) : 0,
+    lastSyncedAt: freshAuth.last_synced_at || auth.last_synced_at || null,
+  };
+}
+
+/**
  * Trigger ultra-leggero ($0 egress Supabase): controlla solo `getGCalAuthCloud()` su R2
- * e se sono passati > `maxAgeMs` (90s) avvia la sync incrementale in background con `after()`,
+ * e se sono passati > `maxAgeMs` (15s) avvia la sync incrementale in background con `after()`,
  * senza MAI rileggere l'intera tabella `gcal_events`.
  */
-export async function triggerGCalIncrementalSyncIfStale(maxAgeMs: number = 90_000): Promise<{
+export async function triggerGCalIncrementalSyncIfStale(maxAgeMs: number = 15_000): Promise<{
   auth: GoogleCalendarAuth;
   triggered: boolean;
 }> {
@@ -2119,7 +2157,7 @@ export async function triggerGCalIncrementalSyncIfStale(maxAgeMs: number = 90_00
  * e abbiamo già gli eventi salvati in cloud, restituisce subito la vista salvata (<50ms)
  * senza bloccare la navigazione e aggiorna in background se più vecchio di `maxAgeMs`.
  */
-export async function ensureGCalFreshSync(maxAgeMs: number = 90_000): Promise<{
+export async function ensureGCalFreshSync(maxAgeMs: number = 15_000): Promise<{
   synced: boolean;
   auth: GoogleCalendarAuth;
   state: GCalCloudSyncState;

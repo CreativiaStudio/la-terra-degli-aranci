@@ -1294,6 +1294,7 @@ export default function SegreteriaClient({
           registeredClients={[]}
           paidQuoteIds={calendarData.paidQuoteIds}
           loadedWindow={calendarData.loadedWindow}
+          calendarRev={calendarData.calendarRev}
           onFocusAppointmentDate={(iso) => {
             setFocusRange("giorno");
             setFocusDate(iso);

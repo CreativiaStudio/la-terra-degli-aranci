@@ -63,6 +63,7 @@ export default async function CalendarioPage({
       registeredClients={data.registeredClients}
       paidQuoteIds={data.paidQuoteIds}
       loadedWindow={data.loadedWindow}
+      calendarRev={data.calendarRev}
     />
   );
 }

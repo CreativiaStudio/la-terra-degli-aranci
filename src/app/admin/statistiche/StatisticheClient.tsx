@@ -303,7 +303,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
           </h1>
           <p style={{ margin: "0.4rem 0 0 0", color: "#64748b", fontSize: "0.94rem" }}>
             Dati reali da Supabase EU &amp; Google Calendar ({formatDateIt(bundle.totaleAnniCoperti.minDate)} → {formatDateIt(bundle.totaleAnniCoperti.maxDate)}):{" "}
-            <strong>{bundle.totaliGlobali.ricevimentiTotali} ricevimenti</strong> ({bundle.totaliGlobali.confermatiTotali} confermati, {bundle.totaliGlobali.opzioniTotali} opzioni <code>?</code>) &bull;{" "}
+            <strong>{bundle.totaliGlobali.ricevimentiTotali} ricevimenti</strong> ({bundle.totaliGlobali.confermatiTotali} confermati, {bundle.totaliGlobali.opzioniTotali} opzioni ⏳) &bull;{" "}
             <strong>{bundle.totaliGlobali.appuntamentiTotali} appuntamenti</strong>
             {bundle.totaliGlobali.amiciTotali > 0 && ` • ${bundle.totaliGlobali.amiciTotali} eventi amici esclusi dai conteggi commerciali`}.
           </p>
@@ -491,7 +491,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                 { key: "cerimonie2026", label: "🕊️ Comunioni & Battesimi 2026" },
                 { key: "cerimonie2027", label: "🕊️ Comunioni & Battesimi 2027" },
                 { key: "pagodina", label: "🏛️ Villa Pagodina (Tutti)" },
-                { key: "opzioni", label: "❓ Opzioni Verbali (?)" },
+                { key: "opzioni", label: "⏳ Opzioni (7gg)" },
               ].map((p) => {
                 const active = filterPreset === p.key;
                 return (
@@ -1274,7 +1274,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                     </td>
                     <td style={{ padding: "0.75rem 0.7rem", textAlign: "right", fontWeight: 800 }}>{r.eventiTotali}</td>
                     <td style={{ padding: "0.75rem 0.7rem", textAlign: "right", color: "#64748b" }}>
-                      <strong style={{ color: "#16a34a" }}>{r.confermati}</strong> / <strong style={{ color: "#b45f0c" }}>{r.opzioni} ?</strong>
+                      <strong style={{ color: "#16a34a" }}>{r.confermati}</strong> / <strong style={{ color: "#b45f0c" }}>{r.opzioni} ⏳</strong>
                     </td>
                   </tr>
                 ))}

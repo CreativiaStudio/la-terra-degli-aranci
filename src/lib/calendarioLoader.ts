@@ -7,6 +7,7 @@ import {
   fetchCalendarQuotesWindowFromSupabase,
   fetchPaidPaymentStatusFromSupabase,
   isSupabasePrimaryEnabled,
+  readCalendarRevisionFromSupabase,
   readMetaPayloadFromSupabase,
 } from "@/lib/supabaseDb";
 import { buildPaidQuoteIdsSet, mergePaymentsDeduplicated } from "@/lib/gcalSmartParser";
@@ -80,6 +81,7 @@ export interface CalendarioPagePayload {
   registeredClients: RegisteredClientOption[];
   paidQuoteIds: string[];
   loadedWindow: { start: string; end: string };
+  calendarRev: string | null;
 }
 
 /** Allega il record cliente a una quote proveniente da `store.quotes` (che non lo contiene). */
@@ -130,8 +132,9 @@ function stripPendingFinancials(p: PendingContractLocal): PendingContractLocal {
 export async function loadCalendarioPageData(options: {
   includeFinancials: boolean;
   centerMonth?: string;
+  forceFresh?: boolean;
 }): Promise<CalendarioPagePayload> {
-  const { includeFinancials, centerMonth } = options;
+  const { includeFinancials, centerMonth, forceFresh = false } = options;
   const loadedWindow = computeCalendarWindowBounds(centerMonth);
   await hydrateStoreFromCloud({ scopes: ["r2"] });
 
@@ -143,10 +146,10 @@ export async function loadCalendarioPageData(options: {
   const signedContracts = (store.signed_contracts || []).filter(Boolean);
   const sbPrimary = isSupabasePrimaryEnabled();
 
-  const [quotesRaw, signedPdfs, openDayData, sbGCalWindow, triggerRes, fullFallbackGCal, sbPaymentStatus, sbAnomalies, sbWindowAppointments] =
+  const [quotesRaw, signedPdfs, openDayData, sbGCalWindow, triggerRes, fullFallbackGCal, sbPaymentStatus, sbAnomalies, sbWindowAppointments, sbCalendarRev] =
     await Promise.all([
       sbPrimary
-        ? fetchCalendarQuotesWindowFromSupabase(loadedWindow.start, loadedWindow.end).catch(() => [])
+        ? fetchCalendarQuotesWindowFromSupabase(loadedWindow.start, loadedWindow.end, forceFresh).catch(() => [])
         : getQuotesFast(),
       includeFinancials
         ? Promise.all([
@@ -158,17 +161,18 @@ export async function loadCalendarioPageData(options: {
         : Promise.resolve([]),
       includeFinancials ? getOpenDayAdminData().catch(() => ({ openDayClients: [] })) : Promise.resolve({ openDayClients: [] }),
       sbPrimary
-        ? fetchCalendarGCalEventsWindowFromSupabase(loadedWindow.start, loadedWindow.end).catch(() => null)
+        ? fetchCalendarGCalEventsWindowFromSupabase(loadedWindow.start, loadedWindow.end, forceFresh).catch(() => null)
         : Promise.resolve(null),
-      sbPrimary ? triggerGCalIncrementalSyncIfStale(90_000).catch(() => null) : Promise.resolve(null),
-      sbPrimary ? Promise.resolve(null) : ensureGCalFreshSync(90_000).catch(() => null),
-      sbPrimary ? fetchPaidPaymentStatusFromSupabase().catch(() => null) : Promise.resolve(null),
+      sbPrimary ? triggerGCalIncrementalSyncIfStale(15_000).catch(() => null) : Promise.resolve(null),
+      sbPrimary ? Promise.resolve(null) : ensureGCalFreshSync(15_000).catch(() => null),
+      sbPrimary ? fetchPaidPaymentStatusFromSupabase(forceFresh).catch(() => null) : Promise.resolve(null),
       sbPrimary && includeFinancials
         ? readMetaPayloadFromSupabase<any[]>("anomalies").catch(() => null)
         : Promise.resolve(null),
       sbPrimary
-        ? fetchAppointmentsWindowFromSupabase(loadedWindow.start, loadedWindow.end).catch(() => null)
+        ? fetchAppointmentsWindowFromSupabase(loadedWindow.start, loadedWindow.end, forceFresh).catch(() => null)
         : Promise.resolve(null),
+      sbPrimary ? readCalendarRevisionFromSupabase().catch(() => null) : Promise.resolve(null),
     ]);
 
   const quotes: any[] = Array.isArray(quotesRaw) ? [...quotesRaw] : [];
@@ -395,5 +399,6 @@ export async function loadCalendarioPageData(options: {
     registeredClients,
     paidQuoteIds: Array.from(paidQuoteIdsSet),
     loadedWindow,
+    calendarRev: sbCalendarRev || gcalAuthRaw.last_synced_at || null,
   };
 }

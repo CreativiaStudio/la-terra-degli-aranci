@@ -97,6 +97,7 @@ interface CalendarioClientProps {
   registeredClients?: RegisteredClientOption[];
   paidQuoteIds?: string[];
   loadedWindow?: { start: string; end: string };
+  calendarRev?: string | null;
   roleMode?: "admin" | "segreteria";
   onFocusAppointmentDate?: (isoDate: string) => void;
 }
@@ -149,6 +150,8 @@ interface CalendarEvent {
   /** true se l'evento ha il prefisso '?' su Google Calendar e NON ha ancora alcun acconto registrato in Cassa. */
   awaitingDeposit?: boolean;
   isOptionDeadline?: boolean;
+  /** Data evento collegata (`YYYY-MM-DD`) quando la pillola rappresenta una Scadenza Opzione. */
+  optionTargetDate?: string;
   isInternalMemo?: boolean;
   hasIncompleteData?: boolean;
   clientId?: string;
@@ -195,9 +198,9 @@ const PAGODINA_TEXT = "#ffffff";
 const PAGODINA_SOFT_BG = "#dcfce7";
 const PAGODINA_SOFT_TEXT = "#14532d";
 
-const OPTION_LIGHT_BG = "#fef9c3"; // giallo chiaro Opzioni
-const OPTION_LIGHT_BORDER = "#ca8a04";
-const OPTION_LIGHT_TEXT = "#854d0e";
+const OPTION_LIGHT_BG = "#f3e8ff"; // viola chiaro Opzioni (coordinato con GCal Viola)
+const OPTION_LIGHT_BORDER = "#9333ea";
+const OPTION_LIGHT_TEXT = "#581c87";
 
 const VISIT_BG = "#dbeafe"; // blu Visite / Appuntamenti
 const VISIT_BORDER = "#3b82f6";
@@ -267,7 +270,7 @@ const TURNO_LABEL: Record<TurnoKey, string> = { pranzo: "☀️ Pranzo", cena: "
 
 const LEVEL_STYLE: Record<AvailLevel, { bg: string; border: string; text: string; label: string }> = {
   libera: { bg: GREEN_BG, border: GREEN_BORDER, text: GREEN_TEXT, label: "🟢 Libera 100%" },
-  opzione: { bg: AMBER_BG, border: AMBER_BORDER, text: AMBER_TEXT, label: "🟡 Opzione (7gg)" },
+  opzione: { bg: OPTION_LIGHT_BG, border: OPTION_LIGHT_BORDER, text: OPTION_LIGHT_TEXT, label: "⏳ Opzione (7gg)" },
   parziale: { bg: "#ffedd5", border: "#fb923c", text: "#9a3412", label: "🟠 Parzialmente libera" },
   occupata: { bg: RED_BG, border: RED_BORDER, text: RED_TEXT, label: "🔴 Piena / Occupata" },
 };
@@ -306,12 +309,12 @@ const DAY_STATE_STYLE: Record<
     label: "🟠 Parziale",
   },
   opzione: {
-    bg: "#fefce8",
-    border: `2px solid ${AMBER_BORDER}`,
-    chipBg: AMBER_BG,
-    chipText: AMBER_TEXT,
-    chipBorder: AMBER_BORDER,
-    label: "🟡 Opzione",
+    bg: "#faf5ff",
+    border: `2px solid ${OPTION_LIGHT_BORDER}`,
+    chipBg: OPTION_LIGHT_BG,
+    chipText: OPTION_LIGHT_TEXT,
+    chipBorder: OPTION_LIGHT_BORDER,
+    label: "⏳ Opzione",
   },
   saturo: {
     bg: "#fef2f2",
@@ -484,7 +487,7 @@ function resolveSala(
 function optionStatusLabel(evt: CalendarEvent): string {
   if (evt.scaduta) return "⚠️ OPZIONE 7GG SCADUTA";
   const giorni = Math.max(0, Number(evt.giorniRimanenti ?? 0));
-  return `🟡 OPZIONE 7GG (mancano ${giorni} gg)`;
+  return `⏳ OPZIONE 7GG (mancano ${giorni} gg)`;
 }
 
 const OPTION_FORMULA_LABEL: Record<OptionFormula, string> = {
@@ -548,6 +551,7 @@ function quickOptionToEvents(o: QuickCalendarOptionLocal): CalendarEvent[] {
     data: deadlineDate,
     ora: "Intera giornata",
     isOptionDeadline: true,
+    optionTargetDate: String(o.data_evento || "").slice(0, 10) || undefined,
     note: [
       `Scadenza opzione per data evento ${eventDateIt || o.data_evento}.`,
       o.note || "",
@@ -1176,6 +1180,24 @@ function buildEvents(
     const isFullVillaGCal =
       !isAppointment && !isInternal && !isOptionDeadline && loc === "laterradegliaranci" && (isWedding || !hasTime);
 
+    const rawSummaryClean = String(g.summary || "").trim();
+    const cleanNoteExtra = String(g.note_pulite || "").trim();
+    const descExtra = String(g.description || "").trim();
+    const noteParts: string[] = [];
+    if (rawSummaryClean) noteParts.push(`Sincronizzato da Google Calendar: ${rawSummaryClean}`);
+    if (cleanNoteExtra && !rawSummaryClean.toLowerCase().includes(cleanNoteExtra.toLowerCase())) {
+      noteParts.push(`Note: ${cleanNoteExtra}`);
+    }
+    if (descExtra && descExtra.toLowerCase() !== rawSummaryClean.toLowerCase()) {
+      noteParts.push(descExtra);
+    }
+    const fullGcalNote = noteParts.join("\n") || `Sincronizzato da Google Calendar (${g.summary})`;
+    const extractedOptionTargetIso = isOptionDeadline
+      ? extractTargetDateFromDeadlineSummary(g.summary, data)
+      : null;
+    const linkedTargetIso =
+      extractedOptionTargetIso && extractedOptionTargetIso !== data ? extractedOptionTargetIso : undefined;
+
     const gcalEventObj: CalendarEvent = {
       id: String(g.id),
       quoteId: gcalQuoteId,
@@ -1193,7 +1215,7 @@ function buildEvents(
       invitati: Number(g.ospiti_previsti || 0),
       importo: 0,
       sala: loc === "giardino" ? "evento_in_giardino" : isFullVillaGCal ? "esclusiva_villa" : loc,
-      note: g.note_pulite || g.description || `Sincronizzato da Google Calendar (${g.summary})`,
+      note: fullGcalNote,
       isSigned: !isAppointment && !isInternal && !isTrueOption,
       isPending: isTrueOption,
       tipoEsclusiva: isFullVillaGCal ? "esclusiva" : "semi_esclusiva",
@@ -1203,6 +1225,7 @@ function buildEvents(
       isVerbalOption: false,
       awaitingDeposit,
       isOptionDeadline,
+      optionTargetDate: linkedTargetIso,
       isInternalMemo: isInternal,
       hasIncompleteData: Boolean(g.has_incomplete_data),
       isAmici: Boolean(g.is_amici),
@@ -1217,7 +1240,7 @@ function buildEvents(
 
     // Doppia presenza speculare: una "Scadenza opzione" di Roberto proietta nel gestionale anche lo slot sulla data evento
     if (isOptionDeadline && (g as any).tda_entity_type !== "option_deadline") {
-      const targetIso = extractTargetDateFromDeadlineSummary(g.summary, data);
+      const targetIso = linkedTargetIso;
       const todayStr = reference.toISOString().slice(0, 10);
       if (targetIso && targetIso !== data && data >= todayStr) {
         const alreadyPresent = events.some(
@@ -1238,8 +1261,9 @@ function buildEvents(
             isSigned: false,
             isPending: true,
             isOptionDeadline: false,
+            optionTargetDate: targetIso,
             scadenza: data,
-            note: `Slot opzionato fino al ${formatDateOnly(data)} (da promemoria GCal: ${g.summary})`,
+            note: `Slot opzionato fino al ${formatDateOnly(data)} · Voce Google Calendar: ${g.summary}`,
           });
         }
       }
@@ -1595,7 +1619,7 @@ function describeTurno(tp: TurnoPlan): { text: string; tone: "free" | "partial" 
   if (tp.exclusive) {
     const isOption = tp.bianca.tone === "option";
     return {
-      text: `${isOption ? "🟡 Opzione esclusiva villa" : "👑 Esclusiva villa"} · ${tp.exclusive.clientName}`,
+      text: `${isOption ? "⏳ Opzione esclusiva villa" : "👑 Esclusiva villa"} · ${tp.exclusive.clientName}`,
       tone: isOption ? "partial" : "busy",
     };
   }
@@ -1879,6 +1903,7 @@ export default function CalendarioClient({
   registeredClients = [],
   paidQuoteIds = [],
   loadedWindow,
+  calendarRev,
   roleMode = "admin",
   onFocusAppointmentDate,
 }: CalendarioClientProps) {
@@ -2171,7 +2196,98 @@ export default function CalendarioClient({
   const [dismissingAnomalyId, setDismissingAnomalyId] = useState<string | null>(null);
   const pendingGCalPopupSyncRef = useRef(false);
   const handleSyncLiveRef = useRef<() => Promise<void>>(async () => {});
+  const lastRevRef = useRef<string>(calendarRev || gcalAuth?.last_synced_at || "");
+  const livePollInFlightRef = useRef(false);
+  const lastFocusCheckAtRef = useRef(0);
+  const liveBackoffRef = useRef(0);
   const gcalAccountEmail = gcalAuth?.email || "segreteriatda@gmail.com";
+
+  useEffect(() => {
+    const next = calendarRev || gcalAuth?.last_synced_at || "";
+    if (next) lastRevRef.current = next;
+  }, [calendarRev, gcalAuth?.last_synced_at]);
+
+  // Live sync "in simbiosi" con Google Calendar:
+  // - Controlla solo calendar_rev (zero egress se invariato) ogni 20s SOLO a scheda visibile (!document.hidden).
+  // - Rientro sulla finestra/tab triggera un check immediato (throttle 8s).
+  // - Backoff esponenziale su errori 429/5xx fino a 120s per garantire massima stabilità.
+  useEffect(() => {
+    if (!gcalAuth?.connected) return;
+    let disposed = false;
+    let timerId: number | null = null;
+    const POLL_BASE_MS = 20_000;
+    const MAX_BACKOFF_MS = 120_000;
+
+    const runLiveCheck = async () => {
+      if (disposed || livePollInFlightRef.current) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      livePollInFlightRef.current = true;
+      try {
+        const ym = format(currentMonth, "yyyy-MM");
+        const qs = new URLSearchParams({ month: ym, live: "1" });
+        if (lastRevRef.current) qs.set("sinceRev", lastRevRef.current);
+        const res = await fetch(`/api/calendario-window?${qs.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) {
+          if (res.status === 429 || res.status >= 500) {
+            liveBackoffRef.current = Math.min(
+              MAX_BACKOFF_MS,
+              liveBackoffRef.current > 0 ? liveBackoffRef.current * 2 : POLL_BASE_MS * 2
+            );
+          }
+          return;
+        }
+        liveBackoffRef.current = 0;
+        const data = await res.json();
+        if (disposed || !data) return;
+        if (data.rev) lastRevRef.current = String(data.rev);
+        if (data.unchanged === false) {
+          if (Array.isArray(data.quotes)) setActiveQuotes(data.quotes);
+          if (Array.isArray(data.gcalEvents)) setActiveGcalEvents(data.gcalEvents);
+          if (Array.isArray(data.localAppointments)) setActiveAppointments(data.localAppointments);
+          if (Array.isArray(data.paidQuoteIds)) setActivePaidQuoteIds(data.paidQuoteIds);
+          if (data.loadedWindow) setCurrentWindow(data.loadedWindow);
+          setToast("🔄 Calendario aggiornato da Google Calendar");
+          window.setTimeout(() => setToast(""), 3500);
+        }
+      } catch {
+        liveBackoffRef.current = Math.min(
+          MAX_BACKOFF_MS,
+          liveBackoffRef.current > 0 ? liveBackoffRef.current * 2 : POLL_BASE_MS * 2
+        );
+      } finally {
+        livePollInFlightRef.current = false;
+      }
+    };
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      const delay = liveBackoffRef.current > 0 ? liveBackoffRef.current : POLL_BASE_MS;
+      timerId = window.setTimeout(async () => {
+        await runLiveCheck();
+        scheduleNext();
+      }, delay);
+    };
+
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const nowMs = Date.now();
+      if (nowMs - lastFocusCheckAtRef.current < 8_000) return;
+      lastFocusCheckAtRef.current = nowMs;
+      void runLiveCheck();
+    };
+
+    scheduleNext();
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    window.addEventListener("focus", onVisibilityOrFocus);
+    return () => {
+      disposed = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+      document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+      window.removeEventListener("focus", onVisibilityOrFocus);
+    };
+  }, [gcalAuth?.connected, currentMonth]);
 
   const handleOpenGoogleCalendar = (url: string, helperToast?: string) => {
     pendingGCalPopupSyncRef.current = Boolean(gcalAuth?.connected);
@@ -3017,7 +3133,7 @@ export default function CalendarioClient({
               </h2>
               <p style={{ margin: "0.4rem 0 0 0", fontSize: "0.88rem", color: "#78716c", lineHeight: 1.55 }}>
                 Connessione ufficiale Google OAuth 2.0 (Zero password richieste, conforme GDPR). Sincronizza in
-                tempo reale le opzioni verbali (?), gli appuntamenti e le date occupate.
+                tempo reale le conferme senza acconto (?), le opzioni 7gg (⏳), gli appuntamenti e le date occupate.
               </p>
             </div>
             <a
@@ -3497,8 +3613,8 @@ export default function CalendarioClient({
                 <span style={{ background: "#ffedd5", color: "#9a3412", border: "1px solid #fb923c", padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
                   🟠 {monthPartialDays} parziali
                 </span>
-                <span style={{ background: AMBER_BG, color: AMBER_TEXT, border: `1px solid ${AMBER_BORDER}`, padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
-                  🟡 {monthOptionDays} opzione
+                <span style={{ background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px solid ${OPTION_LIGHT_BORDER}`, padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
+                  ⏳ {monthOptionDays} opzione
                 </span>
                 <span style={{ background: RED_BG, color: RED_TEXT, border: `1px solid ${RED_BORDER}`, padding: "2px 8px", borderRadius: "999px", fontWeight: 800 }}>
                   🔴 {monthFullDays} pieni
@@ -3519,7 +3635,7 @@ export default function CalendarioClient({
                   🏡 Villa Pagodina
                 </span>
                 <span style={{ background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px dashed ${OPTION_LIGHT_BORDER}`, padding: "2px 8px", borderRadius: "999px" }}>
-                  🟡 Opzione (Scadenza)
+                  ⏳ Opzione (7gg / Scadenza)
                 </span>
                 <span style={{ background: VISIT_BG, color: VISIT_TEXT, border: `1px solid ${VISIT_BORDER}`, padding: "2px 8px", borderRadius: "999px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
                   <span style={{ width: "7px", height: "7px", borderRadius: "999px", background: TDA_CONFIRMED_BG, display: "inline-block" }} />
@@ -3840,13 +3956,13 @@ export default function CalendarioClient({
                               : isVisita
                                 ? `${evt.ora && evt.ora !== "Intera giornata" ? evt.ora + " " : "🕒 "}`
                                 : isVP
-                                  ? `${isPending ? "❓ " : turnoGlyph}VP · `
+                                  ? `${isPending ? "⏳ " : turnoGlyph}VP · `
                                   : isGarden
                                     ? `${turnoGlyph}🌿 `
                                     : isAmici
                                       ? `${turnoGlyph}🏷️ `
                                       : isPending
-                                        ? `${turnoGlyph}❓ `
+                                        ? `${evt.isOptionDeadline ? "⏳ Scad. " : "⏳ "}`
                                         : turnoGlyph;
 
                             return (
@@ -4174,13 +4290,13 @@ export default function CalendarioClient({
                             : isVisita
                               ? `${evt.ora && evt.ora !== "Intera giornata" ? evt.ora + " " : "🕒 "}`
                               : isVP
-                                ? `${isPending ? "❓ " : turnoGlyph}VP · `
+                                ? `${isPending ? "⏳ " : turnoGlyph}VP · `
                                 : isGarden
                                   ? `${turnoGlyph}🌿 `
                                   : isAmici
                                     ? `${turnoGlyph}🏷️ `
                                     : isPending
-                                      ? `${turnoGlyph}❓ `
+                                      ? `${evt.isOptionDeadline ? "⏳ Scad. " : "⏳ "}`
                                       : turnoGlyph;
 
                           return (
@@ -4515,7 +4631,7 @@ export default function CalendarioClient({
                 </span>
                 {renderSideOccupantBtn(
                   slot.occupant,
-                  isOpt ? `🟡 Opzione · ${macroLabel}` : `🟠 ${macroLabel}`
+                  isOpt ? `⏳ Opzione · ${macroLabel}` : `🟠 ${macroLabel}`
                 )}
               </div>
             );
@@ -4564,7 +4680,7 @@ export default function CalendarioClient({
                 renderSideOccupantBtn(
                   tp.exclusive,
                   tp.bianca.tone === "option"
-                    ? "🟡 Opzione Esclusiva Intera Location"
+                    ? "⏳ Opzione Esclusiva Intera Location"
                     : "👑 Esclusiva Intera Location (TDA)"
                 )
               ) : lockedByOtherTurnoExclusive ? (
@@ -4601,7 +4717,7 @@ export default function CalendarioClient({
                 const isOptExt = Boolean(ext.isPending || ext.status === "opzione" || ext.isVerbalOption);
                 return renderSideOccupantBtn(
                   ext,
-                  isOptExt ? `🟡 Opzione · ${ext.sottoTipo || "Evento"}` : `🟠 Extra turno · ${ext.sottoTipo || "Evento"}`
+                  isOptExt ? `⏳ Opzione · ${ext.sottoTipo || "Evento"}` : `🟠 Extra turno · ${ext.sottoTipo || "Evento"}`
                 );
               })}
 
@@ -4609,7 +4725,7 @@ export default function CalendarioClient({
                 const isOpt = Boolean(vp.isPending || vp.status === "opzione" || vp.isVerbalOption);
                 return renderSideOccupantBtn(
                   vp,
-                  isOpt ? "🟡 Opzione · 🏡 Villa Pagodina" : "🏡 Villa Pagodina"
+                  isOpt ? "⏳ Opzione · 🏡 Villa Pagodina" : "🏡 Villa Pagodina"
                 );
               })}
 
@@ -5129,11 +5245,99 @@ export default function CalendarioClient({
                     </span>
                   )}
                   {(selectedEvent.isOptionDeadline || selectedEvent.isPending) && !selectedEvent.awaitingDeposit && (
-                    <span style={{ background: "#fef3c7", color: "#92400e", padding: "2px 8px", borderRadius: "8px", fontSize: "0.75rem", fontWeight: 700 }}>
-                      ⏳ Opzione attiva
+                    <span style={{ background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px solid ${OPTION_LIGHT_BORDER}`, padding: "2px 9px", borderRadius: "8px", fontSize: "0.75rem", fontWeight: 800 }}>
+                      {selectedEvent.isOptionDeadline ? "⏳ Scadenza Opzione" : "⏳ Opzione 7gg Attiva"}
                     </span>
                   )}
                 </div>
+                {selectedEvent.isGCal && (selectedEvent.isOptionDeadline || selectedEvent.isPending) && !selectedEvent.awaitingDeposit && (
+                  <div
+                    style={{
+                      marginBottom: "0.75rem",
+                      padding: "0.65rem 0.85rem",
+                      borderRadius: "10px",
+                      background: OPTION_LIGHT_BG,
+                      border: `1.5px solid ${OPTION_LIGHT_BORDER}`,
+                      color: OPTION_LIGHT_TEXT,
+                      fontSize: "0.82rem",
+                      display: "flex",
+                      flexWrap: "wrap",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "0.5rem",
+                    }}
+                  >
+                    {selectedEvent.isOptionDeadline && selectedEvent.optionTargetDate ? (
+                      <>
+                        <span>
+                          <strong>⏳ Doppia Data Opzione Collegata:</strong> data evento opzionata{" "}
+                          <strong>{formatDateOnly(selectedEvent.optionTargetDate)}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = selectedEvent.optionTargetDate!;
+                            const [y, m] = target.split("-").map(Number);
+                            if (y && m) setCurrentMonth(new Date(y, m - 1, 1));
+                            setSelectedDayIso(target);
+                            setSelectedEvent(null);
+                            setEditForm(null);
+                          }}
+                          style={{
+                            padding: "0.38rem 0.78rem",
+                            borderRadius: "8px",
+                            border: "none",
+                            background: OPTION_LIGHT_BORDER,
+                            color: "#ffffff",
+                            fontSize: "0.76rem",
+                            fontWeight: 800,
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                            fontFamily: "inherit",
+                          }}
+                        >
+                          📅 Vai alla data evento →
+                        </button>
+                      </>
+                    ) : !selectedEvent.isOptionDeadline && selectedEvent.scadenza ? (
+                      <>
+                        <span>
+                          <strong>⏳ Doppia Data Opzione Collegata:</strong> scadenza fissata al{" "}
+                          <strong>{formatDateOnly(selectedEvent.scadenza)}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = selectedEvent.scadenza!;
+                            const [y, m] = target.split("-").map(Number);
+                            if (y && m) setCurrentMonth(new Date(y, m - 1, 1));
+                            setSelectedDayIso(target);
+                            setSelectedEvent(null);
+                            setEditForm(null);
+                          }}
+                          style={{
+                            padding: "0.38rem 0.78rem",
+                            borderRadius: "8px",
+                            border: "none",
+                            background: OPTION_LIGHT_BORDER,
+                            color: "#ffffff",
+                            fontSize: "0.76rem",
+                            fontWeight: 800,
+                            cursor: "pointer",
+                            whiteSpace: "nowrap",
+                            fontFamily: "inherit",
+                          }}
+                        >
+                          ⏳ Vai alla scadenza →
+                        </button>
+                      </>
+                    ) : (
+                      <span>
+                        <strong>⏳ Opzione 7gg gestita da Google Calendar:</strong> nessuna data evento collegata riconosciuta nel titolo.
+                      </span>
+                    )}
+                  </div>
+                )}
                 {selectedEvent.awaitingDeposit && (
                   <div
                     style={{
@@ -5426,7 +5630,7 @@ export default function CalendarioClient({
             )}
 
             {/* Blocco ciclo di vita: opzione pending con azioni rapide (solo Admin) */}
-            {!isSegreteria && selectedEvent.isPending && !selectedEvent.isQuickOption && (
+            {!isSegreteria && selectedEvent.isPending && !selectedEvent.isQuickOption && !selectedEvent.isGCal && (
               <div style={{
                 background: "#fff7ed",
                 border: `1px solid ${COLOR_PENDING}`,

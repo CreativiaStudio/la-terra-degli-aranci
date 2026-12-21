@@ -743,7 +743,14 @@ test("Suite 24 — Sistema Opzioni 7gg a Doppia Presenza, SES -1gg e Hard Gate A
         path.join(projectRoot, "src/app/admin/calendario/CalendarioClient.tsx"),
         "utf8"
       );
-      assert.match(calSrc, /OPTION_LIGHT_BG\s*=\s*"#fef9c3"/);
+      assert.match(calSrc, /OPTION_LIGHT_BG\s*=\s*"#f3e8ff"/);
+      assert.match(calSrc, /OPTION_LIGHT_BORDER\s*=\s*"#9333ea"/);
+      assert.match(calSrc, /optionTargetDate/);
+      assert.match(calSrc, /live=1|live:\s*"1"/);
+      assert.match(calSrc, /sinceRev/);
+      assert.match(calSrc, /document\.hidden/);
+      assert.doesNotMatch(calSrc, /isPending\s*\?\s*"❓/);
+      assert.doesNotMatch(calSrc, /turnoGlyph\}❓/);
       assert.match(calSrc, /Proroga \+7gg/);
       assert.match(calSrc, /quickOptionToEvents/);
       assert.doesNotMatch(calSrc, /Banquetting|celiachia|Revoca opzione/i);

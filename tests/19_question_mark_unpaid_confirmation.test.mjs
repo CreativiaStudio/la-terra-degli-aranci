@@ -371,3 +371,38 @@ test("5. Edge cases ('? Amico', summary normalizzato + gcal_raw_summary '?', sta
     restoreLocalDatabases(backup);
   }
 });
+
+test("6. Refusi reali Roberto su opzioni ('Scadednza', 'Scadenxa', 'Optione', '? Opzione') e netta separazione da '?' conferma", () => {
+  // Conferma senza acconto pura
+  const cioffi = parseSmartGCalEvent({ summary: "? Evento sala Tufo Cioffi", start: "2026-12-22T19:30:00+01:00" });
+  assert.equal(cioffi.event_kind, "evento");
+  assert.equal(cioffi.is_unpaid_confirmation, true);
+  assert.equal(cioffi.is_option_deadline, false);
+  assert.equal(isQuestionMarkUnpaidEvent(cioffi), true);
+
+  // Scadenze con refusi di Roberto
+  for (const s of [
+    "Scadednza optione 4 sett. 2026 - Della Rocca 3335290774",
+    "Scadenxa optione 27-06-2026 Marano 3387854549",
+    "Scadenza opzione Turrini (BMT) 3387824647 6.2.27",
+  ]) {
+    const parsed = parseSmartGCalEvent({ summary: s, start: "2026-12-23" });
+    assert.equal(parsed.event_kind, "opzione", `Atteso opzione per: ${s}`);
+    assert.equal(parsed.is_option_deadline, true, `Atteso is_option_deadline=true per: ${s}`);
+    assert.equal(parsed.is_unpaid_confirmation, false, `Non deve essere conferma '?' per: ${s}`);
+    assert.equal(isQuestionMarkUnpaidEvent({ summary: s }), false);
+  }
+
+  // Prefissi espliciti Opzione/Optione (incluso '? Opzione ...'): sono opzioni, NON conferme '?' e NON scadenze
+  for (const s of [
+    "Optione 3 maggio sala bianca prima comunione musella 3335051989",
+    "? Opzione 31 Maggio Chello 3348620058",
+    "OPZIONE Mario Rossi (scade il 22/12/2026) · Esclusiva",
+  ]) {
+    const parsed = parseSmartGCalEvent({ summary: s, start: "2027-05-03T12:00:00+02:00" });
+    assert.equal(parsed.event_kind, "opzione", `Atteso opzione per: ${s}`);
+    assert.equal(parsed.is_option_deadline, false, `Non deve essere scadenza per: ${s}`);
+    assert.equal(parsed.is_unpaid_confirmation, false, `Non deve essere conferma '?' per: ${s}`);
+    assert.equal(isQuestionMarkUnpaidEvent({ summary: s }), false);
+  }
+});

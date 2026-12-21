@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { getGCalAuthCloud } from "@/lib/gcalCloudStore";
 import { syncGoogleCalendarLive } from "@/lib/calendarSyncEngine";
+import { invalidateDataCache } from "@/lib/dataHelper";
+import { invalidateGCalProjectionCache } from "@/lib/gcalProjection";
 import { logActivity, logError } from "@/lib/blackbox";
 
 export const dynamic = "force-dynamic";
@@ -34,6 +37,12 @@ export async function POST(req: NextRequest) {
 
     const result = await syncGoogleCalendarLive({ force: true });
     if (result.success) {
+      invalidateDataCache();
+      invalidateGCalProjectionCache();
+      revalidatePath("/admin/calendario");
+      revalidatePath("/segreteria");
+      revalidatePath("/admin");
+      revalidatePath("/admin/eventi");
       logActivity({
         category: "EVENTI",
         actor: "Google Calendar Webhook",

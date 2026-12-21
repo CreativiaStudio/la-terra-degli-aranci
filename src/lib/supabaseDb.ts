@@ -1892,6 +1892,36 @@ export async function writeMetaPayloadToSupabase(
   }
 }
 
+const CALENDAR_REV_META_KEY = "calendar_rev";
+
+/** Legge la revisione corrente del calendario (1 sola riga minuscola in gcal_sync_meta, senza cache). */
+export async function readCalendarRevisionFromSupabase(): Promise<string | null> {
+  if (!isSupabasePrimaryEnabled()) return null;
+  const caps = await probeSupabaseRelationalSchema();
+  if (!caps.hasGCalSyncMetaTable) return null;
+  try {
+    const supabase = getClient();
+    const { data, error } = await supabase
+      .from("gcal_sync_meta")
+      .select("payload,updated_at")
+      .eq("key", CALENDAR_REV_META_KEY)
+      .maybeSingle();
+    if (error || !data) return null;
+    const rev = (data.payload as { rev?: string } | null)?.rev;
+    return typeof rev === "string" && rev.trim() ? rev.trim() : (data.updated_at ? String(data.updated_at) : null);
+  } catch {
+    return null;
+  }
+}
+
+/** Avanza la revisione del calendario solo dopo scritture reali confermate su Supabase. */
+export async function bumpCalendarRevisionInSupabase(revIso?: string): Promise<boolean> {
+  const res = await writeMetaPayloadToSupabase(CALENDAR_REV_META_KEY, {
+    rev: revIso || new Date().toISOString(),
+  });
+  return res.ok;
+}
+
 export async function listMetaPayloadsByPrefixFromSupabase<T = Record<string, any>>(
   prefix: string
 ): Promise<Array<{ key: string; payload: T; updated_at?: string }>> {

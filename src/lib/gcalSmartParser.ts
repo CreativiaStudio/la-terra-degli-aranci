@@ -123,7 +123,8 @@ export function isQuestionMarkUnpaidEvent(
     .map((v) => String(v || "").trim())
     .filter(Boolean);
 
-  if (fields.some((f) => /\bscad(?:enza|\.)?\s+op[zt]ion/i.test(f))) return false;
+  if (fields.some((f) => /\bscad(?:enza|ednza|enxa|\.)?\s+op[zt]ion[ei]?/i.test(f))) return false;
+  if (fields.some((f) => /^\??\s*op[zt]ion[ei]\b/i.test(f))) return false;
   if (fields.some((f) => /^\s*\?+/.test(f))) return true;
   if (Boolean(record.is_unpaid_confirmation)) return true;
   // Retrocompatibilità con record `?` già salvati su Supabase/R2 prima della rettifica:
@@ -1234,12 +1235,14 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
   const isInternal = isInternalStaffMemo(cleanSummary, descText);
   const isAmici = !isInternal && /\bAMIC[OI]\b/i.test(`${summary} ${descText}`);
   const isOptionDeadline =
-    /\b(?:scadenza\s+op[zt]ione|scad\.?\s+op[zt]ione)\b/i.test(summary) ||
-    /^scadenza\b/i.test(cleanSummary);
-  const isQuestionMarkUnpaid = !isInternal && !isAmici && !isOptionDeadline && /^\?+/.test(summary);
+    /\b(?:scad(?:enza|ednza|enxa|\.)?\s+op[zt]ion[ei]?)\b/i.test(summary) ||
+    /^scad(?:enza|ednza|enxa)\b/i.test(cleanSummary);
+  const isExplicitOptionPrefix = /^\??\s*op[zt]ion[ei]\b/i.test(summary);
+  const isQuestionMarkUnpaid =
+    !isInternal && !isAmici && !isOptionDeadline && !isExplicitOptionPrefix && /^\?+/.test(summary);
   const isTrueOption =
     !isInternal &&
-    (isOptionDeadline || (!isQuestionMarkUnpaid && rawLoc.includes("opzione verbale")));
+    (isOptionDeadline || isExplicitOptionPrefix || (!isQuestionMarkUnpaid && rawLoc.includes("opzione verbale")));
 
   const isBookingWidgetApp =
     /(?:Appuntamento a La Terra degli Aranci|Definizione ricevimento matrimonio)/i.test(cleanSummary);

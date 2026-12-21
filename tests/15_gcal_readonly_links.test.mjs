@@ -271,7 +271,7 @@ test("CalendarioClient shows all events without + altri truncation, 2-tab Mese/G
   // Colori netti richiesti (arancio brand logo TDA #e58c2c)
   assert.match(calSrc, /TDA_CONFIRMED_BG\s*=\s*"#e58c2c"/);
   assert.match(calSrc, /PAGODINA_BG\s*=\s*"#15803d"/);
-  assert.match(calSrc, /OPTION_LIGHT_BG\s*=\s*"#fef9c3"/);
+  assert.match(calSrc, /OPTION_LIGHT_BG\s*=\s*"#f3e8ff"/);
   assert.match(calSrc, /VISIT_BG\s*=\s*"#dbeafe"/);
   // Nessun troncamento "+ altri N eventi"
   assert.doesNotMatch(calSrc, /dayEventsFiltered\.slice\(/);
