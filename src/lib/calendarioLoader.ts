@@ -175,7 +175,18 @@ export async function loadCalendarioPageData(options: {
       sbPrimary ? readCalendarRevisionFromSupabase().catch(() => null) : Promise.resolve(null),
     ]);
 
-  const quotes: any[] = Array.isArray(quotesRaw) ? [...quotesRaw] : [];
+  const isStandaloneDemoPreventivo = (q: any): boolean => {
+    if (!q || !isDemoEntity(q)) return false;
+    const idLower = String(q.id || "").toLowerCase();
+    const isTrackC = q.demo_track === "preventivi" || idLower.includes("-rp-p");
+    if (!isTrackC) return false;
+    const st = String(q.status || "").toLowerCase();
+    return st !== "convertito" && st !== "in_attesa_controfirma" && st !== "firmato";
+  };
+
+  const quotes: any[] = Array.isArray(quotesRaw)
+    ? quotesRaw.filter((q) => !isStandaloneDemoPreventivo(q))
+    : [];
   const seenIds = new Set<string>(quotes.map((q) => String(q?.id || "").toLowerCase()));
 
   const signedKeys = new Set<string>();
@@ -186,8 +197,14 @@ export async function loadCalendarioPageData(options: {
   });
 
   // 3) Contratti firmati o scenari Role Play Demo (`isDemoEntity`) presenti in `store.quotes`.
+  //    Esclude dal Calendario i preventivi autonomi di Percorso C finché non diventano contratto.
   (store.quotes || [])
-    .filter((q) => q && (q.status === "firmato" || isDemoEntity(q)))
+    .filter((q) => {
+      if (!q) return false;
+      if (q.status === "firmato") return true;
+      if (!isDemoEntity(q)) return false;
+      return !isStandaloneDemoPreventivo(q);
+    })
     .forEach((q) => {
       const id = String(q.id || "").toLowerCase();
       if (!id || seenIds.has(id)) return;

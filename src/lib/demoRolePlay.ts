@@ -4,7 +4,8 @@ import { deriveEventStage } from "./eventStage";
 import { isQuestionMarkUnpaidEvent } from "./gcalSmartParser";
 import type { Appointment, ExtraQuote, ServiceTicket } from "./localDb";
 
-export type DemoTrack = "wedding" | "eventi";
+export type DemoTrack = "wedding" | "eventi" | "preventivi";
+export type DemoLiveTrack = "wedding" | "eventi";
 export type DemoPhaseNumber = 1 | 2 | 3 | 4 | 5;
 
 export interface DemoClientRecord {
@@ -17,6 +18,8 @@ export interface DemoClientRecord {
   telefono: string;
   codice_cliente: string;
   tipo_cliente: "privato" | "azienda";
+  ragione_sociale?: string;
+  partita_iva?: string;
   tags: string[];
   provenienza: string;
   citta?: string;
@@ -73,6 +76,8 @@ export interface DemoScenarioSummary {
   appointmentId: string | null;
   eventDateIso: string | null;
   stageLabel: string;
+  quoteStatus?: string | null;
+  eventSubType?: string;
   hasQuestionMark: boolean;
   freezeStatusLabel: EventFreezeStatusLabel;
   concordatoEuro: number;
@@ -89,6 +94,11 @@ export interface DemoScenarioSummary {
     calendario: string;
     segreteria: string;
     planner: string;
+    propostaPubblica?: string | null;
+    calibraPreventivo?: string | null;
+    convertiContratto?: string | null;
+    registroPreventivi?: string;
+    nuovoPreventivo?: string;
   };
 }
 
@@ -207,6 +217,10 @@ export function isDemoRoleAuthorizedForTarget(opts: {
     idLower.includes("-rp-live-e") ||
     clientIdLower.includes("-rp-e") ||
     clientIdLower.includes("-rp-live-e");
+
+  if (idLower.includes("-rp-p") || clientIdLower.includes("-rp-p") || track === "preventivi") {
+    return false;
+  }
 
   if (role === "wedding") {
     if (sessCid && sessCid !== "demo1" && sessCid !== "demo-ai") return false;
@@ -388,6 +402,18 @@ interface ScenarioSpec {
   telefono: string;
   codiceCliente: string;
   codiceEvento?: string;
+  tipoCliente?: "privato" | "azienda";
+  ragioneSociale?: string;
+  partitaIva?: string;
+  quoteEventType?: "wedding" | "eventi";
+  quoteSource?: string;
+  scontoFisso?: number;
+  spaziRiservati?: string[];
+  spaziSelezionati?: string[];
+  serviziInteresse?: string[];
+  stileMood?: string;
+  noteVisitaSegreteria?: string;
+  metaPreventivo?: Record<string, any>;
   sottoTipoEvento: string;
   citta: string;
   professione: string;
@@ -439,8 +465,13 @@ function materializeScenario(spec: ScenarioSpec, refIso: string): DemoSeedBundle
     email: spec.email,
     telefono: spec.telefono,
     codice_cliente: spec.codiceCliente,
-    tipo_cliente: "privato",
-    tags: ["DEMO", spec.isLive ? "DEMO LIVE" : `FASE ${spec.phase}`, spec.track === "wedding" ? "Wedding" : spec.sottoTipoEvento],
+    tipo_cliente: spec.tipoCliente || "privato",
+    ...(spec.ragioneSociale ? { ragione_sociale: spec.ragioneSociale } : {}),
+    ...(spec.partitaIva ? { partita_iva: spec.partitaIva } : {}),
+    tags:
+      spec.track === "preventivi"
+        ? ["DEMO", "PREVENTIVO", spec.sottoTipoEvento]
+        : ["DEMO", spec.isLive ? "DEMO LIVE" : `FASE ${spec.phase}`, spec.track === "wedding" ? "Wedding" : spec.sottoTipoEvento],
     provenienza: "Simulazione Role Play",
     citta: spec.citta,
     professione: spec.professione,
@@ -515,33 +546,54 @@ function materializeScenario(spec: ScenarioSpec, refIso: string): DemoSeedBundle
         : [...spec.baseItems];
 
     const isSigned = spec.statusQuote === "firmato";
-    const caparra = spec.caparra ?? (spec.track === "wedding" ? 1500 : 1000);
-    const secondo = spec.secondoAcconto ?? (spec.track === "wedding" ? 3000 : 0);
+    const caparra =
+      spec.caparra !== undefined
+        ? spec.caparra
+        : spec.track === "wedding"
+          ? 1500
+          : 1000;
+    const secondo =
+      spec.secondoAcconto !== undefined
+        ? spec.secondoAcconto
+        : spec.track === "wedding"
+          ? 3000
+          : 0;
 
     quotes.push({
       id: spec.quoteId,
       client_id: spec.clientId,
       codice_evento: spec.codiceEvento,
       contract_code: spec.codiceEvento,
-      tipo_evento: spec.track,
+      tipo_evento: spec.quoteEventType || (spec.track === "eventi" ? "eventi" : "wedding"),
+      demo_track: spec.track,
       sotto_tipo_evento: spec.sottoTipoEvento,
       data_evento: eventDate,
       turno: spec.turno,
       tipo_esclusiva: "esclusiva",
       formula_opzione: "esclusiva",
-      spazi_riservati: ["Intera Location", "Giardino degli Aranci", "Sala Bianca"],
+      spazi_riservati: spec.spaziRiservati || ["Intera Location", "Giardino degli Aranci", "Sala Bianca"],
+      ...(spec.quoteSource ? { source: spec.quoteSource } : {}),
+      ...(spec.spaziSelezionati ? { spazi_selezionati: spec.spaziSelezionati } : {}),
+      ...(spec.serviziInteresse ? { servizi_interesse: spec.serviziInteresse } : {}),
+      ...(spec.stileMood ? { stile_mood: spec.stileMood } : {}),
+      ...(spec.noteVisitaSegreteria ? { note_visita_segreteria: spec.noteVisitaSegreteria } : {}),
+      ...(spec.metaPreventivo ? { meta_preventivo: spec.metaPreventivo } : {}),
       numero_ospiti: spec.guests,
       prezzo: finalTotal,
       totale_calcolato: finalTotal,
-      sconto_fisso: 0,
+      sconto_fisso: spec.scontoFisso ?? 0,
       importo_caparra: caparra,
       importo_secondo_acconto: secondo,
       status: spec.statusQuote || "firmato",
       is_verbal_confirmation: Boolean(spec.unpaidQuestionMark),
       is_unpaid_confirmation: Boolean(spec.unpaidQuestionMark),
-      gcal_raw_summary: spec.unpaidQuestionMark
-        ? `? ${spec.sottoTipoEvento} ${eventSummaryName}`
-        : `${spec.sottoTipoEvento} ${eventSummaryName}`,
+      ...(spec.track === "preventivi"
+        ? {}
+        : {
+            gcal_raw_summary: spec.unpaidQuestionMark
+              ? `? ${spec.sottoTipoEvento} ${eventSummaryName}`
+              : `${spec.sottoTipoEvento} ${eventSummaryName}`,
+          }),
       data_firma: isSigned ? addDaysFromIso(refIso, -Math.max(1, spec.phase * 4)) : undefined,
       items: finalItems,
       clients: {
@@ -552,6 +604,9 @@ function materializeScenario(spec: ScenarioSpec, refIso: string): DemoSeedBundle
         sposera_nome: spec.partner,
         email: spec.email,
         telefono: spec.telefono,
+        tipo_cliente: spec.tipoCliente || "privato",
+        ...(spec.ragioneSociale ? { ragione_sociale: spec.ragioneSociale } : {}),
+        ...(spec.partitaIva ? { partita_iva: spec.partitaIva } : {}),
         is_demo: true,
       },
       is_demo: true,
@@ -1186,6 +1241,127 @@ export function buildStaticRolePlayBundle(
       paidSaldo: true,
       appointmentDaysOffset: -60,
     },
+
+    // --- PERCORSO C: PREVENTIVI AUTONOMI (STAND-ALONE, SLEGATI DAGLI EVENTI) ---
+    {
+      key: "rp-p1",
+      track: "preventivi",
+      phase: 1,
+      isLive: false,
+      clientId: "client-demo-rp-p1",
+      quoteId: "quote-demo-rp-p1",
+      nome: "Davide",
+      cognome: "Greco [DEMO]",
+      partner: "Elena",
+      email: "davide.greco.demo@laterradegliaranci.it",
+      telefono: "3333000001",
+      codiceCliente: "DEMO-P1",
+      codiceEvento: "DM-P1",
+      quoteEventType: "wedding",
+      quoteSource: "tablet_segreteria",
+      sottoTipoEvento: "Matrimonio",
+      citta: "Napoli",
+      professione: "Consulente",
+      noteCliente: "Percorso C1: Bozza Visita ricevuta dal tablet segreteria (zero prezzi visibili allo staff).",
+      eventDaysOffset: 260,
+      guests: 105,
+      turno: "pranzo",
+      basePrezzo: 0,
+      baseItems: [],
+      statusQuote: "bozza_visita",
+      caparra: 0,
+      secondoAcconto: 0,
+      stileMood: "Botanico Chic",
+      spaziSelezionati: ["Giardino degli Aranci", "Sala Bianca"],
+      serviziInteresse: ["Confettata Pregiata", "Illuminazione Vintage", "Musica Live"],
+      noteVisitaSegreteria: "Coppia interessata a ricevimento pomeridiano, richiesta proposta personalizzata senza impegno.",
+    },
+    {
+      key: "rp-p2",
+      track: "preventivi",
+      phase: 2,
+      isLive: false,
+      clientId: "client-demo-rp-p2",
+      quoteId: "quote-demo-rp-p2",
+      nome: "Alessandro",
+      cognome: "Vitale [DEMO]",
+      partner: "Chiara",
+      email: "alessandro.vitale.demo@laterradegliaranci.it",
+      telefono: "3333000002",
+      codiceCliente: "DEMO-P2",
+      codiceEvento: "DM-P2",
+      quoteEventType: "wedding",
+      quoteSource: "preventivatore_2026",
+      sottoTipoEvento: "Matrimonio",
+      citta: "Salerno",
+      professione: "Architetto",
+      noteCliente: "Percorso C2: Preventivo Listino 2026 Wedding inviato — pronto da aprire e accettare live.",
+      eventDaysOffset: 220,
+      guests: 110,
+      turno: "pranzo",
+      scontoFisso: 500,
+      basePrezzo: 16080,
+      baseItems: [
+        { id: "p2-menu", descrizione: "Ricevimento Matrimonio · Menu Armonia Mediterranea (Intera Location, 110 adulti)", quantita: 1, prezzo_unitario: 15400, totale: 15400, pricing_mode: "persona", tariffa_persona: 140, persone_calcolo: 110, splitKey: "40_60" },
+        { id: "p2-kids", descrizione: "Menu Bambini 3–12 anni (8 bambini × € 60)", quantita: 1, prezzo_unitario: 480, totale: 480, pricing_mode: "persona", tariffa_persona: 60, persone_calcolo: 8, splitKey: "40_60" },
+        { id: "p2-conf", descrizione: "Confettata Pregiata & Angolo Dolci", quantita: 1, prezzo_unitario: 700, totale: 700, splitKey: "ss100fixed" },
+      ],
+      statusQuote: "inviato",
+      caparra: 1500,
+      secondoAcconto: 3000,
+      metaPreventivo: {
+        menu_key: "armonia",
+        menu_label: "Menu Armonia Mediterranea",
+        numero_bambini: 8,
+        is_saturday: false,
+        sconto_fisso: 500,
+        predisposto_da: "Ing. Roberto Sola — Direzione",
+        validita_giorni: 30,
+        opzione_giorni: 7,
+        note_proposta: "Proposta riservata con validità 30 giorni e opzione gratuita di 7 giorni per confermare la data.",
+      },
+    },
+    {
+      key: "rp-p3",
+      track: "preventivi",
+      phase: 3,
+      isLive: false,
+      clientId: "client-demo-rp-p3",
+      quoteId: "quote-demo-rp-p3",
+      nome: "Dott. Fabio",
+      cognome: "Bellini [DEMO]",
+      tipoCliente: "azienda",
+      ragioneSociale: "Studio Medico Bellini S.r.l.",
+      partitaIva: "08912340631",
+      email: "amministrazione.bellini.demo@laterradegliaranci.it",
+      telefono: "3333000003",
+      codiceCliente: "DEMO-P3",
+      codiceEvento: "DM-P3",
+      quoteEventType: "eventi",
+      quoteSource: "preventivatore_2026",
+      sottoTipoEvento: "Cena Aziendale",
+      citta: "Napoli",
+      professione: "Direttore Sanitario",
+      noteCliente: "Percorso C3: Preventivo evento aziendale accettato — pronto per conversione in contratto con sig.",
+      eventDaysOffset: 135,
+      guests: 80,
+      turno: "cena",
+      spaziRiservati: ["Sala Bianca e relativi giardini"],
+      basePrezzo: 8400,
+      baseItems: [
+        { id: "p3-sala", descrizione: "Cena Aziendale · Sala Bianca e relativi giardini (Formula a corpo fino a 80 ospiti)", quantita: 1, prezzo_unitario: 7000, totale: 7000, pricing_mode: "corpo", splitKey: "40_60" },
+        { id: "p3-av", descrizione: "Welcome Cocktail in Agrumeto & Service Audio/Video", quantita: 1, prezzo_unitario: 1400, totale: 1400, splitKey: "ss100" },
+      ],
+      statusQuote: "accettato",
+      caparra: 1000,
+      secondoAcconto: 0,
+      metaPreventivo: {
+        predisposto_da: "Ing. Roberto Sola — Direzione",
+        validita_giorni: 30,
+        opzione_giorni: 7,
+        note_proposta: "Proposta già accettata dall'azienda, pronta per generazione contratto digitale con link firmato sig.",
+      },
+    },
   ];
 
   return mergeSeedBundles(specs.map((s) => materializeScenario(s, referenceDateIso)));
@@ -1195,7 +1371,7 @@ export function buildStaticRolePlayBundle(
  * Genera lo stato deterministico per l'utente interattivo Live (Fase 1 -> Fase 5) su uno dei due percorsi.
  */
 export function buildLiveRolePlayBundle(
-  track: DemoTrack,
+  track: DemoLiveTrack,
   phase: DemoPhaseNumber,
   referenceDateIso: string = new Date().toISOString().slice(0, 10)
 ): DemoSeedBundle {
@@ -1321,6 +1497,9 @@ export function describeRolePlayScenarios(
     { key: "rp-e3", track: "eventi", phase: 3, isLive: false, subtitle: "Contratto firmato + acconto unico €1.000 -> '?' rimosso, solo 2 rate", badge: "Fase 3 · Acconto Unico €1.000", clientId: "client-demo-rp-e3", quoteId: "quote-demo-rp-e3", appointmentId: "appt-demo-rp-e3" },
     { key: "rp-e4", track: "eventi", phase: 4, isLive: false, subtitle: "Allestimenti festa + richiesta extra approvata via Allegato B (+€600)", badge: "Fase 4 · Ticket & Allegato B", clientId: "client-demo-rp-e4", quoteId: "quote-demo-rp-e4", appointmentId: "appt-demo-rp-e4" },
     { key: "rp-e5", track: "eventi", phase: 5, isLive: false, subtitle: "Freeze -10gg automatico + Estratto Conto Finale + saldo €0 residuo", badge: "Fase 5 · Freeze -10gg & Saldo", clientId: "client-demo-rp-e5", quoteId: "quote-demo-rp-e5", appointmentId: "appt-demo-rp-e5" },
+    { key: "rp-p1", track: "preventivi", phase: 1, isLive: false, subtitle: "Scheda raccolta dal tablet segreteria (senza prezzi) pronta da calibrare col Listino 2026", badge: "C1 · Bozza Tablet", clientId: "client-demo-rp-p1", quoteId: "quote-demo-rp-p1", appointmentId: "appt-demo-rp-p1" },
+    { key: "rp-p2", track: "preventivi", phase: 2, isLive: false, subtitle: "Proposta pubblica Matrimonio (Listino 2026, sconto €500) da aprire e accettare live", badge: "C2 · Preventivo Inviato", clientId: "client-demo-rp-p2", quoteId: "quote-demo-rp-p2", appointmentId: "appt-demo-rp-p2" },
+    { key: "rp-p3", track: "preventivi", phase: 3, isLive: false, subtitle: "Proposta Cena Aziendale già accettata dal cliente, pronta da convertire in contratto con sig", badge: "C3 · Accettato — Pronto Contratto", clientId: "client-demo-rp-p3", quoteId: "quote-demo-rp-p3", appointmentId: "appt-demo-rp-p3" },
   ];
 
   const summaries: DemoScenarioSummary[] = [];
@@ -1354,12 +1533,25 @@ export function describeRolePlayScenarios(
     const residuoEuro = Math.max(0, concordatoEuro - incassatoOfficialEuro);
 
     const isSigned = quote?.status === "firmato";
-    const stageInfo = quote
-      ? deriveEventStage(quote, { today: referenceDateIso, isSigned })
-      : { label: "Appuntamento Visita" };
+    const quoteStatus = quote?.status ? String(quote.status) : null;
+    const quoteStageLabels: Record<string, string> = {
+      bozza_visita: "Bozza Visita Tablet",
+      inviato: "Preventivo Inviato",
+      accettato: "Accettato dal Cliente",
+      convertito: "Convertito in Contratto",
+      firmato: "Contratto Firmato",
+    };
+    const stageInfo =
+      d.track === "preventivi"
+        ? { label: (quoteStatus && quoteStageLabels[quoteStatus]) || "Preventivo Autonomo" }
+        : quote
+          ? deriveEventStage(quote, { today: referenceDateIso, isSigned })
+          : { label: "Appuntamento Visita" };
 
     const hasQuestionMark =
-      Boolean(quote && isQuestionMarkUnpaidEvent(quote)) && officialPaidCents === 0;
+      d.track !== "preventivi" &&
+      Boolean(quote && isQuestionMarkUnpaidEvent(quote)) &&
+      officialPaidCents === 0;
     const freezeStatus = getEventFreezeStatus(quote?.data_evento, referenceDateIso);
 
     const clientTargetId = quoteId || d.clientId;
@@ -1368,6 +1560,20 @@ export function describeRolePlayScenarios(
       .filter(Boolean)
       .join(" ")
       .trim();
+    const eventSubType = String(quote?.sotto_tipo_evento || "");
+
+    const calibraPreventivo =
+      d.track === "preventivi" && quoteStatus === "bozza_visita"
+        ? `/admin/preventivi/nuovo?from_lead=${encodeURIComponent(quoteId || "")}&ospiti=${encodeURIComponent(String(quote?.numero_ospiti || 100))}&nome=${encodeURIComponent(client.nome || "")}&cognome=${encodeURIComponent(client.cognome || "")}&telefono=${encodeURIComponent(client.telefono || "")}&email=${encodeURIComponent(client.email || "")}&data=${encodeURIComponent(quote?.data_evento ? String(quote.data_evento).slice(0, 10) : "")}`
+        : null;
+    const propostaPubblica =
+      d.track === "preventivi" && quoteId && quoteStatus !== "bozza_visita"
+        ? `/preventivi/${encodeURIComponent(quoteId)}`
+        : null;
+    const convertiContratto =
+      d.track === "preventivi" && quoteId && quoteStatus !== "bozza_visita"
+        ? `/admin/contratti/converti?quote_id=${encodeURIComponent(quoteId)}`
+        : null;
 
     summaries.push({
       key: d.key,
@@ -1382,6 +1588,8 @@ export function describeRolePlayScenarios(
       appointmentId: appt ? String(appt.id) : null,
       eventDateIso: quote?.data_evento ? String(quote.data_evento).slice(0, 10) : null,
       stageLabel: stageInfo.label,
+      quoteStatus,
+      eventSubType,
       hasQuestionMark,
       freezeStatusLabel: freezeStatus.statusLabel,
       concordatoEuro,
@@ -1398,6 +1606,11 @@ export function describeRolePlayScenarios(
         calendario: `/admin/calendario`,
         segreteria: `/segreteria`,
         planner: `/planner`,
+        propostaPubblica,
+        calibraPreventivo,
+        convertiContratto,
+        registroPreventivi: `/admin/preventivi`,
+        nuovoPreventivo: `/admin/preventivi/nuovo`,
       },
     });
   }

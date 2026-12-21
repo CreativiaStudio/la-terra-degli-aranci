@@ -1,5 +1,7 @@
 import { getServiceSupabase } from "@/lib/supabase";
 import { getQuoteLocal } from "@/lib/localDb";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
+import { isDemoEntity } from "@/lib/demoRolePlay";
 import { readMetaPayloadFromSupabase } from "@/lib/supabaseDb";
 import { generateSignature } from "@/lib/crypto";
 import { notFound } from "next/navigation";
@@ -29,36 +31,47 @@ export default async function PreventivoPublicPage({
     params,
     searchParams ? searchParams : Promise.resolve({} as { saved?: string }),
   ]);
+  const isDemoId = isDemoEntity({ id });
   let quote: any = null;
 
-  try {
-    const supabase = getServiceSupabase();
-    const { data, error } = await supabase
-      .from("quotes")
-      .select("*")
-      .eq("id", id)
-      .maybeSingle();
+  if (isDemoId) {
+    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+  } else {
+    try {
+      const supabase = getServiceSupabase();
+      const { data, error } = await supabase
+        .from("quotes")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
 
-    if (!error && data) {
-      let clientRow: any = null;
-      if (data.client_id) {
-        const { data: cData } = await supabase
-          .from("clients")
-          .select("*")
-          .eq("id", data.client_id)
-          .maybeSingle();
-        clientRow = cData || null;
+      if (!error && data) {
+        let clientRow: any = null;
+        if (data.client_id) {
+          const { data: cData } = await supabase
+            .from("clients")
+            .select("*")
+            .eq("id", data.client_id)
+            .maybeSingle();
+          clientRow = cData || null;
+        }
+        quote = { ...data, clients: clientRow };
       }
-      quote = { ...data, clients: clientRow };
+    } catch {
+      console.warn("Supabase fetch failed, reading local DB fallback...");
     }
-  } catch {
-    console.warn("Supabase fetch failed, reading local DB fallback...");
   }
 
-  const [localCopy, sbMeta] = await Promise.all([
+  let [localCopy, sbMeta] = await Promise.all([
     Promise.resolve(id ? getQuoteLocal(id) : null),
-    id ? readMetaPayloadFromSupabase<{ meta_preventivo?: any; sconto_fisso?: number; sotto_tipo_evento?: string }>(`quote_meta:${id}`).catch(() => null) : Promise.resolve(null),
+    !isDemoId && id
+      ? readMetaPayloadFromSupabase<{ meta_preventivo?: any; sconto_fisso?: number; sotto_tipo_evento?: string }>(`quote_meta:${id}`).catch(() => null)
+      : Promise.resolve(null),
   ]);
+  if (!quote && !localCopy && !isDemoId) {
+    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+    localCopy = id ? getQuoteLocal(id) : null;
+  }
   if (!quote && localCopy) {
     quote = localCopy;
   }
@@ -79,7 +92,14 @@ export default async function PreventivoPublicPage({
   const items: any[] = Array.isArray(quote.items) ? quote.items : [];
   const totaleServizi = items.reduce(
     (acc: number, item: any) =>
-      acc + (Number(item.prezzo_unitario !== undefined ? item.prezzo_unitario : item.prezzo) || 0),
+      acc +
+      (Number(
+        item.totale !== undefined
+          ? item.totale
+          : item.prezzo_unitario !== undefined
+            ? item.prezzo_unitario
+            : item.prezzo
+      ) || 0),
     0
   );
   const totaleNetto = Number(quote.totale_calcolato ?? quote.prezzo ?? totaleServizi) || 0;
@@ -179,7 +199,7 @@ export default async function PreventivoPublicPage({
                 {Number(quote.numero_ospiti) > 0 ? ` · ${quote.numero_ospiti} ospiti` : ""}
               </p>
               <p style={{ margin: 0, color: "#888", fontSize: "0.82rem" }}>
-                Rif. Proposta: <strong>TDA-{String(quote.id).slice(0, 8).toUpperCase()}</strong>
+                Rif. Proposta: <strong>{quote.codice_evento || `TDA-${String(quote.id).slice(0, 8).toUpperCase()}`}</strong>
               </p>
             </div>
           </div>

@@ -241,7 +241,7 @@ export default function DemoRoleSwitcher() {
                   whiteSpace: "nowrap",
                 }}
               >
-                🎭 Role Play 5+5
+                🎭 Demo A·B·C
               </a>
               <button
                 type="button"

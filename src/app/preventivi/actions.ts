@@ -2,6 +2,7 @@
 
 import { getServiceSupabase } from "@/lib/supabase";
 import { updateQuoteStatusLocal, getQuoteLocal } from "@/lib/localDb";
+import { persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { uploadJsonToR2 } from "@/lib/r2";
 import { invalidateDataCache } from "@/lib/dataHelper";
 import { isDemoEntity } from "@/lib/demoRolePlay";
@@ -11,6 +12,7 @@ export async function acceptQuote(quoteId: string) {
   const isDemo = isDemoEntity({ id: quoteId });
   if (isDemo) {
     updateQuoteStatusLocal(quoteId, 'accettato');
+    await persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined);
   } else {
     try {
       const supabase = getServiceSupabase();
@@ -44,6 +46,7 @@ export async function acceptQuote(quoteId: string) {
   revalidatePath(`/preventivi/${quoteId}`);
   revalidatePath('/admin');
   revalidatePath('/admin/preventivi');
+  revalidatePath('/admin/demo-percorso');
   
   return { success: true };
 }

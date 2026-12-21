@@ -15,9 +15,9 @@ import {
   buildLiveRolePlayBundle,
   buildStaticRolePlayBundle,
   describeRolePlayScenarios,
+  type DemoLiveTrack,
   type DemoPhaseNumber,
   type DemoScenarioSummary,
-  type DemoTrack,
 } from "@/lib/demoRolePlay";
 
 async function assertAdminRole(): Promise<
@@ -42,6 +42,7 @@ function invalidateAndRevalidateAllDemoViews(): void {
 
   const paths = [
     "/admin/demo-percorso",
+    "/admin/preventivi",
     "/admin/calendario",
     "/admin/eventi",
     "/admin/clienti",
@@ -102,12 +103,12 @@ export async function seedAllDemoRolePlayAction(): Promise<{
 }
 
 export async function advanceLiveDemoPhaseAction(
-  track: DemoTrack,
+  track: DemoLiveTrack,
   phase: DemoPhaseNumber
 ): Promise<{
   success: boolean;
   error?: string;
-  track?: DemoTrack;
+  track?: DemoLiveTrack;
   phase?: DemoPhaseNumber;
   scenarios?: DemoScenarioSummary[];
 }> {

@@ -186,19 +186,68 @@ test("2. Seeding 10+2 idempotente, ciclo Live 1->5 Wedding & Battesimo, Data '?'
 
     await setStaffCookie("admin");
 
-    // Prima inizializzazione 10+2
+    // Prima inizializzazione Percorsi A·B·C (5W + 5E + 3 Preventivi + 2 Live)
     const seedRes1 = await demoPercorsoActions.seedAllDemoRolePlayAction();
     assert.equal(seedRes1.success, true, seedRes1.error);
-    assert.equal(seedRes1.scenarios.length, 12, "Devono risultare esattamente 12 scenari (5W + 5E + 2 Live)");
+    assert.equal(seedRes1.scenarios.length, 15, "Devono risultare esattamente 15 scenari (5W + 5E + 3P + 2 Live)");
 
     // Seconda inizializzazione -> idempotente (zero duplicati)
     const seedRes2 = await demoPercorsoActions.seedAllDemoRolePlayAction();
     assert.equal(seedRes2.success, true);
-    assert.equal(seedRes2.scenarios.length, 12, "Re-seed deve essere idempotente a 12 scenari");
+    assert.equal(seedRes2.scenarios.length, 15, "Re-seed deve essere idempotente a 15 scenari");
 
     const seededStore = localDb.getStore();
     const demoClients = seededStore.clients.filter((c) => demoRolePlay.isDemoEntity(c));
-    assert.equal(demoClients.length, 12);
+    assert.equal(demoClients.length, 15);
+
+    // Verifica Percorso C: 3 Preventivi Autonomi Stand-Alone
+    const rpP1 = seedRes2.scenarios.find((s) => s.key === "rp-p1");
+    const rpP2 = seedRes2.scenarios.find((s) => s.key === "rp-p2");
+    const rpP3 = seedRes2.scenarios.find((s) => s.key === "rp-p3");
+    assert.ok(rpP1 && rpP1.track === "preventivi" && rpP1.quoteStatus === "bozza_visita" && rpP1.concordatoEuro === 0);
+    assert.ok(rpP1.links.calibraPreventivo && rpP1.links.propostaPubblica === null);
+    assert.ok(rpP2 && rpP2.track === "preventivi" && rpP2.quoteStatus === "inviato" && rpP2.concordatoEuro === 16080);
+    assert.equal(rpP2.links.propostaPubblica, "/preventivi/quote-demo-rp-p2");
+    assert.ok(rpP3 && rpP3.track === "preventivi" && rpP3.quoteStatus === "accettato" && rpP3.concordatoEuro === 8400);
+    assert.equal(rpP3.links.convertiContratto, "/admin/contratti/converti?quote_id=quote-demo-rp-p3");
+    assert.equal(localDb.getQuoteLocal("quote-demo-rp-p1")?.source, "tablet_segreteria");
+    assert.equal(rpP1.hasQuestionMark, false);
+    assert.equal(rpP2.hasQuestionMark, false);
+    assert.equal(rpP3.hasQuestionMark, false);
+
+    // Percorso C escluso da Calendario e Contratti Pendenti, ma presente in getQuotesFast (/admin/preventivi)
+    const calCheck = await calendarioLoader.loadCalendarioPageData({ includeFinancials: true });
+    for (const pQuoteId of ["quote-demo-rp-p1", "quote-demo-rp-p2", "quote-demo-rp-p3"]) {
+      assert.equal(
+        calCheck.quotes.some((q) => q.id === pQuoteId),
+        false,
+        `Preventivo autonomo ${pQuoteId} NON deve comparire sul Calendario`
+      );
+      assert.equal(
+        localDb.getPendingContractsLocal().some((p) => p.quoteId === pQuoteId),
+        false,
+        `Preventivo autonomo ${pQuoteId} NON deve comparire tra i contratti pendenti`
+      );
+      for (const r of ["wedding", "privato", "storico"]) {
+        assert.equal(
+          demoRolePlay.isDemoRoleAuthorizedForTarget({
+            role: r,
+            sessionClientId: r === "wedding" ? "demo1" : r === "privato" ? "demo2" : "demo4",
+            quoteOrClient: localDb.getQuoteLocal(pQuoteId),
+          }),
+          false,
+          `Ruolo portale ${r} NON deve accedere al preventivo autonomo ${pQuoteId}`
+        );
+      }
+    }
+
+    // Accettazione live di C2: persiste su R2 e aggiorna lo stato in describeRolePlayScenarios
+    const accC2 = await acceptQuote("quote-demo-rp-p2");
+    assert.equal(accC2.success, true);
+    assert.equal(localDb.getQuoteLocal("quote-demo-rp-p2")?.status, "accettato");
+    const postAcceptScenarios = demoRolePlay.describeRolePlayScenarios(localDb.getStore());
+    assert.equal(postAcceptScenarios.find((s) => s.key === "rp-p2")?.quoteStatus, "accettato");
+    assert.equal(postAcceptScenarios.find((s) => s.key === "rp-p2")?.stageLabel, "Accettato dal Cliente");
 
     // Controlla overlay DataHelper (clienti + quote reali + demo)
     dataHelper.invalidateDataCache();
@@ -207,6 +256,9 @@ test("2. Seeding 10+2 idempotente, ciclo Live 1->5 Wedding & Battesimo, Data '?'
     assert.ok(fastClients.some((c) => c.id === "cli-real-test-keep"));
     assert.ok(fastClients.some((c) => c.id === "client-demo-rp-w3"));
     assert.ok(fastQuotes.some((q) => q.id === "quote-demo-rp-e4"));
+    assert.ok(fastQuotes.some((q) => q.id === "quote-demo-rp-p1"));
+    assert.ok(fastQuotes.some((q) => q.id === "quote-demo-rp-p2"));
+    assert.ok(fastQuotes.some((q) => q.id === "quote-demo-rp-p3"));
 
     // --- TEST LIVE PERCORSO A: WEDDING 1 -> 5 ---
     let sc = seedRes2.scenarios.find((s) => s.key === "rp-live-w");
@@ -708,7 +760,7 @@ test("4. RBAC 6 Ruoli + Anti-IDOR incrociato + Segreteria senza prezzi + Purge 1
     const purgeRes = await demoPercorsoActions.purgeAllDemoRolePlayAction();
     assert.equal(purgeRes.success, true);
     assert.equal(purgeRes.scenarios.length, 0);
-    assert.equal(purgeRes.purged.removedClients, 12);
+    assert.equal(purgeRes.purged.removedClients, 15);
 
     const finalStore = localDb.getStore();
     assert.equal(finalStore.clients.some((c) => demoRolePlay.isDemoEntity(c)), false);
