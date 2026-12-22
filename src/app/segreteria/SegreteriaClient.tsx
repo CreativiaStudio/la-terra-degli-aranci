@@ -30,6 +30,26 @@ interface SegreteriaClientProps {
   initialAppointments: Appointment[];
   initialReservations: ReservationLite[];
   calendarData: CalendarioPagePayload;
+  initialTab?: TabId;
+  initialFocusAppointmentId?: string;
+  initialFocusClientId?: string;
+  initialCalendarDate?: string;
+}
+
+function resolveFocusedAppointment(
+  appointments: Appointment[],
+  appointmentId?: string,
+  clientId?: string
+): Appointment | null {
+  if (appointmentId) {
+    const exact = appointments.find((a) => a.id === appointmentId);
+    if (exact) return exact;
+  }
+  if (clientId) {
+    const byClient = appointments.find((a) => a.client_id === clientId);
+    if (byClient) return byClient;
+  }
+  return null;
 }
 
 type CategoriaFilter = "tutti" | "wedding" | "privato";
@@ -657,11 +677,29 @@ export default function SegreteriaClient({
   initialAppointments,
   initialReservations,
   calendarData,
+  initialTab,
+  initialFocusAppointmentId,
+  initialFocusClientId,
+  initialCalendarDate,
 }: SegreteriaClientProps) {
+  const initialMatchedFocus = resolveFocusedAppointment(
+    initialAppointments,
+    initialFocusAppointmentId,
+    initialFocusClientId
+  );
   const [list, setList] = useState<Appointment[]>(initialAppointments);
   const reservations = initialReservations;
   const quickOptions = calendarData.quickOptions;
-  const [activeTab, setActiveTab] = useState<TabId>("calendar");
+  const [focusedAppointmentId, setFocusedAppointmentId] = useState<string | null>(
+    initialMatchedFocus?.id ?? null
+  );
+  const [focusMissingDismissed, setFocusMissingDismissed] = useState(false);
+  const [calendarFocusDate, setCalendarFocusDate] = useState<string | null>(
+    initialCalendarDate || initialMatchedFocus?.dataAppuntamento || null
+  );
+  const [activeTab, setActiveTab] = useState<TabId>(
+    initialTab || (initialMatchedFocus ? "agenda" : "calendar")
+  );
   const [categoria, setCategoria] = useState<CategoriaFilter>("tutti");
   const [focusRange, setFocusRange] = useState<FocusRange>("tutti");
   const todayIso = useMemo(() => toIsoDate(new Date()), []);
@@ -676,9 +714,21 @@ export default function SegreteriaClient({
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   /** Visita attualmente "in corso" nel tour fotografico. */
-  const [activeAppointmentId, setActiveAppointmentId] = useState<string | null>(null);
+  const [activeAppointmentId, setActiveAppointmentId] = useState<string | null>(
+    initialMatchedFocus?.id ?? null
+  );
   /** Chiave `${appointmentId}::${serviceTitle}` dell'assegnazione in corso. */
   const [tourPendingKey, setTourPendingKey] = useState<string | null>(null);
+
+  const focusedAppointment = useMemo(
+    () => (focusedAppointmentId ? list.find((a) => a.id === focusedAppointmentId) || null : null),
+    [list, focusedAppointmentId]
+  );
+  const hasMissingFocus = Boolean(
+    (initialFocusAppointmentId || initialFocusClientId) &&
+      !focusedAppointment &&
+      !focusMissingDismissed
+  );
 
   const showFeedback = (tone: "ok" | "err", text: string) => {
     setFeedback({ tone, text });
@@ -966,6 +1016,89 @@ export default function SegreteriaClient({
       {/* ============================= AGENDA ============================= */}
       {activeTab === "agenda" && (
         <div>
+          {/* Scheda Accoglienza Coppia in Focus (Deep-link da Demo Percorsi / CRM) */}
+          {focusedAppointment && (
+            <CoppiaFocusCard
+              appointment={focusedAppointment}
+              todayIso={todayIso}
+              tomorrowIso={tomorrowIso}
+              pending={pendingId === focusedAppointment.id}
+              onClearFocus={() => setFocusedAppointmentId(null)}
+              onStatus={handleStatus}
+              onOpenPreferences={() => setEditing(focusedAppointment)}
+              onStartTour={() => handleStartTourFor(focusedAppointment.id)}
+              onEditDetails={() => setDetailsEditing(focusedAppointment)}
+              onOpenCalendarDate={() => {
+                setCalendarFocusDate(focusedAppointment.dataAppuntamento || todayIso);
+                setActiveTab("calendar");
+              }}
+            />
+          )}
+
+          {hasMissingFocus && (
+            <div
+              role="status"
+              style={{
+                marginBottom: "1.3rem",
+                padding: "1rem 1.25rem",
+                borderRadius: "14px",
+                background: "#fffbeb",
+                border: "1px solid #fcd34d",
+                color: "#92400e",
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "0.75rem",
+                fontSize: "0.92rem",
+                fontWeight: 600,
+              }}
+            >
+              <span>
+                ⚠️ Appuntamento richiesto non trovato nell&apos;agenda attuale (potrebbe essere stato rimosso o ripulito dalla demo).
+              </span>
+              <button
+                type="button"
+                onClick={() => setFocusMissingDismissed(true)}
+                style={{
+                  minHeight: "40px",
+                  padding: "0.45rem 0.9rem",
+                  borderRadius: "10px",
+                  border: "1px solid #d97706",
+                  background: "#ffffff",
+                  color: "#92400e",
+                  fontWeight: 800,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                📋 Mostra tutta l&apos;agenda
+              </button>
+            </div>
+          )}
+
+          {focusedAppointment && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: "0.5rem",
+                margin: "0.25rem 0 0.9rem",
+                paddingTop: "0.75rem",
+                borderTop: "1px solid #e7e0d4",
+              }}
+            >
+              <span style={{ fontWeight: 800, fontSize: "0.95rem", color: "#57534e" }}>
+                📋 Altre visite in agenda
+              </span>
+              <span style={{ fontSize: "0.8rem", color: "#78716c" }}>
+                Scorri sotto per consultare o filtrare l&apos;intera agenda della segreteria
+              </span>
+            </div>
+          )}
+
           {/* KPI semplici */}
           <div
             className="tda-kpi-grid-compact"
@@ -1281,6 +1414,7 @@ export default function SegreteriaClient({
       {/* ============================ CALENDARIO ============================ */}
       {activeTab === "calendar" && (
         <CalendarioClient
+          key={calendarFocusDate || "default"}
           roleMode="segreteria"
           quotes={calendarData.quotes}
           signedPdfs={[]}
@@ -1295,6 +1429,9 @@ export default function SegreteriaClient({
           paidQuoteIds={calendarData.paidQuoteIds}
           loadedWindow={calendarData.loadedWindow}
           calendarRev={calendarData.calendarRev}
+          initialMonth={calendarFocusDate ? calendarFocusDate.slice(0, 7) : undefined}
+          initialDate={calendarFocusDate || undefined}
+          initialView={calendarFocusDate ? "giorno" : undefined}
           onFocusAppointmentDate={(iso) => {
             setFocusRange("giorno");
             setFocusDate(iso);
@@ -1426,6 +1563,460 @@ function FilterPill({
     >
       {children}
     </button>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Scheda Accoglienza Coppia in Focus (Vista Segreteria iPad)          */
+/* ------------------------------------------------------------------ */
+
+function CoppiaFocusCard({
+  appointment: a,
+  todayIso,
+  tomorrowIso,
+  pending,
+  onClearFocus,
+  onStatus,
+  onOpenPreferences,
+  onStartTour,
+  onEditDetails,
+  onOpenCalendarDate,
+}: {
+  appointment: Appointment;
+  todayIso: string;
+  tomorrowIso: string;
+  pending: boolean;
+  onClearFocus: () => void;
+  onStatus: (id: string, stato: Appointment["stato"]) => void;
+  onOpenPreferences: () => void;
+  onStartTour: () => void;
+  onEditDetails: () => void;
+  onOpenCalendarDate: () => void;
+}) {
+  const isWedding = a.tipo === "wedding";
+  const partner = partnerName(a);
+  const wa = whatsappNumber(a.telefono);
+  const isToday = a.dataAppuntamento === todayIso;
+  const isTomorrow = a.dataAppuntamento === tomorrowIso;
+  const prefs = a.preferenze;
+  const saved = hasPreferences(a);
+  const prefServices = Array.from(
+    new Set([
+      ...(Array.isArray(prefs?.preferenzeServizi) ? prefs.preferenzeServizi : []),
+      ...(Array.isArray(prefs?.serviziInteresse) ? prefs.serviziInteresse : []),
+    ])
+  );
+  const prefSpaces = Array.isArray(prefs?.spaziSelezionati) ? prefs.spaziSelezionati : [];
+  const prefDates = Array.isArray(prefs?.dateCandidate) ? prefs.dateCandidate : [];
+
+  const waMessage = encodeURIComponent(
+    `Gentile ${fullName(a)}, le confermiamo il suo appuntamento presso La Terra degli Aranci per ${formatDataBreve(
+      a.dataAppuntamento
+    )} alle ${a.orarioAppuntamento || "--:--"}. La aspettiamo! Per qualsiasi necessità può rispondere a questo messaggio.`
+  );
+
+  return (
+    <section
+      aria-label="Scheda Accoglienza Coppia in Focus"
+      style={{
+        background: "linear-gradient(180deg, #f4fbf7 0%, #ffffff 42%)",
+        border: "2px solid #10b981",
+        borderRadius: "20px",
+        padding: "1.4rem 1.5rem",
+        marginBottom: "1.5rem",
+        boxShadow: "0 14px 36px rgba(16, 185, 129, 0.14)",
+        display: "grid",
+        gap: "1.1rem",
+      }}
+    >
+      {/* Intestazione Focus */}
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "0.75rem",
+          paddingBottom: "0.85rem",
+          borderBottom: "1px solid #d1fae5",
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.55rem" }}>
+          <span
+            style={{
+              background: "#1e3a2f",
+              color: "#f5efe6",
+              borderRadius: "999px",
+              padding: "0.3rem 0.85rem",
+              fontSize: "0.74rem",
+              fontWeight: 800,
+              letterSpacing: "0.6px",
+              textTransform: "uppercase",
+            }}
+          >
+            🎯 Coppia in Focus · Vista Segreteria iPad · Zero Prezzi
+          </span>
+          <span
+            style={{
+              ...STATO_STYLE[a.stato],
+              borderRadius: "999px",
+              padding: "0.28rem 0.8rem",
+              fontSize: "0.78rem",
+              fontWeight: 800,
+            }}
+          >
+            {STATO_LABEL[a.stato]}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={onClearFocus}
+          style={{
+            minHeight: "40px",
+            padding: "0.4rem 0.9rem",
+            borderRadius: "10px",
+            border: "1px solid #cbd5e1",
+            background: "#ffffff",
+            color: "#334155",
+            fontWeight: 700,
+            fontSize: "0.84rem",
+            cursor: "pointer",
+            fontFamily: "inherit",
+          }}
+        >
+          📋 Mostra tutta l&apos;agenda
+        </button>
+      </div>
+
+      {/* Identità + Visita */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+          gap: "1rem",
+          alignItems: "start",
+        }}
+      >
+        <div style={{ display: "grid", gap: "0.45rem" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "0.5rem" }}>
+            <span
+              style={{
+                background: isWedding ? "#fce7f3" : "#ede9fe",
+                color: isWedding ? "#9d174d" : "#5b21b6",
+                padding: "0.24rem 0.75rem",
+                borderRadius: "999px",
+                fontSize: "0.78rem",
+                fontWeight: 800,
+              }}
+            >
+              {isWedding ? "💍 Wedding" : "🎉 Evento Privato"}
+            </span>
+            {a.sotto_tipo_evento && (
+              <span
+                style={{
+                  background: "#faf7f2",
+                  border: "1px solid #e5ddd1",
+                  borderRadius: "999px",
+                  padding: "0.2rem 0.65rem",
+                  fontSize: "0.76rem",
+                  fontWeight: 700,
+                  color: "#57534e",
+                }}
+              >
+                {a.sotto_tipo_evento}
+              </span>
+            )}
+          </div>
+
+          <h2
+            style={{
+              margin: 0,
+              fontFamily: "Georgia, 'Playfair Display', serif",
+              fontSize: "1.75rem",
+              color: "#1e1b18",
+            }}
+          >
+            {displayName(a)}
+          </h2>
+          {isWedding && partner && (
+            <div style={{ fontSize: "0.95rem", color: "#57534e", fontWeight: 600 }}>
+              💞 {fullName(a)} &amp; {partner}
+            </div>
+          )}
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center", marginTop: "0.25rem", fontSize: "0.92rem" }}>
+            {a.telefono && (
+              <a href={`tel:${a.telefono.replace(/[^\d+]/g, "")}`} style={{ color: "#1e1b18", fontWeight: 700, textDecoration: "none" }}>
+                📞 {a.telefono}
+              </a>
+            )}
+            {wa && (
+              <a
+                href={`https://wa.me/${wa}?text=${waMessage}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  background: "#25d366",
+                  color: "#fff",
+                  padding: "0.3rem 0.85rem",
+                  borderRadius: "999px",
+                  fontWeight: 800,
+                  fontSize: "0.82rem",
+                  textDecoration: "none",
+                }}
+              >
+                💬 WhatsApp
+              </a>
+            )}
+            {a.email && (
+              <a href={`mailto:${a.email}`} style={{ color: "#44403c", fontWeight: 600, textDecoration: "none" }}>
+                ✉️ {a.email}
+              </a>
+            )}
+          </div>
+        </div>
+
+        <div
+          style={{
+            background: "#faf8f5",
+            border: "1px solid #eadfcd",
+            borderRadius: "14px",
+            padding: "0.95rem 1.1rem",
+            display: "grid",
+            gap: "0.45rem",
+            fontSize: "0.92rem",
+          }}
+        >
+          <div style={{ fontWeight: 800, color: "#1e1b18", fontSize: "1rem" }}>
+            📅 {(isToday ? "OGGI · " : isTomorrow ? "DOMANI · " : "") + formatDataLunga(a.dataAppuntamento)} · 🕐 {a.orarioAppuntamento || "--:--"}
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem" }}>
+            <span style={{ background: "#fff", border: "1px solid #e5ddd1", borderRadius: "999px", padding: "0.2rem 0.65rem", fontSize: "0.8rem", fontWeight: 700, color: "#7c3f08" }}>
+              🎯 {INTERESSE_LABEL[a.interesse]}
+            </span>
+            {a.ospitiPrevisti ? (
+              <span style={{ background: "#fff", border: "1px solid #e5ddd1", borderRadius: "999px", padding: "0.2rem 0.65rem", fontSize: "0.8rem", fontWeight: 700, color: "#44403c" }}>
+                👥 {a.ospitiPrevisti} ospiti previsti
+              </span>
+            ) : null}
+            <span style={{ background: "#fff", border: "1px solid #e5ddd1", borderRadius: "999px", padding: "0.2rem 0.65rem", fontSize: "0.8rem", fontWeight: 700, color: "#44403c" }}>
+              📆 Periodo evento: {a.dataEventoPresunta || "Da definire"}
+            </span>
+          </div>
+          {a.note && <NoteBlock note={a.note} />}
+        </div>
+      </div>
+
+      {/* Riepilogo Preferenze Visita già registrate */}
+      <div
+        style={{
+          background: "#f8faf9",
+          border: "1px solid #d1fae5",
+          borderRadius: "14px",
+          padding: "1rem 1.15rem",
+          display: "grid",
+          gap: "0.65rem",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+          <h3 style={{ margin: 0, fontSize: "1rem", color: "#065f46", fontWeight: 800 }}>
+            📝 Scheda Accoglienza &amp; Preferenze Visita (sincronizzata con Wedding Diary)
+          </h3>
+          {saved && (
+            <span style={{ fontSize: "0.78rem", fontWeight: 800, color: "#166534", background: "#dcfce7", padding: "0.18rem 0.65rem", borderRadius: "999px" }}>
+              ✅ Dati già raccolti
+            </span>
+          )}
+        </div>
+
+        {!saved ? (
+          <p style={{ margin: 0, fontSize: "0.9rem", color: "#57534e" }}>
+            Nessuna preferenza ancora salvata: usa i pulsanti qui sotto durante la visita per compilare la scheda o avviare il Tour Fotografico iPad. La coppia ritroverà tutto pronto nella propria Area Clienti.
+          </p>
+        ) : (
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: "0.75rem",
+              fontSize: "0.88rem",
+            }}
+          >
+            {prefs?.stileMood && (
+              <div>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#64748b" }}>🎨 Stile / Mood</div>
+                <div style={{ fontWeight: 700, color: "#1e1b18", marginTop: "0.15rem" }}>{prefs.stileMood}</div>
+              </div>
+            )}
+            {prefs?.tipoCerimonia && (
+              <div>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#64748b" }}>💍 Tipo Cerimonia</div>
+                <div style={{ fontWeight: 700, color: "#1e1b18", marginTop: "0.15rem" }}>{prefs.tipoCerimonia}</div>
+              </div>
+            )}
+            {prefSpaces.length > 0 && (
+              <div>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#64748b" }}>🏛️ Spazi Selezionati</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem", marginTop: "0.2rem" }}>
+                  {prefSpaces.map((sp) => (
+                    <span key={sp} style={{ background: "#eff6ff", color: "#1d4ed8", borderRadius: "999px", padding: "0.15rem 0.55rem", fontSize: "0.76rem", fontWeight: 700 }}>
+                      {sp}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {prefServices.length > 0 && (
+              <div>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#64748b" }}>🌿 Servizi d&apos;Interesse / Tour</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem", marginTop: "0.2rem" }}>
+                  {prefServices.map((sv) => (
+                    <span key={sv} style={{ background: "#dcfce7", color: "#166534", borderRadius: "999px", padding: "0.15rem 0.55rem", fontSize: "0.76rem", fontWeight: 700 }}>
+                      {sv}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {prefDates.length > 0 && (
+              <div>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#64748b" }}>📆 Date Candidate</div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem", marginTop: "0.2rem" }}>
+                  {prefDates.map((d) => (
+                    <span key={d} style={{ background: "#fff7ed", color: "#c2410c", border: "1px solid #fed7aa", borderRadius: "999px", padding: "0.15rem 0.55rem", fontSize: "0.76rem", fontWeight: 700 }}>
+                      {formatDataCandidata(d)}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {prefs?.musicaNote && (
+              <div>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#64748b" }}>🎵 Musica</div>
+                <div style={{ fontWeight: 600, color: "#1e1b18", marginTop: "0.15rem" }}>{prefs.musicaNote}</div>
+              </div>
+            )}
+            {prefs?.celiaciNote && (
+              <div>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#92400e" }}>🍽️ Preferenze &amp; intolleranze alimentari lievi</div>
+                <div style={{ fontWeight: 600, color: "#78350f", marginTop: "0.15rem" }}>{prefs.celiaciNote}</div>
+              </div>
+            )}
+            {prefs?.noteGenerali && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div style={{ fontSize: "0.73rem", textTransform: "uppercase", fontWeight: 800, color: "#64748b" }}>🗒️ Note Generali</div>
+                <div style={{ fontWeight: 500, color: "#334155", marginTop: "0.15rem" }}>{prefs.noteGenerali}</div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Barra azioni rapide iPad */}
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem", alignItems: "center" }}>
+        <button
+          type="button"
+          onClick={onOpenPreferences}
+          style={{
+            minHeight: "52px",
+            padding: "0.65rem 1.2rem",
+            borderRadius: "12px",
+            border: "none",
+            background: saved
+              ? "linear-gradient(135deg, #1e3a2f 0%, #2f5a48 100%)"
+              : "linear-gradient(135deg, #e58c2c 0%, #c9791f 100%)",
+            color: "#fff",
+            fontWeight: 800,
+            fontSize: "0.95rem",
+            cursor: "pointer",
+            fontFamily: "inherit",
+            boxShadow: "0 6px 18px rgba(30,58,47,0.2)",
+          }}
+        >
+          {saved ? "✏️ Modifica Preferenze Visita" : "📝 Inserisci Preferenze Visita"}
+        </button>
+
+        <button
+          type="button"
+          onClick={onStartTour}
+          style={{
+            minHeight: "52px",
+            padding: "0.65rem 1.2rem",
+            borderRadius: "12px",
+            border: "1px solid #10b981",
+            background: "#ecfdf5",
+            color: "#065f46",
+            fontWeight: 800,
+            fontSize: "0.94rem",
+            cursor: "pointer",
+            fontFamily: "inherit",
+          }}
+        >
+          🌿 Avvia Tour Fotografico iPad con questa Coppia
+        </button>
+
+        <button
+          type="button"
+          disabled={pending}
+          onClick={onEditDetails}
+          style={{
+            minHeight: "48px",
+            padding: "0.55rem 1rem",
+            borderRadius: "12px",
+            border: "1px solid #d6cebf",
+            background: "#ffffff",
+            color: "#1e1b18",
+            fontWeight: 700,
+            fontSize: "0.88rem",
+            cursor: pending ? "wait" : "pointer",
+            fontFamily: "inherit",
+          }}
+        >
+          ✏️ Modifica / Sposta Visita
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCalendarDate}
+          style={{
+            minHeight: "48px",
+            padding: "0.55rem 1rem",
+            borderRadius: "12px",
+            border: "1px solid #bfdbfe",
+            background: "#eff6ff",
+            color: "#1d4ed8",
+            fontWeight: 800,
+            fontSize: "0.88rem",
+            cursor: "pointer",
+            fontFamily: "inherit",
+          }}
+        >
+          📅 Vedi questa Data sul Calendario
+        </button>
+
+        {a.stato !== "confermato" && (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => onStatus(a.id, "confermato")}
+            style={{ ...quickBtn("#166534"), minHeight: "44px", fontSize: "0.85rem" }}
+          >
+            ✅ Conferma
+          </button>
+        )}
+        {a.stato !== "effettuato" && (
+          <button
+            type="button"
+            disabled={pending}
+            onClick={() => onStatus(a.id, "effettuato")}
+            style={{ ...quickBtn("#5b21b6"), minHeight: "44px", fontSize: "0.85rem" }}
+          >
+            🟣 Effettuato
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 

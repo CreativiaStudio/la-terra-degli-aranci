@@ -8,7 +8,29 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
-export default async function SegreteriaPage() {
+export default async function SegreteriaPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{
+    tab?: string;
+    appointmentId?: string;
+    clientId?: string;
+    date?: string;
+  }>;
+}) {
+  const params = searchParams ? await searchParams : {};
+  const appointmentId = params?.appointmentId ? String(params.appointmentId).trim() : undefined;
+  const clientId = params?.clientId ? String(params.clientId).trim() : undefined;
+  const rawTab = params?.tab ? String(params.tab).trim().toLowerCase() : "";
+  const validTab: "calendar" | "agenda" | "tour" | undefined =
+    rawTab === "calendar" || rawTab === "agenda" || rawTab === "tour"
+      ? rawTab
+      : appointmentId || clientId
+        ? "agenda"
+        : undefined;
+  const rawDate = params?.date ? String(params.date).trim() : "";
+  const initialCalendarDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
+
   const calendarData = await loadCalendarioPageData({ includeFinancials: false });
   const apptWindowStart = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
   const appointments = await getMergedRealAppointments(getAllAppointmentsLocal(), {
@@ -48,6 +70,10 @@ export default async function SegreteriaPage() {
       initialAppointments={appointments}
       initialReservations={[...localReservations, ...gcalReservations]}
       calendarData={calendarData}
+      initialTab={validTab}
+      initialFocusAppointmentId={appointmentId}
+      initialFocusClientId={clientId}
+      initialCalendarDate={initialCalendarDate}
     />
   );
 }

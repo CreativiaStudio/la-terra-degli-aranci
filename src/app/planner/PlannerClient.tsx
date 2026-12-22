@@ -34,6 +34,7 @@ interface PlannerTicket {
 
 interface PlannerEvent {
   id: string;
+  clientId?: string;
   coppia: string;
   tipo: "wedding" | "privato";
   dataEvento: string;
@@ -67,6 +68,8 @@ interface PlannerClientProps {
   clients?: any[];
   tickets?: any[];
   initialPlannerNotes?: PlannerNotesMap;
+  initialFocusQuoteId?: string;
+  initialFocusClientId?: string;
 }
 
 /** Normalizza per confronti (minuscole, senza accenti). */
@@ -375,6 +378,7 @@ function buildRealEvents(
 
     events.push({
       id: quoteId,
+      clientId: String(quote.client_id || client?.id || ""),
       coppia: resolveCoppia(client, quote),
       tipo,
       dataEvento: String(quote.data_evento || "").slice(0, 10),
@@ -606,22 +610,9 @@ export default function PlannerClient({
   clients = [],
   tickets = [],
   initialPlannerNotes = {},
+  initialFocusQuoteId,
+  initialFocusClientId,
 }: PlannerClientProps) {
-  // Eventi REALI: contratti firmati/convertiti e opzioni attive, arricchiti con
-  // clienti, Wedding Diary, Ticket Richiesta Servizi e Note Supabase condivise.
-  const realEvents = useMemo(
-    () => buildRealEvents(quotes, diaries, clients, tickets, initialPlannerNotes),
-    [quotes, diaries, clients, tickets, initialPlannerNotes]
-  );
-  const [events, setEvents] = useState<PlannerEvent[]>(
-    realEvents.length > 0 ? realEvents : INITIAL_EVENTS
-  );
-  const [activeFilter, setActiveFilter] = useState<"tutti" | "meno6mesi" | "wedding" | "privato" | "passati">("tutti");
-  const [selectedEventForDossier, setSelectedEventForDossier] = useState<PlannerEvent | null>(null);
-  const [editingNotes, setEditingNotes] = useState("");
-  const [notesSaving, setNotesSaving] = useState(false);
-  const [notesSavedBanner, setNotesSavedBanner] = useState(false);
-
   // Data odierna deterministica in Europe/Rome (evita React #418 SSR/Client mismatch)
   const todayIsoRome = useMemo(() => {
     try {
@@ -635,6 +626,49 @@ export default function PlannerClient({
       return new Date().toISOString().slice(0, 10);
     }
   }, []);
+
+  // Eventi REALI: contratti firmati/convertiti e opzioni attive, arricchiti con
+  // clienti, Wedding Diary, Ticket Richiesta Servizi e Note Supabase condivise.
+  const realEvents = useMemo(
+    () => buildRealEvents(quotes, diaries, clients, tickets, initialPlannerNotes),
+    [quotes, diaries, clients, tickets, initialPlannerNotes]
+  );
+  const initialPool = realEvents.length > 0 ? realEvents : INITIAL_EVENTS;
+  const initialFocusedEvent = useMemo(() => {
+    if (initialFocusQuoteId) {
+      const exact = initialPool.find((e) => e.id === initialFocusQuoteId);
+      if (exact) return exact;
+    }
+    if (initialFocusClientId) {
+      const byClient = initialPool.find((e) => e.clientId === initialFocusClientId);
+      if (byClient) return byClient;
+    }
+    return null;
+  }, [initialPool, initialFocusQuoteId, initialFocusClientId]);
+
+  const [events, setEvents] = useState<PlannerEvent[]>(initialPool);
+  const [focusedEventId, setFocusedEventId] = useState<string | null>(
+    initialFocusedEvent?.id ?? null
+  );
+  const [activeFilter, setActiveFilter] = useState<"tutti" | "meno6mesi" | "wedding" | "privato" | "passati">(() => {
+    if (initialFocusedEvent?.dataEvento && String(initialFocusedEvent.dataEvento).slice(0, 10) < todayIsoRome) {
+      return "passati";
+    }
+    return "tutti";
+  });
+  const [selectedEventForDossier, setSelectedEventForDossier] = useState<PlannerEvent | null>(
+    initialFocusedEvent
+  );
+  const [editingNotes, setEditingNotes] = useState(
+    initialFocusedEvent?.dossier.notePlanner || ""
+  );
+  const [notesSaving, setNotesSaving] = useState(false);
+  const [notesSavedBanner, setNotesSavedBanner] = useState(false);
+
+  const focusedEvent = useMemo(
+    () => (focusedEventId ? events.find((e) => e.id === focusedEventId) || null : null),
+    [events, focusedEventId]
+  );
 
   // Calcolo giorni all'evento deterministico (UTC noon)
   const getDaysLeft = (dateStr: string) => {
@@ -878,6 +912,94 @@ export default function PlannerClient({
           Coordinamento operativo a <strong>-6 mesi dall&apos;evento</strong>: consulta il dossier già alimentato silenziosamente dall&apos;AI Concierge durante i primi mesi e gestisci la regia con la coppia.
         </p>
       </div>
+
+      {/* Banner Coppia in Focus (Deep-link da Demo Percorsi / CRM) */}
+      {focusedEvent && (
+        <div
+          style={{
+            marginBottom: "1.6rem",
+            padding: "1.1rem 1.35rem",
+            borderRadius: "16px",
+            background: "linear-gradient(135deg, #f5f3ff 0%, #ffffff 100%)",
+            border: "2px solid #8b5cf6",
+            boxShadow: "0 10px 26px rgba(139, 92, 246, 0.14)",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "1rem",
+          }}
+        >
+          <div>
+            <div
+              style={{
+                display: "inline-block",
+                fontSize: "0.72rem",
+                fontWeight: 800,
+                textTransform: "uppercase",
+                letterSpacing: "0.6px",
+                background: "#6b21a8",
+                color: "#ffffff",
+                borderRadius: "999px",
+                padding: "0.22rem 0.75rem",
+                marginBottom: "0.35rem",
+              }}
+            >
+              🪄 Coppia in Focus · Vista Planner (Zero Prezzi)
+            </div>
+            <div
+              style={{
+                fontFamily: "Georgia, 'Playfair Display', serif",
+                fontSize: "1.45rem",
+                fontWeight: 700,
+                color: "#1e1b18",
+              }}
+            >
+              {focusedEvent.coppia}
+            </div>
+            <div style={{ fontSize: "0.88rem", color: "#57534e", marginTop: "0.15rem" }}>
+              📅 {focusedEvent.dataEvento || "Data da definire"} · ⏳ {getDaysLeft(focusedEvent.dataEvento)} giorni rimasti · 📍 {focusedEvent.spazi.join(", ")}
+            </div>
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem" }}>
+            <button
+              type="button"
+              onClick={() => openDossier(focusedEvent)}
+              style={{
+                minHeight: "44px",
+                padding: "0 1.2rem",
+                borderRadius: "10px",
+                border: "none",
+                background: "#1e3a2f",
+                color: "#ffffff",
+                fontWeight: 700,
+                fontSize: "0.9rem",
+                cursor: "pointer",
+              }}
+            >
+              📋 Apri Dossier 360°
+            </button>
+            <button
+              type="button"
+              onClick={() => setFocusedEventId(null)}
+              style={{
+                minHeight: "44px",
+                padding: "0 1rem",
+                borderRadius: "10px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#334155",
+                fontWeight: 700,
+                fontSize: "0.86rem",
+                cursor: "pointer",
+              }}
+            >
+              ✕ Mostra tutti gli eventi
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* KPI Bar Planner */}
       <div
@@ -1277,6 +1399,7 @@ export default function PlannerClient({
         {filteredEvents.map((evt) => {
           const daysLeft = getDaysLeft(evt.dataEvento);
           const isPriority = daysLeft <= 180;
+          const isFocused = focusedEventId === evt.id;
           return (
             <div
               key={evt.id}
@@ -1284,8 +1407,8 @@ export default function PlannerClient({
                 background: "#ffffff",
                 borderRadius: "16px",
                 padding: "1.5rem 2rem",
-                boxShadow: "0 4px 14px rgba(0,0,0,0.05)",
-                border: isPriority ? "2px solid #e58c2c" : "1px solid #e7e2d9",
+                boxShadow: isFocused ? "0 10px 26px rgba(139, 92, 246, 0.16)" : "0 4px 14px rgba(0,0,0,0.05)",
+                border: isFocused ? "2px solid #8b5cf6" : isPriority ? "2px solid #e58c2c" : "1px solid #e7e2d9",
                 display: "flex",
                 flexWrap: "wrap",
                 alignItems: "center",

@@ -294,6 +294,7 @@ export async function updateAppointmentStatoAction(
     const validi: Appointment["stato"][] = ["da_confermare", "confermato", "effettuato", "annullato"];
     if (!validi.includes(stato)) return { success: false, error: "Stato non riconosciuto." };
 
+    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
     const updated = updateAppointmentStatusLocal(id, stato);
     if (!updated) return { success: false, error: "Appuntamento non trovato." };
 
@@ -305,7 +306,11 @@ export async function updateAppointmentStatoAction(
       metadata: { id, stato },
     });
 
+    const isDemoTarget = isDemoEntity(updated);
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoTarget });
     revalidatePath("/segreteria");
+    revalidatePath("/planner");
+    revalidatePath("/admin/demo-percorso");
     return { success: true };
   } catch (error) {
     console.error("Errore updateAppointmentStatoAction:", error);
@@ -332,6 +337,7 @@ export async function updateAppointmentDetailsAction(
   try {
     if (!id) return { success: false, error: "Appuntamento non valido." };
 
+    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
     const updated = updateAppointmentLocal(id, input);
     if (!updated) return { success: false, error: "Appuntamento non trovato." };
 
@@ -352,8 +358,12 @@ export async function updateAppointmentDetailsAction(
       },
     });
 
+    const isDemoTarget = isDemoEntity(updated);
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoTarget });
     revalidatePath("/segreteria");
     revalidatePath("/admin");
+    revalidatePath("/planner");
+    revalidatePath("/admin/demo-percorso");
     return { success: true, appointment: updated };
   } catch (error) {
     console.error("Errore updateAppointmentDetailsAction:", error);
@@ -392,6 +402,7 @@ export async function toggleAppointmentTourServiceAction(
       return { success: false, active: false, allServices: [], message: "Dati mancanti. Riprova." };
     }
 
+    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
     const result = toggleTourServicePreferenceLocal(appointmentId, serviceTitle);
     if (!result) {
       return {
@@ -421,8 +432,12 @@ export async function toggleAppointmentTourServiceAction(
       },
     });
 
+    const isDemoTarget = isDemoEntity(appointment);
+    await persistStoreToCloud(undefined, { skipSupabase: isDemoTarget });
     revalidatePath("/segreteria");
     revalidatePath("/admin");
+    revalidatePath("/planner");
+    revalidatePath("/admin/demo-percorso");
 
     return { success: true, active: added, allServices: currentServices };
   } catch (error) {

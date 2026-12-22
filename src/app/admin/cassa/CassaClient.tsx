@@ -99,6 +99,7 @@ export interface CassaEventOption {
 
 interface CassaClientProps {
   initialTab: CassaTab;
+  initialQuoteId?: string;
   eventi: CassaEventoRow[];
   payments: CassaPaymentRow[];
   summary: CassaCompanySummary;
@@ -182,7 +183,14 @@ function turnoLabelIt(turno: string): string {
   return "Turno da definire";
 }
 
-export default function CassaClient({ initialTab, eventi, payments, summary, eventOptions }: CassaClientProps) {
+export default function CassaClient({
+  initialTab,
+  initialQuoteId,
+  eventi,
+  payments,
+  summary,
+  eventOptions,
+}: CassaClientProps) {
   const router = useRouter();
   const [tab, setTab] = useState<CassaTab>(initialTab);
   const [extraUnlocked, setExtraUnlocked] = useState<boolean>(false);
@@ -232,8 +240,15 @@ export default function CassaClient({ initialTab, eventi, payments, summary, eve
   };
 
   /* ---------------------- Ripartizione per Evento ----------------------- */
-  const [societaView, setSocietaView] = useState<"evento" | "globale">(eventi.length > 0 ? "evento" : "globale");
-  const [selectedEventId, setSelectedEventId] = useState<string>(eventi[0]?.id || "");
+  const hasMatchedInitialQuote = Boolean(
+    initialQuoteId && eventi.some((ev) => ev.id === initialQuoteId)
+  );
+  const [societaView, setSocietaView] = useState<"evento" | "globale">(
+    hasMatchedInitialQuote ? "evento" : eventi.length > 0 ? "evento" : "globale"
+  );
+  const [selectedEventId, setSelectedEventId] = useState<string>(
+    hasMatchedInitialQuote && initialQuoteId ? initialQuoteId : eventi[0]?.id || ""
+  );
   const [societaQuery, setSocietaQuery] = useState("");
   const [filterYear, setFilterYear] = useState<"all" | "2027" | "2026" | "2025">("all");
   const [filterType, setFilterType] = useState<"all" | "wedding" | "eventi">("all");

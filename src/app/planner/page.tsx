@@ -19,7 +19,15 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 export const fetchCache = "force-no-store";
 
-export default async function PlannerPage() {
+export default async function PlannerPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ quoteId?: string; clientId?: string }>;
+}) {
+  const params = searchParams ? await searchParams : {};
+  const initialFocusQuoteId = params?.quoteId ? String(params.quoteId).trim() : undefined;
+  const initialFocusClientId = params?.clientId ? String(params.clientId).trim() : undefined;
+
   await hydrateStoreFromCloud({ scopes: ["r2", "tickets", "extra_quotes"] });
   const diaries = getAllWeddingDiariesLocal();
   const apptWindowStart = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
@@ -34,7 +42,10 @@ export default async function PlannerPage() {
   const quotes = await getMergedRealQuotes(quotesBase);
   const tickets = getAllServiceTicketsLocal();
 
-  const clientMap = new Map<string, { id: string; nome: string; cognome: string; email: string; telefono: string }>();
+  const clientMap = new Map<
+    string,
+    { id: string; nome: string; cognome: string; email: string; telefono: string; partner?: string; sposera_nome?: string }
+  >();
   for (const c of [...(supabaseClients || []), ...(getLocalStore().clients || []), ...(gcalClientsData?.clients || [])]) {
     if (c && c.id && !clientMap.has(String(c.id))) {
       clientMap.set(String(c.id), {
@@ -43,6 +54,8 @@ export default async function PlannerPage() {
         cognome: String(c.cognome || ""),
         email: String(c.email || ""),
         telefono: String(c.telefono || ""),
+        partner: c.partner ? String(c.partner) : undefined,
+        sposera_nome: c.sposera_nome ? String(c.sposera_nome) : undefined,
       });
     }
   }
@@ -82,6 +95,8 @@ export default async function PlannerPage() {
       clients={Array.from(clientMap.values())}
       tickets={tickets}
       initialPlannerNotes={plannerNotesMap}
+      initialFocusQuoteId={initialFocusQuoteId}
+      initialFocusClientId={initialFocusClientId}
     />
   );
 }

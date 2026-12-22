@@ -63,17 +63,29 @@ function ScenarioLinks({ scenario }: { scenario: DemoScenarioSummary }) {
       <a href={scenario.links.calendario} target="_blank" rel="noreferrer" style={btnStyle}>
         📅 Calendario
       </a>
-      <a href={scenario.links.cassa} target="_blank" rel="noreferrer" style={btnStyle}>
-        💶 Cassa
-      </a>
+      {Boolean(scenario.quoteId) && (
+        <a href={scenario.links.cassa} target="_blank" rel="noreferrer" style={btnStyle}>
+          💶 Cassa
+        </a>
+      )}
       {scenario.phase === 1 && (
-        <a href={scenario.links.segreteria} target="_blank" rel="noreferrer" style={btnStyle}>
-          📱 Segreteria (iPad)
+        <a
+          href={scenario.links.segreteria}
+          target="_blank"
+          rel="noreferrer"
+          style={{ ...btnStyle, background: "#ecfdf5", borderColor: "#10b981", color: "#065f46" }}
+        >
+          📱 Segreteria (iPad · Scheda Coppia)
         </a>
       )}
       {scenario.phase >= 4 && (
-        <a href={scenario.links.planner} target="_blank" rel="noreferrer" style={btnStyle}>
-          🪄 Planner
+        <a
+          href={scenario.links.planner}
+          target="_blank"
+          rel="noreferrer"
+          style={{ ...btnStyle, background: "#f5f3ff", borderColor: "#8b5cf6", color: "#5b21b6" }}
+        >
+          🪄 Planner (Dossier Coppia)
         </a>
       )}
     </div>

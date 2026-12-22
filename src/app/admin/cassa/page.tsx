@@ -80,12 +80,13 @@ function buildEventItems(quote: any, quoteId: string): CassaItemRow[] {
 export default async function CassaPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; quoteId?: string }>;
 }) {
   const params = await searchParams;
   const tabRaw = String(params?.tab || "incassi");
   const validTabs: CassaTab[] = ["incassi", "scadenze", "societa", "extra_riservata"];
   const initialTab: CassaTab = (validTabs as string[]).includes(tabRaw) ? (tabRaw as CassaTab) : "incassi";
+  const initialQuoteId = params?.quoteId ? String(params.quoteId).trim() : undefined;
 
   await hydrateStoreFromCloud();
   const [quotesRaw, payments] = await Promise.all([getQuotesFast(), Promise.resolve(getAllPaymentsLocal())]);
@@ -299,6 +300,7 @@ export default async function CassaPage({
   return (
     <CassaClient
       initialTab={initialTab}
+      initialQuoteId={initialQuoteId}
       eventi={eventi}
       payments={paymentsRows}
       summary={summary}

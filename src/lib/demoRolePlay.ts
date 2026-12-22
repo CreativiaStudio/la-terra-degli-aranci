@@ -1575,6 +1575,24 @@ export function describeRolePlayScenarios(
         ? `/admin/contratti/converti?quote_id=${encodeURIComponent(quoteId)}`
         : null;
 
+    const eventDateIso = quote?.data_evento ? String(quote.data_evento).slice(0, 10) : null;
+    const apptId = appt ? String(appt.id) : null;
+    const apptDateIso = appt?.dataAppuntamento ? String(appt.dataAppuntamento).slice(0, 10) : null;
+    const calFocusDate = eventDateIso || apptDateIso;
+    const segreteriaLink = apptId
+      ? `/segreteria?tab=agenda&appointmentId=${encodeURIComponent(apptId)}&clientId=${encodeURIComponent(d.clientId)}`
+      : `/segreteria?tab=agenda&clientId=${encodeURIComponent(d.clientId)}`;
+    const plannerLink = quoteId
+      ? `/planner?quoteId=${encodeURIComponent(quoteId)}&clientId=${encodeURIComponent(d.clientId)}`
+      : `/planner?clientId=${encodeURIComponent(d.clientId)}`;
+    const calendarioLink =
+      calFocusDate && /^\d{4}-\d{2}-\d{2}$/.test(calFocusDate)
+        ? `/admin/calendario?month=${calFocusDate.slice(0, 7)}&date=${calFocusDate}&view=giorno`
+        : `/admin/calendario`;
+    const cassaLink = quoteId
+      ? `/admin/cassa?tab=societa&quoteId=${encodeURIComponent(quoteId)}`
+      : `/admin/cassa`;
+
     summaries.push({
       key: d.key,
       track: d.track,
@@ -1585,8 +1603,8 @@ export function describeRolePlayScenarios(
       badge: d.isLive ? `LIVE · Fase ${effectivePhase}/5` : d.badge,
       clientId: d.clientId,
       quoteId,
-      appointmentId: appt ? String(appt.id) : null,
-      eventDateIso: quote?.data_evento ? String(quote.data_evento).slice(0, 10) : null,
+      appointmentId: apptId,
+      eventDateIso,
       stageLabel: stageInfo.label,
       quoteStatus,
       eventSubType,
@@ -1602,10 +1620,10 @@ export function describeRolePlayScenarios(
         estrattoConto: quoteId ? `/api/estratto-conto?quoteId=${encodeURIComponent(quoteId)}` : null,
         regiaEvento: quoteId ? `/admin/eventi/${encodeURIComponent(quoteId)}` : null,
         schedaCliente: `/admin/clienti/${encodeURIComponent(d.clientId)}`,
-        cassa: `/admin/cassa`,
-        calendario: `/admin/calendario`,
-        segreteria: `/segreteria`,
-        planner: `/planner`,
+        cassa: cassaLink,
+        calendario: calendarioLink,
+        segreteria: segreteriaLink,
+        planner: plannerLink,
         propostaPubblica,
         calibraPreventivo,
         convertiContratto,
