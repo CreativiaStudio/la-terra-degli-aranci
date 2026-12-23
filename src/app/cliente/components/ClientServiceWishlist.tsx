@@ -124,6 +124,7 @@ export default function ClientServiceWishlist({
 
   const scrollToSelectionSummary = () => {
     setMobileSheetOpen(false);
+    setDockExpanded(false);
     setNotesOpen(true);
     window.setTimeout(() => {
       const el = document.getElementById("tda-wishlist-selection");
