@@ -28,14 +28,12 @@ import { recordPaymentAction, cancelPaymentAction } from "@/app/admin/cassa/paym
 import { savePlannerNoteAction, type PlannerNoteEntry } from "@/app/planner/actions";
 import { EVENT_CATEGORY_OPTIONS } from "@/lib/statisticheEngine";
 import { openGoogleCalendarPopup } from "@/lib/gcalUrl";
-import ClientPickerModal, { type PickedCrmClient } from "@/components/admin/ClientPickerModal";
 import {
   rescheduleEventAction,
   updateServiceTicketStatusAction,
   logCoccolaSentAction,
   saveCoccolaCustomTextAction,
   sendCoccolaEmailSesAction,
-  reassignEventClientAction,
   updateEventCategoryAction,
   type CoccolaLogEntry,
   type CoccolaTemplateKey,
@@ -69,13 +67,14 @@ interface EventRegiaClientProps {
   gcalEventUrl?: string | null;
 }
 
-type TabKey = "panoramica" | "servizi" | "ticket" | "cassa" | "diario" | "ospiti";
+type TabKey = "panoramica" | "servizi" | "ticket" | "cassa" | "comunicazioni" | "diario" | "ospiti";
 
 const TABS: Array<{ key: TabKey; label: string; icon: string }> = [
   { key: "panoramica", label: "Panoramica", icon: "📋" },
   { key: "servizi", label: "Servizi", icon: "🍽️" },
   { key: "ticket", label: "Richieste Sposi", icon: "🎫" },
   { key: "cassa", label: "Cassa", icon: "💶" },
+  { key: "comunicazioni", label: "Comunicazioni", icon: "✉️" },
   { key: "diario", label: "Diario", icon: "📖" },
   { key: "ospiti", label: "Ospiti", icon: "👥" },
 ];
@@ -351,37 +350,12 @@ export default function EventRegiaClient({
     router.refresh();
   };
 
-  /* --------------------------- Riassocia Cliente -------------------- */
-  const [reassignOpen, setReassignOpen] = useState(false);
-  const [reassignError, setReassignError] = useState("");
-  const [reassignNotice, setReassignNotice] = useState("");
-
-  const handleConfirmReassign = async (picked: PickedCrmClient, transferContacts: boolean) => {
-    setSaving(true);
-    setReassignError("");
-    const res = await reassignEventClientAction({
-      quoteId: String(quote.id),
-      newClientId: picked.id,
-      transferContacts,
-    });
-    setSaving(false);
-    if (!res.success) {
-      setReassignError(res.error || "Impossibile riassociare l'evento.");
-      return;
-    }
-    setReassignOpen(false);
-    setReassignNotice(
-      `Evento riassociato a ${res.newClientName || picked.nome} e bloccato contro futuri sync GCal.`
-    );
-    router.refresh();
-  };
-
   /* --------------------------- Stampa cucina ------------------------ */
   const printKitchenSheet = () => {
     const rows = [
       ["Adulti", guests.adulti],
       ["Bambini", guests.bambini],
-      ["Celiaci", guests.celiaci],
+      ["Menu speciali / senza lattosio", guests.celiaci],
       ["Vegani / Vegetariani", guests.veg],
       ["Intolleranze specifiche", guests.intolleranze],
       ["Staff / Fornitori", guests.staff],
@@ -463,44 +437,7 @@ export default function EventRegiaClient({
                   👤 Scheda Cliente ({formatClientCode(String(quote.client_id || client.id))})
                 </Link>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setReassignError("");
-                  setReassignOpen(true);
-                }}
-                style={{
-                  fontSize: "0.74rem",
-                  fontWeight: 700,
-                  color: "#1e40af",
-                  background: "#eff6ff",
-                  border: "1px solid #bfdbfe",
-                  padding: "0.2rem 0.6rem",
-                  borderRadius: "999px",
-                  cursor: "pointer",
-                  fontFamily: "inherit",
-                }}
-                title="Collega questo evento a un altro cliente esistente del CRM (es. cambio numero o omonimia)"
-              >
-                🔗 Cambia / Riassocia Cliente
-              </button>
             </div>
-            {reassignNotice && (
-              <div
-                style={{
-                  marginTop: "0.55rem",
-                  padding: "0.45rem 0.75rem",
-                  borderRadius: "8px",
-                  background: "#f0fdf4",
-                  border: "1px solid #bbf7d0",
-                  color: "#166534",
-                  fontSize: "0.82rem",
-                  fontWeight: 700,
-                }}
-              >
-                ✅ {reassignNotice}
-              </div>
-            )}
             <h1 style={{ margin: "0.3rem 0 0.4rem", fontFamily: "serif", fontSize: "2rem", color: "#1e1b18" }}>
               {client.nome ?? "Cliente"} {client.cognome ?? ""}
               {(client as any).sposera_nome || (client as any).partner ? (
@@ -935,7 +872,9 @@ export default function EventRegiaClient({
           const label =
             t.key === "ticket" && pendingTicketsCount > 0
               ? `${baseLabel} (${pendingTicketsCount})`
-              : baseLabel;
+              : t.key === "comunicazioni" && initialEmailRecords.length > 0
+                ? `${baseLabel} (${initialEmailRecords.length})`
+                : baseLabel;
           return (
             <button
               key={t.key}
@@ -966,16 +905,24 @@ export default function EventRegiaClient({
             client={client}
             changes={changes}
             payments={validPayments}
+            stage={stage}
             plannerNoteEntry={plannerNoteEntry}
+            emailCount={initialEmailRecords.length}
+            coccolaCount={initialCoccolaLogs.length}
+            onCategoryUpdated={() => router.refresh()}
+            onGoToComunicazioni={() => selectTab("comunicazioni")}
+          />
+        )}
+        {tab === "comunicazioni" && (
+          <ComunicazioniTab
+            quote={quote}
+            client={client}
+            stage={stage}
+            freezeStatus={freezeStatus}
             initialCoccolaLogs={initialCoccolaLogs}
             initialCoccolaCustomTexts={initialCoccolaCustomTexts}
             initialEmailRecords={initialEmailRecords}
             isWedding={isWeddingEvent}
-            onOpenReassign={() => {
-              setReassignError("");
-              setReassignOpen(true);
-            }}
-            onCategoryUpdated={() => router.refresh()}
           />
         )}
         {tab === "servizi" && (
@@ -1143,19 +1090,6 @@ export default function EventRegiaClient({
         </Modal>
       )}
 
-      <ClientPickerModal
-        open={reassignOpen}
-        onClose={() => setReassignOpen(false)}
-        title="🔗 Riassocia Evento a un altro Cliente"
-        subtitle={`Attualmente collegato a: ${[client.nome, client.cognome].filter(Boolean).join(" ") || "Cliente"} (${formatEventCode(String(quote.id ?? ""), (quote as any).contract_code)})`}
-        excludeClientId={String(quote.client_id || client.id || "")}
-        confirmLabel="Collega Evento a questo Cliente"
-        checkboxLabel="Aggiungi telefono/email di questo evento nei contatti secondari del cliente selezionato (così i futuri eventi col nuovo numero si collegheranno in automatico)."
-        noticeText="Associazione bloccata in Direzione: le prossime sincronizzazioni Google Calendar non sovrascriveranno mai questo collegamento."
-        busy={saving}
-        error={reassignError}
-        onConfirm={handleConfirmReassign}
-      />
     </div>
   );
 }
@@ -1299,25 +1233,23 @@ function PanoramicaTab({
   client,
   changes,
   payments,
+  stage,
   plannerNoteEntry,
-  initialCoccolaLogs,
-  initialCoccolaCustomTexts,
-  initialEmailRecords,
-  isWedding,
-  onOpenReassign,
+  emailCount,
+  coccolaCount,
   onCategoryUpdated,
+  onGoToComunicazioni,
 }: {
   quote: Quote;
   client: any;
   changes: QuoteChange[];
   payments: Payment[];
+  stage: EventStageInfo;
   plannerNoteEntry: PlannerNoteEntry | null;
-  initialCoccolaLogs: CoccolaLogEntry[];
-  initialCoccolaCustomTexts: CoccolaCustomTexts;
-  initialEmailRecords: EmailOutboxRecord[];
-  isWedding: boolean;
-  onOpenReassign: () => void;
+  emailCount: number;
+  coccolaCount: number;
   onCategoryUpdated: () => void;
+  onGoToComunicazioni: () => void;
 }) {
   const quoteId = String(quote.id ?? "");
   const spazi = Array.isArray((quote as any).spazi_riservati) ? (quote as any).spazi_riservati : [];
@@ -1349,10 +1281,13 @@ function PanoramicaTab({
     onCategoryUpdated();
   };
 
-  // Note condivise Event / Wedding Planner <-> Direzione su Supabase EU
+  // Note condivise Event / Wedding Planner <-> Direzione su Supabase EU (collassabili se vuote o pre-regia)
   const [plannerNote, setPlannerNote] = useState(plannerNoteEntry?.note || "");
   const [plannerAuthor, setPlannerAuthor] = useState(plannerNoteEntry?.author || "");
   const [plannerUpdatedAt, setPlannerUpdatedAt] = useState(plannerNoteEntry?.updatedAt || "");
+  const [plannerNoteOpen, setPlannerNoteOpen] = useState<boolean>(
+    Boolean(plannerNoteEntry?.note?.trim()) || stage.stage === "in_regia"
+  );
   const [savingPlannerNote, setSavingPlannerNote] = useState(false);
   const [plannerNoteSaved, setPlannerNoteSaved] = useState(false);
 
@@ -1373,143 +1308,6 @@ function PanoramicaTab({
       }
     } finally {
       setSavingPlannerNote(false);
-    }
-  };
-
-  // Automazioni "Coccola Cliente" (Pre & Post Evento)
-  const clientFirstName = String(client.nome || "").trim() || "Gentili Ospiti";
-  const partnerName = String(client.sposera_nome || client.partner || "").trim();
-  const saluto = partnerName ? `${clientFirstName} e ${partnerName}` : clientFirstName;
-  const dataLabel = formatDate(quote.data_evento);
-  const cleanPhone = digitsOnly(client.telefono).replace(/^\+/, "");
-  const waPhone = cleanPhone.startsWith("39") ? cleanPhone : cleanPhone ? `39${cleanPhone}` : "";
-  const clientEmail = String(client.email || "").trim();
-  const clientPortalUrl = `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(quoteId)}`;
-  const storicoPortalUrl = `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(quoteId)}&mode=storico`;
-
-  const coccolaTemplates: Array<{
-    key: CoccolaTemplateKey;
-    label: string;
-    phase: string;
-    subject: string;
-    body: string;
-  }> = [
-    {
-      key: "conferma_visita",
-      label: "1. Conferma Appuntamento / Benvenuto",
-      phase: "Pre-Visita",
-      subject: "Vi aspettiamo a La Terra degli Aranci — Conferma incontro",
-      body: `Gentili ${saluto}, siamo felici di accogliervi a La Terra degli Aranci (Piazzetta S. Stefano 7, Napoli) per accompagnarvi tra i nostri giardini e ascoltare i desideri per il vostro evento${dataLabel !== "—" ? ` (${dataLabel})` : ""}. Per qualsiasi esigenza potete risponderci direttamente qui. A presto, la Direzione de La Terra degli Aranci.`,
-    },
-    {
-      key: "promemoria_30gg",
-      label: isWedding ? "2. Promemoria -30gg (Diary & Intolleranze)" : "2. Promemoria -30gg (Preferenze & Intolleranze)",
-      phase: "-30 Giorni",
-      subject: `Manca un mese al vostro evento (${dataLabel}) — La Terra degli Aranci`,
-      body: isWedding
-        ? `Cari ${saluto}, manca ormai un mese al vostro grande giorno (${dataLabel})! Vi invitiamo a completare le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Coordinatrice Rosaria e tutto il team de La Terra degli Aranci sono a vostra disposizione per ogni dettaglio.`
-        : `Gentili ${saluto}, manca ormai un mese al vostro evento (${dataLabel})! Vi invitiamo a comunicarci le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Coordinatrice Rosaria e lo staff de La Terra degli Aranci sono a vostra disposizione per ogni dettaglio.`,
-    },
-    {
-      key: "promemoria_10gg",
-      label: "3. Promemoria -10gg (Allegato B & Saldo)",
-      phase: "-10 Giorni",
-      subject: `Ultime definizioni a -10 giorni (${dataLabel}) — La Terra degli Aranci`,
-      body: `Cari ${saluto}, ci avviciniamo al ${dataLabel}! Per finalizzare la regia di cucina e allestimenti vi chiediamo di confermare il numero definitivo degli ospiti e l'Allegato B dei servizi extra nella vostra Area Riservata (${clientPortalUrl}). Grazie di cuore, Direzione La Terra degli Aranci.`,
-    },
-    {
-      key: "ringraziamento_post",
-      label: "4. Ringraziamento Post-Evento & Recensione",
-      phase: "Post-Evento · Club Storico",
-      subject: "Grazie per aver festeggiato con noi — La Terra degli Aranci",
-      body: `Cari ${saluto}, grazie di cuore per aver scelto La Terra degli Aranci per un momento così speciale! Speriamo che ogni istante nei nostri giardini resti nel vostro cuore. Se vi fa piacere lasciarci una recensione su Google ne saremmo felicissimi: https://g.page/r/laterradegliaranci/review\n\nInoltre il vostro accesso al Club Storico TDA (${storicoPortalUrl}) è attivo con prelazione di 48h per i nostri eventi esclusivi in villa. Un caro abbraccio, Ing. Roberto Sola & tutto lo Staff.`,
-    },
-  ];
-
-  const [selectedCoccola, setSelectedCoccola] = useState<CoccolaTemplateKey>("ringraziamento_post");
-  const activeTemplate = coccolaTemplates.find((t) => t.key === selectedCoccola) || coccolaTemplates[0];
-  const [savedCustomTexts, setSavedCustomTexts] = useState<CoccolaCustomTexts>(initialCoccolaCustomTexts || {});
-  const [draftCoccolaByTab, setDraftCoccolaByTab] = useState<CoccolaCustomTexts>({});
-  const [coccolaLogs, setCoccolaLogs] = useState<CoccolaLogEntry[]>(initialCoccolaLogs);
-  const [coccolaCopied, setCoccolaCopied] = useState(false);
-  const [savingCoccolaText, setSavingCoccolaText] = useState(false);
-  const [coccolaSaveFeedback, setCoccolaSaveFeedback] = useState("");
-  const [coccolaSubjectByTab, setCoccolaSubjectByTab] = useState<Partial<Record<CoccolaTemplateKey, string>>>({});
-
-  const coccolaText =
-    draftCoccolaByTab[selectedCoccola] ??
-    savedCustomTexts[selectedCoccola] ??
-    activeTemplate.body;
-  const coccolaSubject = coccolaSubjectByTab[selectedCoccola] ?? activeTemplate.subject;
-  const isCoccolaCustomizedForClient = Boolean(
-    (savedCustomTexts[selectedCoccola] && savedCustomTexts[selectedCoccola]!.trim() !== activeTemplate.body.trim()) ||
-      coccolaText.trim() !== activeTemplate.body.trim()
-  );
-
-  const handleSelectCoccola = (key: CoccolaTemplateKey) => {
-    setSelectedCoccola(key);
-    setCoccolaSaveFeedback("");
-  };
-
-  const handleChangeCoccolaText = (nextVal: string) => {
-    setCoccolaSaveFeedback("");
-    setDraftCoccolaByTab((prev) => ({ ...prev, [selectedCoccola]: nextVal }));
-  };
-
-  const handleSaveCoccolaForClient = async (customOverride?: string | null) => {
-    if (!quoteId || savingCoccolaText) return;
-    setSavingCoccolaText(true);
-    setCoccolaSaveFeedback("");
-    try {
-      const nextText =
-        customOverride === null
-          ? null
-          : coccolaText.trim() === activeTemplate.body.trim()
-            ? null
-            : coccolaText;
-      const res = await saveCoccolaCustomTextAction({
-        quoteId,
-        templateKey: selectedCoccola,
-        text: nextText,
-      });
-      if (res.success) {
-        setSavedCustomTexts(res.customTexts || {});
-        setDraftCoccolaByTab((prev) => {
-          const copy = { ...prev };
-          delete copy[selectedCoccola];
-          return copy;
-        });
-        setCoccolaSaveFeedback(
-          nextText === null
-            ? "↺ Ripristinato testo standard"
-            : "✅ Testo personalizzato salvato per questo cliente"
-        );
-        setTimeout(() => setCoccolaSaveFeedback(""), 3500);
-      } else {
-        setCoccolaSaveFeedback(`⚠️ ${res.error || "Errore salvataggio"}`);
-      }
-    } finally {
-      setSavingCoccolaText(false);
-    }
-  };
-
-  const trackCoccola = async (channel: "whatsapp" | "email" | "copiato") => {
-    // Se Roberto ha personalizzato il messaggio per questo cliente e non lo ha ancora salvato, salvalo in automatico
-    const savedOrStandard = savedCustomTexts[selectedCoccola] ?? activeTemplate.body;
-    if (coccolaText.trim() !== savedOrStandard.trim()) {
-      void saveCoccolaCustomTextAction({
-        quoteId,
-        templateKey: selectedCoccola,
-        text: coccolaText.trim() === activeTemplate.body.trim() ? null : coccolaText,
-      }).then((r) => {
-        if (r?.success && r.customTexts) {
-          setSavedCustomTexts(r.customTexts);
-        }
-      });
-    }
-    const res = await logCoccolaSentAction({ quoteId, templateKey: selectedCoccola, channel }).catch(() => null);
-    if (res?.success && res.entry) {
-      setCoccolaLogs((prev) => [res.entry!, ...prev]);
     }
   };
 
@@ -1536,23 +1334,6 @@ function PanoramicaTab({
         <InfoRow label="Codice fiscale / P.IVA" value={(quote as any).codice_fiscale || client.codice_fiscale || (quote as any).partita_iva || "—"} />
         <InfoRow label="Partner / Sposa" value={[client.sposera_nome, client.sposera_cognome].filter(Boolean).join(" ") || "—"} />
         <div style={{ marginTop: "0.85rem", display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-          <button
-            type="button"
-            onClick={onOpenReassign}
-            style={{
-              padding: "0.42rem 0.78rem",
-              borderRadius: "8px",
-              border: "1px solid #bfdbfe",
-              background: "#eff6ff",
-              color: "#1e40af",
-              fontWeight: 700,
-              fontSize: "0.8rem",
-              cursor: "pointer",
-              fontFamily: "inherit",
-            }}
-          >
-            🔗 Cambia / Riassocia Cliente
-          </button>
           {(quote.client_id || client.id) && (
             <Link
               href={`/admin/clienti/${quote.client_id || client.id}`}
@@ -1675,36 +1456,288 @@ function PanoramicaTab({
       </Panel>
     </div>
 
-    {/* Note Condivise Event / Wedding Planner <-> Direzione su Supabase */}
-    <Panel title="Note Condivise Event / Wedding Planner (Planner ↔ Direzione)" icon="📝">
-      <div style={{ fontSize: "0.82rem", color: "#6a6764", marginBottom: "0.65rem" }}>
-        Sincronizzate in tempo reale su <strong>Supabase EU</strong> tra la vista <code>/planner</code> (Event / Wedding Planner) e la Direzione / Coordinatrice <strong>Rosaria</strong>.
-        {plannerUpdatedAt && (
-          <span style={{ marginLeft: "0.5rem", color: "#7c3aed", fontWeight: 600 }}>
-            · Ultimo aggiornamento: {formatDate(plannerUpdatedAt)} ({plannerAuthor || "Planner"})
+    {/* Note Condivise Event / Wedding Planner <-> Direzione su Supabase (collassabili) */}
+    <section
+      style={{
+        background: "#fff",
+        border: "1px solid #efe7db",
+        borderRadius: "14px",
+        overflow: "hidden",
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => setPlannerNoteOpen((v) => !v)}
+        aria-expanded={plannerNoteOpen}
+        style={{
+          width: "100%",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "0.75rem",
+          flexWrap: "wrap",
+          padding: "1rem 1.35rem",
+          background: plannerNoteOpen ? "#fffbf5" : "#fff",
+          border: "none",
+          cursor: "pointer",
+          fontFamily: "inherit",
+          textAlign: "left",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
+          <span style={{ fontSize: "1.02rem", fontWeight: 700, color: "#1e1b18" }}>
+            📝 Note Condivise Event / Wedding Planner (Planner ↔ Direzione)
           </span>
-        )}
-      </div>
-      <textarea
-        rows={3}
-        value={plannerNote}
-        onChange={(e) => setPlannerNote(e.target.value)}
-        placeholder="Nessuna nota inserita. Scrivi qui una direttiva operativa condivisa tra Direzione e Event / Wedding Planner..."
-        style={{ ...inputStyle, resize: "vertical", marginBottom: "0.7rem" }}
-      />
-      <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
-        <ActionButton primary onClick={handleSavePlannerNote} disabled={savingPlannerNote}>
-          {savingPlannerNote ? "Salvataggio..." : "💾 Salva Nota Condivisa"}
-        </ActionButton>
-        {plannerNoteSaved && (
-          <span style={{ fontSize: "0.84rem", fontWeight: 700, color: "#15803d" }}>
-            ✅ Nota sincronizzata su Supabase con la vista Event / Wedding Planner!
+          <span
+            style={{
+              fontSize: "0.72rem",
+              fontWeight: 700,
+              padding: "0.18rem 0.55rem",
+              borderRadius: "999px",
+              background: plannerNote.trim() ? "#f3e8ff" : "#f5f5f4",
+              color: plannerNote.trim() ? "#6b21a8" : "#64748b",
+              border: plannerNote.trim() ? "1px solid #d8b4fe" : "1px solid #e7e5e4",
+            }}
+          >
+            {plannerNote.trim() ? "Nota attiva" : "Nessuna nota"}
           </span>
-        )}
-      </div>
-    </Panel>
+        </div>
+        <span style={{ fontSize: "0.82rem", fontWeight: 700, color: "#78716c" }}>
+          {plannerNoteOpen ? "Nascondi ▲" : "Apri ▼"}
+        </span>
+      </button>
+      {plannerNoteOpen && (
+        <div style={{ padding: "0 1.35rem 1.35rem", borderTop: "1px solid #f4f0ea" }}>
+          <div style={{ fontSize: "0.82rem", color: "#6a6764", margin: "0.85rem 0 0.65rem" }}>
+            Sincronizzate in tempo reale su <strong>Supabase EU</strong> tra la vista <code>/planner</code> (Event / Wedding Planner) e la Direzione / Coordinatrice <strong>Rosaria</strong>.
+            {plannerUpdatedAt && (
+              <span style={{ marginLeft: "0.5rem", color: "#7c3aed", fontWeight: 600 }}>
+                · Ultimo aggiornamento: {formatDate(plannerUpdatedAt)} ({plannerAuthor || "Planner"})
+              </span>
+            )}
+          </div>
+          <textarea
+            rows={3}
+            value={plannerNote}
+            onChange={(e) => setPlannerNote(e.target.value)}
+            placeholder="Nessuna nota inserita. Scrivi qui una direttiva operativa condivisa tra Direzione e Event / Wedding Planner..."
+            style={{ ...inputStyle, resize: "vertical", marginBottom: "0.7rem" }}
+          />
+          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}>
+            <ActionButton primary onClick={handleSavePlannerNote} disabled={savingPlannerNote}>
+              {savingPlannerNote ? "Salvataggio..." : "💾 Salva Nota Condivisa"}
+            </ActionButton>
+            {plannerNoteSaved && (
+              <span style={{ fontSize: "0.84rem", fontWeight: 700, color: "#15803d" }}>
+                ✅ Nota sincronizzata su Supabase con la vista Event / Wedding Planner!
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
 
-    {/* Modulo Automazioni "Coccola Cliente" Pre- & Post-Evento con Anteprima Estetica Desktop/Mobile & Tracking SES */}
+    {/* Rimando compatto alla tab dedicata Comunicazioni & Coccola Cliente */}
+    <section
+      style={{
+        background: "#fff",
+        border: "1px solid #efe7db",
+        borderRadius: "14px",
+        padding: "1rem 1.35rem",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "1rem",
+        flexWrap: "wrap",
+      }}
+    >
+      <div>
+        <div style={{ fontSize: "1rem", fontWeight: 700, color: "#1e1b18" }}>
+          ✉️ Comunicazioni &amp; «Coccola Cliente»
+        </div>
+        <div style={{ fontSize: "0.82rem", color: "#6a6764", marginTop: "0.2rem" }}>
+          {emailCount > 0 || coccolaCount > 0
+            ? `${emailCount} email tracciate · ${coccolaCount} coccole registrate. Gestisci anteprima desktop/mobile, Amazon SES e WhatsApp nella tab dedicata.`
+            : "Nessuna email o coccola inviata al momento. Apri la tab dedicata per inviare comunicazioni tracciate via Amazon SES o WhatsApp."}
+        </div>
+      </div>
+      <ActionButton primary onClick={onGoToComunicazioni}>
+        Apri Comunicazioni →
+      </ActionButton>
+    </section>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Tab: Comunicazioni & Automazioni «Coccola Cliente»                  */
+/* ------------------------------------------------------------------ */
+
+function ComunicazioniTab({
+  quote,
+  client,
+  stage,
+  freezeStatus,
+  initialCoccolaLogs,
+  initialCoccolaCustomTexts,
+  initialEmailRecords,
+  isWedding,
+}: {
+  quote: Quote;
+  client: any;
+  stage: EventStageInfo;
+  freezeStatus: EventFreezeStatus;
+  initialCoccolaLogs: CoccolaLogEntry[];
+  initialCoccolaCustomTexts: CoccolaCustomTexts;
+  initialEmailRecords: EmailOutboxRecord[];
+  isWedding: boolean;
+}) {
+  const quoteId = String(quote.id ?? "");
+  const clientFirstName = String(client.nome || "").trim() || "Gentili Ospiti";
+  const partnerName = String(client.sposera_nome || client.partner || "").trim();
+  const saluto = partnerName ? `${clientFirstName} e ${partnerName}` : clientFirstName;
+  const dataLabel = formatDate(quote.data_evento);
+  const cleanPhone = digitsOnly(client.telefono).replace(/^\+/, "");
+  const waPhone = cleanPhone.startsWith("39") ? cleanPhone : cleanPhone ? `39${cleanPhone}` : "";
+  const clientEmail = String(client.email || "").trim();
+  const clientPortalUrl = `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(quoteId)}`;
+  const storicoPortalUrl = `https://ecosistema.laterradegliaranci.it/cliente?id=${encodeURIComponent(quoteId)}&mode=storico`;
+
+  const coccolaTemplates: Array<{
+    key: CoccolaTemplateKey;
+    label: string;
+    phase: string;
+    subject: string;
+    body: string;
+  }> = [
+    {
+      key: "conferma_visita",
+      label: "1. Conferma Appuntamento / Benvenuto",
+      phase: "Pre-Visita",
+      subject: "Vi aspettiamo a La Terra degli Aranci — Conferma incontro",
+      body: `Gentili ${saluto}, siamo felici di accogliervi a La Terra degli Aranci (Piazzetta S. Stefano 7, Napoli) per accompagnarvi tra i nostri giardini e ascoltare i desideri per il vostro evento${dataLabel !== "—" ? ` (${dataLabel})` : ""}. Per qualsiasi esigenza potete risponderci direttamente qui. A presto, la Direzione de La Terra degli Aranci.`,
+    },
+    {
+      key: "promemoria_30gg",
+      label: isWedding ? "2. Promemoria -30gg (Diary & Intolleranze)" : "2. Promemoria -30gg (Preferenze & Intolleranze)",
+      phase: "-30 Giorni",
+      subject: `Manca un mese al vostro evento (${dataLabel}) — La Terra degli Aranci`,
+      body: isWedding
+        ? `Cari ${saluto}, manca ormai un mese al vostro grande giorno (${dataLabel})! Vi invitiamo a completare le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Coordinatrice Rosaria e tutto il team de La Terra degli Aranci sono a vostra disposizione per ogni dettaglio.`
+        : `Gentili ${saluto}, manca ormai un mese al vostro evento (${dataLabel})! Vi invitiamo a comunicarci le ultime preferenze e a segnalarci eventuali intolleranze alimentari lievi nella vostra Area Riservata (${clientPortalUrl}). La nostra Coordinatrice Rosaria e lo staff de La Terra degli Aranci sono a vostra disposizione per ogni dettaglio.`,
+    },
+    {
+      key: "promemoria_10gg",
+      label: "3. Promemoria -10gg (Allegato B & Saldo)",
+      phase: "-10 Giorni",
+      subject: `Ultime definizioni a -10 giorni (${dataLabel}) — La Terra degli Aranci`,
+      body: `Cari ${saluto}, ci avviciniamo al ${dataLabel}! Per finalizzare la regia di cucina e allestimenti vi chiediamo di confermare il numero definitivo degli ospiti e l'Allegato B dei servizi extra nella vostra Area Riservata (${clientPortalUrl}). Grazie di cuore, Direzione La Terra degli Aranci.`,
+    },
+    {
+      key: "ringraziamento_post",
+      label: "4. Ringraziamento Post-Evento & Recensione",
+      phase: "Post-Evento · Club Storico",
+      subject: "Grazie per aver festeggiato con noi — La Terra degli Aranci",
+      body: `Cari ${saluto}, grazie di cuore per aver scelto La Terra degli Aranci per un momento così speciale! Speriamo che ogni istante nei nostri giardini resti nel vostro cuore. Se vi fa piacere lasciarci una recensione su Google ne saremmo felicissimi: https://g.page/r/laterradegliaranci/review\n\nInoltre il vostro accesso al Club Storico TDA (${storicoPortalUrl}) è attivo con prelazione di 48h per i nostri eventi esclusivi in villa. Un caro abbraccio, Ing. Roberto Sola & tutto lo Staff.`,
+    },
+  ];
+
+  const defaultCoccolaKey: CoccolaTemplateKey =
+    stage.stage === "svolto" || stage.stage === "archiviato"
+      ? "ringraziamento_post"
+      : freezeStatus.daysLeft !== null && freezeStatus.daysLeft <= 15
+        ? "promemoria_10gg"
+        : freezeStatus.daysLeft !== null && freezeStatus.daysLeft <= 45
+          ? "promemoria_30gg"
+          : "conferma_visita";
+
+  const [selectedCoccola, setSelectedCoccola] = useState<CoccolaTemplateKey>(defaultCoccolaKey);
+  const activeTemplate = coccolaTemplates.find((t) => t.key === selectedCoccola) || coccolaTemplates[0];
+  const [savedCustomTexts, setSavedCustomTexts] = useState<CoccolaCustomTexts>(initialCoccolaCustomTexts || {});
+  const [draftCoccolaByTab, setDraftCoccolaByTab] = useState<CoccolaCustomTexts>({});
+  const [coccolaLogs, setCoccolaLogs] = useState<CoccolaLogEntry[]>(initialCoccolaLogs);
+  const [coccolaCopied, setCoccolaCopied] = useState(false);
+  const [savingCoccolaText, setSavingCoccolaText] = useState(false);
+  const [coccolaSaveFeedback, setCoccolaSaveFeedback] = useState("");
+  const [coccolaSubjectByTab, setCoccolaSubjectByTab] = useState<Partial<Record<CoccolaTemplateKey, string>>>({});
+
+  const coccolaText =
+    draftCoccolaByTab[selectedCoccola] ??
+    savedCustomTexts[selectedCoccola] ??
+    activeTemplate.body;
+  const coccolaSubject = coccolaSubjectByTab[selectedCoccola] ?? activeTemplate.subject;
+  const isCoccolaCustomizedForClient = Boolean(
+    (savedCustomTexts[selectedCoccola] && savedCustomTexts[selectedCoccola]!.trim() !== activeTemplate.body.trim()) ||
+      coccolaText.trim() !== activeTemplate.body.trim()
+  );
+
+  const handleSelectCoccola = (key: CoccolaTemplateKey) => {
+    setSelectedCoccola(key);
+    setCoccolaSaveFeedback("");
+  };
+
+  const handleChangeCoccolaText = (nextVal: string) => {
+    setCoccolaSaveFeedback("");
+    setDraftCoccolaByTab((prev) => ({ ...prev, [selectedCoccola]: nextVal }));
+  };
+
+  const handleSaveCoccolaForClient = async (customOverride?: string | null) => {
+    if (!quoteId || savingCoccolaText) return;
+    setSavingCoccolaText(true);
+    setCoccolaSaveFeedback("");
+    try {
+      const nextText =
+        customOverride === null
+          ? null
+          : coccolaText.trim() === activeTemplate.body.trim()
+            ? null
+            : coccolaText;
+      const res = await saveCoccolaCustomTextAction({
+        quoteId,
+        templateKey: selectedCoccola,
+        text: nextText,
+      });
+      if (res.success) {
+        setSavedCustomTexts(res.customTexts || {});
+        setDraftCoccolaByTab((prev) => {
+          const copy = { ...prev };
+          delete copy[selectedCoccola];
+          return copy;
+        });
+        setCoccolaSaveFeedback(
+          nextText === null
+            ? "↺ Ripristinato testo standard"
+            : "✅ Testo personalizzato salvato per questo cliente"
+        );
+        setTimeout(() => setCoccolaSaveFeedback(""), 3500);
+      } else {
+        setCoccolaSaveFeedback(`⚠️ ${res.error || "Errore salvataggio"}`);
+      }
+    } finally {
+      setSavingCoccolaText(false);
+    }
+  };
+
+  const trackCoccola = async (channel: "whatsapp" | "email" | "copiato") => {
+    const savedOrStandard = savedCustomTexts[selectedCoccola] ?? activeTemplate.body;
+    if (coccolaText.trim() !== savedOrStandard.trim()) {
+      void saveCoccolaCustomTextAction({
+        quoteId,
+        templateKey: selectedCoccola,
+        text: coccolaText.trim() === activeTemplate.body.trim() ? null : coccolaText,
+      }).then((r) => {
+        if (r?.success && r.customTexts) {
+          setSavedCustomTexts(r.customTexts);
+        }
+      });
+    }
+    const res = await logCoccolaSentAction({ quoteId, templateKey: selectedCoccola, channel }).catch(() => null);
+    if (res?.success && res.entry) {
+      setCoccolaLogs((prev) => [res.entry!, ...prev]);
+    }
+  };
+
+  return (
     <EmailComposerPreviewPanel
       title="Automazioni «Coccola Cliente» (Pre-Visita, Promemoria & Post-Evento)"
       recipientEmail={clientEmail}
@@ -1856,7 +1889,6 @@ function PanoramicaTab({
         </>
       }
     />
-    </div>
   );
 }
 
@@ -1923,6 +1955,7 @@ function ServiziTab({
       )}
 
       <Panel title="Panoramica Servizi Contrattualizzati" icon="🍽️">
+        <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.88rem" }}>
           <thead>
             <tr style={{ textAlign: "left", color: "#9a948c", textTransform: "uppercase", fontSize: "0.72rem", letterSpacing: "0.5px" }}>
@@ -1967,6 +2000,7 @@ function ServiziTab({
             )}
           </tbody>
         </table>
+        </div>
       </Panel>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "1.2rem" }}>
@@ -1985,14 +2019,18 @@ function ServiziTab({
           </p>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
             {!freezeStatus.isFrozen ? (
-              <>
-                <Link href={`/admin/preventivi/${quoteId}/modifica-servizi`} style={actionLinkStyle}>
-                  ➕ Aggiungi Servizio dal Listino
-                </Link>
-                <Link href={`/admin/preventivi/${quoteId}/modifica-servizi`} style={actionLinkStyle}>
-                  📄 Genera Allegato B
-                </Link>
-              </>
+              <Link
+                href={`/admin/preventivi/${quoteId}/modifica-servizi`}
+                style={{
+                  ...actionLinkStyle,
+                  background: "linear-gradient(90deg, #e58c2c 0%, #d47b1e 100%)",
+                  borderColor: "#e58c2c",
+                  color: "#fff",
+                  fontWeight: 700,
+                }}
+              >
+                ➕ Modifica Servizi / Genera Allegato B
+              </Link>
             ) : (
               <span
                 style={{ ...actionLinkStyle, opacity: 0.55, cursor: "not-allowed", background: "#fef3c7", borderColor: "#fcd34d", color: "#92400e" }}
@@ -2103,6 +2141,24 @@ function TicketTab({
           }}
         >
           {error}
+        </div>
+      )}
+
+      {tickets.length > 0 && (
+        <div
+          style={{
+            background: "#f8fafc",
+            border: "1px solid #cbd5e1",
+            borderLeft: "4px solid #e58c2c",
+            color: "#334155",
+            padding: "0.75rem 1rem",
+            borderRadius: "10px",
+            marginBottom: "1rem",
+            fontSize: "0.85rem",
+            lineHeight: 1.45,
+          }}
+        >
+          ℹ️ Le richieste inviate dalla coppia restano fuori dalla Cassa e dall&apos;Estratto Conto finché la Direzione non le approva emettendo l&apos;Allegato B.
         </div>
       )}
 
@@ -2390,34 +2446,22 @@ function CassaTab({
   onCancel: (p: Payment) => void;
 }) {
   const conguaglio = ledger.conguaglio;
+  const validPayments = payments.filter((p) => p.stato !== "annullato");
+  const [showTotalizzatori, setShowTotalizzatori] = useState<boolean>(validPayments.length > 0);
+  const ssSpettanza = ledger.spettanza.santo_stefano || 0;
+  const iovinoSpettanza = ledger.spettanza.iovino || 0;
+  const totalSpettanza = ssSpettanza + iovinoSpettanza;
+  const ssPct = totalSpettanza > 0 ? Math.round((ssSpettanza / totalSpettanza) * 100) : 50;
+  const iovinoPct = totalSpettanza > 0 ? 100 - ssPct : 50;
 
   return (
-    <div className="tda-sim-layout">
-      {/* Piano contrattuale */}
-      <Panel title="Piano Contrattuale (Rate Teoriche)" icon="📆">
-        {ledger.rate.length > 0 ? (
-          ledger.rate.map((r) => (
-            <div key={r.key} style={{ border: "1px solid #f0ece5", borderRadius: "10px", padding: "0.9rem 1rem", marginBottom: "0.7rem" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong style={{ fontSize: "0.95rem" }}>{r.label}</strong>
-                <StagePill stato={r.stato} />
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.4rem", fontSize: "0.85rem", color: "#6a6764" }}>
-                <span>Scadenza: {formatDate(r.scadenza)}</span>
-                <span>
-                  Coperto: {formatEuro(r.coperto_cents / 100)} / {formatEuro(r.importo_cents / 100)}
-                </span>
-              </div>
-            </div>
-          ))
-        ) : (
-          <p style={{ color: "#9a948c" }}>Nessuna rata definita (importo a zero).</p>
-        )}
-      </Panel>
-
-      {/* Registro incassi */}
+    <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
+      {/* Pannello 1: Registro incassi reali a piena larghezza */}
       <Panel title="Registro Incassi Reali" icon="💳">
-        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: "0.6rem" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+          <span style={{ fontSize: "0.82rem", color: "#78716c" }}>
+            Le rate teoriche sono sempre visibili nel cockpit in alto. Qui registri e consulti i movimenti reali incassati.
+          </span>
           <ActionButton primary onClick={onRegister}>+ Registra Incasso</ActionButton>
         </div>
         <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
@@ -2533,147 +2577,181 @@ function CassaTab({
           )}
         </div>
 
-        {/* Ripartizione fiscale & societaria */}
-        <div style={{ marginTop: "1.5rem", borderTop: "1px solid #f4f0ea", paddingTop: "1.2rem" }}>
-          <h4 style={{ margin: "0 0 0.8rem", fontSize: "0.95rem" }}>Ripartizione Fiscale & Societaria</h4>
-          <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
-            <CompanyCard
-              name="Santo Stefano S.r.l."
-              spettanza={ledger.spettanza.santo_stefano}
-              incassato={ledger.incassato_per.santo_stefano}
-              residuo={ledger.residuo_per.santo_stefano}
-              color="#2563eb"
-            />
-            <CompanyCard
-              name="Iovino Banqueting S.r.l."
-              spettanza={ledger.spettanza.iovino}
-              incassato={ledger.incassato_per.iovino}
-              residuo={ledger.residuo_per.iovino}
-              color="#7c3aed"
-            />
+      </Panel>
+
+      {/* Pannello 2: Ripartizione fiscale & societaria a piena larghezza */}
+      <Panel title="Ripartizione Fiscale & Societaria" icon="🏛️">
+        <div style={{ marginBottom: "1rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", fontSize: "0.78rem", fontWeight: 700, marginBottom: "0.35rem" }}>
+            <span style={{ color: "#9a3412" }}>Santo Stefano S.r.l. · {ssPct}%</span>
+            <span style={{ color: "#0f766e" }}>Iovino Banqueting S.r.l. · {iovinoPct}%</span>
           </div>
-          <div
+          <div style={{ display: "flex", height: "12px", borderRadius: "999px", overflow: "hidden", background: "#f1f5f9", border: "1px solid #e2e8f0" }}>
+            <div style={{ width: `${ssPct}%`, background: "#c86b24", transition: "width 0.35s ease" }} />
+            <div style={{ width: `${iovinoPct}%`, background: "#0f766e", transition: "width 0.35s ease" }} />
+          </div>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: "1rem" }}>
+          <CompanyCard
+            name="Santo Stefano S.r.l."
+            spettanza={ledger.spettanza.santo_stefano}
+            incassato={ledger.incassato_per.santo_stefano}
+            residuo={ledger.residuo_per.santo_stefano}
+            color="#c86b24"
+          />
+          <CompanyCard
+            name="Iovino Banqueting S.r.l."
+            spettanza={ledger.spettanza.iovino}
+            incassato={ledger.incassato_per.iovino}
+            residuo={ledger.residuo_per.iovino}
+            color="#0f766e"
+          />
+        </div>
+        <div
+          style={{
+            marginTop: "1rem",
+            padding: "0.8rem 1rem",
+            borderRadius: "10px",
+            background: conguaglio ? "#fff7ed" : "#f0fdf4",
+            border: `1px solid ${conguaglio ? "#f5c98a" : "#86efac"}`,
+            color: conguaglio ? "#9a5b12" : "#166534",
+            fontWeight: 700,
+            fontSize: "0.88rem",
+          }}
+        >
+          {conguaglio
+            ? `🔁 Conguaglio Inter-Societario: ${COMPANY_LABELS[conguaglio.da]} deve trasferire ${formatEuro(
+                conguaglio.importo_cents / 100
+              )} a ${COMPANY_LABELS[conguaglio.a]}.`
+            : "✅ Nessun conguaglio inter-societario necessario."}
+        </div>
+      </Panel>
+
+      {/* Pannello 3: Quadro a 4 Totalizzatori (collassabile se incassi ancora a zero) */}
+      {(() => {
+        const isOfficial = (p: Payment) => p.natura === "ufficiale" || (!p.natura && p.metodo !== "contanti");
+        const isExtra = (p: Payment) => p.natura === "extra" || (!p.natura && p.metodo === "contanti");
+
+        const ssOfficialPayments = validPayments.filter((p) => p.incassato_da === "santo_stefano" && isOfficial(p));
+        const iovinoOfficialPayments = validPayments.filter((p) => p.incassato_da === "iovino" && isOfficial(p));
+        const ssCashPayments = validPayments.filter((p) => p.incassato_da === "santo_stefano" && isExtra(p));
+        const iovinoCashPayments = validPayments.filter((p) => p.incassato_da === "iovino" && isExtra(p));
+
+        const ssOfficial = ssOfficialPayments.reduce((sum, p) => sum + p.importo_cents, 0);
+        const iovinoOfficial = iovinoOfficialPayments.reduce((sum, p) => sum + p.importo_cents, 0);
+        const ssCash = ssCashPayments.reduce((sum, p) => sum + p.importo_cents, 0);
+        const iovinoCash = iovinoCashPayments.reduce((sum, p) => sum + p.importo_cents, 0);
+        const total4 = ssOfficial + iovinoOfficial + ssCash + iovinoCash;
+        const totalResiduo = (ledger.residuo_per.santo_stefano || 0) + (ledger.residuo_per.iovino || 0);
+
+        const renderPaymentsBreakdown = (list: Payment[]) => {
+          if (list.length === 0) {
+            return (
+              <div style={{ marginTop: "0.45rem", fontSize: "0.7rem", color: "#94a3b8", fontStyle: "italic" }}>
+                Nessun incasso registrato
+              </div>
+            );
+          }
+          return (
+            <div style={{ marginTop: "0.6rem", borderTop: "1px dashed #e2e8f0", paddingTop: "0.45rem" }}>
+              <div style={{ fontSize: "0.65rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", marginBottom: "0.25rem" }}>
+                Voci che compongono il totale ({list.length}):
+              </div>
+              <ul style={{ margin: 0, paddingLeft: "1rem", fontSize: "0.73rem", color: "#334155", display: "flex", flexDirection: "column", gap: "0.3rem" }}>
+                {list.map((p) => (
+                  <li key={p.id} style={{ lineHeight: 1.35 }}>
+                    <strong style={{ color: "#0f172a" }}>{formatEuro(p.importo_cents / 100)}</strong>
+                    {" — "}
+                    <span>{p.note || p.riferimento || `${METODO_LABELS[p.metodo] || p.metodo} (${formatDate(p.data_incasso)})`}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        };
+
+        return (
+          <section
             style={{
-              marginTop: "1rem",
-              padding: "0.8rem 1rem",
-              borderRadius: "10px",
-              background: conguaglio ? "#fff7ed" : "#f0fdf4",
-              border: `1px solid ${conguaglio ? "#f5c98a" : "#86efac"}`,
-              color: conguaglio ? "#9a5b12" : "#166534",
-              fontWeight: 700,
-              fontSize: "0.88rem",
+              background: "#faf8f5",
+              border: "1px solid #e8e2d9",
+              borderRadius: "14px",
+              overflow: "hidden",
             }}
           >
-            {conguaglio
-              ? `🔁 Conguaglio Inter-Societario: ${COMPANY_LABELS[conguaglio.da]} deve trasferire ${formatEuro(
-                  conguaglio.importo_cents / 100
-                )} a ${COMPANY_LABELS[conguaglio.a]}.`
-              : "✅ Nessun conguaglio inter-societario necessario."}
-          </div>
-
-          {/* Rendicontazione di Chiusura Cassa a 4 Totalizzatori (Call Direzione) */}
-          {(() => {
-            const validPayments = payments.filter((p) => p.stato !== "annullato");
-            const isOfficial = (p: Payment) => p.natura === "ufficiale" || (!p.natura && p.metodo !== "contanti");
-            const isExtra = (p: Payment) => p.natura === "extra" || (!p.natura && p.metodo === "contanti");
-
-            const ssOfficialPayments = validPayments.filter((p) => p.incassato_da === "santo_stefano" && isOfficial(p));
-            const iovinoOfficialPayments = validPayments.filter((p) => p.incassato_da === "iovino" && isOfficial(p));
-            const ssCashPayments = validPayments.filter((p) => p.incassato_da === "santo_stefano" && isExtra(p));
-            const iovinoCashPayments = validPayments.filter((p) => p.incassato_da === "iovino" && isExtra(p));
-
-            const ssOfficial = ssOfficialPayments.reduce((sum, p) => sum + p.importo_cents, 0);
-            const iovinoOfficial = iovinoOfficialPayments.reduce((sum, p) => sum + p.importo_cents, 0);
-            const ssCash = ssCashPayments.reduce((sum, p) => sum + p.importo_cents, 0);
-            const iovinoCash = iovinoCashPayments.reduce((sum, p) => sum + p.importo_cents, 0);
-            const total4 = ssOfficial + iovinoOfficial + ssCash + iovinoCash;
-            const totalResiduo = (ledger.residuo_per.santo_stefano || 0) + (ledger.residuo_per.iovino || 0);
-
-            const renderPaymentsBreakdown = (list: Payment[]) => {
-              if (list.length === 0) {
-                return (
-                  <div style={{ marginTop: "0.45rem", fontSize: "0.7rem", color: "#94a3b8", fontStyle: "italic" }}>
-                    Nessun incasso registrato
-                  </div>
-                );
-              }
-              return (
-                <div style={{ marginTop: "0.6rem", borderTop: "1px dashed #e2e8f0", paddingTop: "0.45rem" }}>
-                  <div style={{ fontSize: "0.65rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.5px", color: "#64748b", marginBottom: "0.25rem" }}>
-                    Voci che compongono il totale ({list.length}):
-                  </div>
-                  <ul style={{ margin: 0, paddingLeft: "1rem", fontSize: "0.73rem", color: "#334155", display: "flex", flexDirection: "column", gap: "0.3rem" }}>
-                    {list.map((p) => (
-                      <li key={p.id} style={{ lineHeight: 1.35 }}>
-                        <strong style={{ color: "#0f172a" }}>{formatEuro(p.importo_cents / 100)}</strong>
-                        {" — "}
-                        <span>{p.note || p.riferimento || `${METODO_LABELS[p.metodo] || p.metodo} (${formatDate(p.data_incasso)})`}</span>
-                      </li>
-                    ))}
-                  </ul>
+            <button
+              type="button"
+              onClick={() => setShowTotalizzatori((v) => !v)}
+              aria-expanded={showTotalizzatori}
+              style={{
+                width: "100%",
+                padding: "1rem 1.35rem",
+                background: "transparent",
+                border: "none",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "0.8rem",
+                flexWrap: "wrap",
+                cursor: "pointer",
+                fontFamily: "inherit",
+                textAlign: "left",
+              }}
+            >
+              <div>
+                <div style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#8a847c" }}>
+                  RENDICONTAZIONE DI CASSA
                 </div>
-              );
-            };
-
-            return (
-              <div style={{ marginTop: "1.2rem", padding: "1.1rem", borderRadius: "10px", background: "#faf8f5", border: "1px solid #e8e2d9" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.9rem", flexWrap: "wrap", gap: "0.8rem" }}>
-                  <div>
-                    <span style={{ fontSize: "0.68rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#8a847c" }}>
-                      RENDICONTAZIONE DI CASSA
-                    </span>
-                    <h5 style={{ margin: "0.15rem 0 0 0", fontSize: "0.98rem", color: "#1e1b18" }}>
-                      🎯 Quadro a 4 Totalizzatori (Somme Riscosse ad Oggi)
-                    </h5>
-                    <div style={{ fontSize: "0.72rem", color: "#78716c", marginTop: "0.15rem" }}>
-                      Fotografia contabile delle somme già incassate e suddivise per cassa societaria e natura fiscale.
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: "1rem", alignItems: "center" }}>
-                    <div style={{ textAlign: "right" }}>
-                      <span style={{ fontSize: "0.68rem", color: "#166534", textTransform: "uppercase", fontWeight: 800 }}>Incassato Reale</span>
-                      <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#16a34a" }}>{formatEuro(total4 / 100)}</div>
-                    </div>
-                    <div style={{ borderLeft: "2px solid #e7e5e4", paddingLeft: "1rem", textAlign: "right" }}>
-                      <span style={{ fontSize: "0.68rem", color: totalResiduo > 0 ? "#991b1b" : "#166534", textTransform: "uppercase", fontWeight: 800 }}>
-                        Residuo a Saldo
-                      </span>
-                      <div style={{ fontSize: "1.15rem", fontWeight: 800, color: totalResiduo > 0 ? "#dc2626" : "#16a34a" }}>
-                        {formatEuro(totalResiduo / 100)}
-                      </div>
-                    </div>
-                  </div>
+                <div style={{ fontSize: "0.98rem", fontWeight: 700, color: "#1e1b18", marginTop: "0.15rem" }}>
+                  🎯 Quadro a 4 Totalizzatori (Somme Riscosse ad Oggi)
                 </div>
-
-                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.8rem" }}>
-                  <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#fff", border: "1px solid #bfdbfe" }}>
-                    <div style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 800, color: "#2563eb" }}>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: "1rem", flexWrap: "wrap" }}>
+                <span style={{ fontSize: "0.84rem", fontWeight: 800, color: "#16a34a" }}>
+                  Incassato: {formatEuro(total4 / 100)}
+                </span>
+                <span style={{ fontSize: "0.84rem", fontWeight: 800, color: totalResiduo > 0 ? "#dc2626" : "#16a34a" }}>
+                  Residuo: {formatEuro(totalResiduo / 100)}
+                </span>
+                <span style={{ fontSize: "0.8rem", fontWeight: 700, color: "#78716c" }}>
+                  {showTotalizzatori ? "Nascondi ▲" : "Espandi ▼"}
+                </span>
+              </div>
+            </button>
+            {showTotalizzatori && (
+              <div style={{ padding: "0 1.35rem 1.35rem", borderTop: "1px solid #e8e2d9" }}>
+                <div style={{ fontSize: "0.75rem", color: "#78716c", margin: "0.75rem 0 0.85rem" }}>
+                  Fotografia contabile delle somme già incassate e suddivise per cassa societaria e natura fiscale.
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 260px), 1fr))", gap: "0.8rem" }}>
+                  <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#fff", border: "1px solid #fed7aa" }}>
+                    <div style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 800, color: "#9a3412" }}>
                       1. Quota Ufficiale Santo Stefano S.r.l.
                     </div>
                     <div style={{ fontSize: "0.72rem", color: "#64748b", margin: "0.15rem 0 0.35rem" }}>
                       Fattura Fitto Location (Tracciato)
                     </div>
-                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#1e3a8a" }}>
+                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#9a3412" }}>
                       {formatEuro(ssOfficial / 100)}
                     </div>
                     {renderPaymentsBreakdown(ssOfficialPayments)}
                   </div>
 
-                  <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#fff", border: "1px solid #ddd6fe" }}>
-                    <div style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 800, color: "#7c3aed" }}>
+                  <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#fff", border: "1px solid #99f6e4" }}>
+                    <div style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 800, color: "#0f766e" }}>
                       2. Quota Ufficiale Iovino Banqueting S.r.l.
                     </div>
                     <div style={{ fontSize: "0.72rem", color: "#64748b", margin: "0.15rem 0 0.35rem" }}>
                       Fattura Somministrazione Catering (Tracciato)
                     </div>
-                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#4c1d95" }}>
+                    <div style={{ fontSize: "1.15rem", fontWeight: 800, color: "#115e59" }}>
                       {formatEuro(iovinoOfficial / 100)}
                     </div>
                     {renderPaymentsBreakdown(iovinoOfficialPayments)}
                   </div>
 
-                  <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#fff", border: "1px solid #fed7aa" }}>
-                    <div style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 800, color: "#d97706" }}>
+                  <div style={{ padding: "0.75rem", borderRadius: "8px", background: "#fff", border: "1px solid #fdba74" }}>
+                    <div style={{ fontSize: "0.68rem", textTransform: "uppercase", fontWeight: 800, color: "#c2410c" }}>
                       3. Quota Contanti Santo Stefano S.r.l.
                     </div>
                     <div style={{ fontSize: "0.72rem", color: "#64748b", margin: "0.15rem 0 0.35rem" }}>
@@ -2699,10 +2777,10 @@ function CassaTab({
                   </div>
                 </div>
               </div>
-            );
-          })()}
-        </div>
-      </Panel>
+            )}
+          </section>
+        );
+      })()}
     </div>
   );
 }

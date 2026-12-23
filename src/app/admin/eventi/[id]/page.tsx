@@ -24,7 +24,7 @@ import { getGCalAuthCloud } from "@/lib/gcalCloudStore";
 import { getQuoteChangesHistory } from "@/app/preventivi/modifica/actions";
 import { buildGoogleCalendarEventUrl } from "@/lib/gcalUrl";
 import { getPlannerNotesMapServer, type PlannerNotesMap } from "@/app/planner/actions";
-import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
+import { matchesContractRecordForQuote, resolveDeterministicDemoPortalQuote } from "@/lib/demoRolePlay";
 import { getEmailTrackingForClient } from "@/lib/emailSes";
 import {
   getCoccolaLogsForQuoteServer,
@@ -102,19 +102,24 @@ export default async function EventRegiaPage({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ tab?: string }>;
 }) {
-  await hydrateStoreFromCloud({ scopes: ["r2", "tickets"] });
   const { id } = await params;
   const { tab } = await searchParams;
-  const validTabs = ["panoramica", "servizi", "ticket", "cassa", "diario", "ospiti"];
+  const isDemoRoute = String(id || "").toLowerCase().includes("-demo-");
+  await hydrateStoreFromCloud({ scopes: ["r2", "tickets"], force: isDemoRoute });
+  const validTabs = ["panoramica", "servizi", "ticket", "cassa", "comunicazioni", "diario", "ospiti"];
   const initialTab = (validTabs.includes(String(tab)) ? String(tab) : "panoramica") as
     | "panoramica"
     | "servizi"
     | "ticket"
     | "cassa"
+    | "comunicazioni"
     | "diario"
     | "ospiti";
 
-  const quote = await findQuote(id);
+  let quote = await findQuote(id);
+  if (!quote && isDemoRoute) {
+    quote = resolveDeterministicDemoPortalQuote(id);
+  }
   if (!quote) {
     if (id.startsWith("client-") || id.startsWith("od-")) {
       redirect(`/openday/diario?id=${id}`);

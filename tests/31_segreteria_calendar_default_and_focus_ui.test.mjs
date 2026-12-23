@@ -171,3 +171,25 @@ test("7. Hotfix F2 -> Portale Cliente deterministico e force hydrate in demo-per
   assert.equal(drp.resolveDeterministicDemoPortalQuote("quote-demo-inesistente"), null);
 });
 
+test("8. Regia Evento: tab Comunicazioni dedicata, Panoramica/Cassa lineari e fix Brand Vault cucina", () => {
+  const pageSrc = read("src/app/admin/eventi/[id]/page.tsx");
+  assert.match(pageSrc, /"comunicazioni"/);
+  assert.match(pageSrc, /hydrateStoreFromCloud\(\{\s*scopes:\s*\["r2",\s*"tickets"\],\s*force:\s*isDemoRoute\s*\}\)/);
+  assert.match(pageSrc, /resolveDeterministicDemoPortalQuote/);
+
+  const regiaSrc = read("src/app/admin/eventi/[id]/EventRegiaClient.tsx");
+  assert.match(regiaSrc, /key:\s*"comunicazioni"/);
+  assert.match(regiaSrc, /function ComunicazioniTab/);
+  assert.match(regiaSrc, /"conferma_visita"/);
+  assert.match(regiaSrc, /Note Condivise Event \/ Wedding Planner/);
+  assert.match(regiaSrc, /EmailComposerPreviewPanel/);
+  assert.match(regiaSrc, /saveCoccolaCustomTextAction/);
+  assert.match(regiaSrc, /tda-sym-tabs/);
+  assert.match(regiaSrc, /Modifica Servizi \/ Genera Allegato B/);
+  assert.equal(regiaSrc.includes("Aggiungi Servizio dal Listino"), false);
+  assert.equal(regiaSrc.includes('"Celiaci"'), false);
+  assert.equal(regiaSrc.includes("Piano Contrattuale (Rate Teoriche)"), false);
+  assert.equal(regiaSrc.includes("Cambia / Riassocia Cliente"), false);
+  assert.match(regiaSrc, /showTotalizzatori/);
+});
+
