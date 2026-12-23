@@ -49,6 +49,7 @@ import {
 } from "./supabaseDb";
 import { invalidateDataCache } from "./dataHelper";
 import { invalidateGCalProjectionCache } from "./gcalProjection";
+import { crystallizeAppointmentsSnapshot } from "./statsRetention";
 import { logActivity, logError } from "./blackbox";
 
 let lastGCalSuccessLogAt = 0;
@@ -1213,7 +1214,10 @@ export function reconcileIncrementalGCalDelta(params: {
             }
           }
         } else if (linkedQuote?.id && String(linkedQuote.id).startsWith("gcal-ev-")) {
-          safePruneQuoteIdsSet.add(String(linkedQuote.id));
+          const evDate = String(prevEv?.start || linkedQuote?.data_evento || "").slice(0, 10);
+          if (!evDate || evDate >= todayIso) {
+            safePruneQuoteIdsSet.add(String(linkedQuote.id));
+          }
         }
       }
       continue;
@@ -2000,6 +2004,13 @@ export async function syncGoogleCalendarLive(options?: {
       }
 
       const outcome = outcomeReport.result;
+      const requestedStartIso = pass === 0 && options?.timeMinOverride ? options.timeMinOverride.slice(0, 10) : undefined;
+      const nextCrystallizedBeforeDate =
+        requestedStartIso &&
+        (!cursorMeta.crystallizedBeforeDate || requestedStartIso < cursorMeta.crystallizedBeforeDate)
+          ? requestedStartIso
+          : cursorMeta.crystallizedBeforeDate;
+
       await Promise.all([
         patchGCalStateMirrorLocalAndR2({
           upsertedEvents: [],
@@ -2011,7 +2022,7 @@ export async function syncGoogleCalendarLive(options?: {
         saveGCalSyncCursorMetaToSupabase({
           syncTokens: bootstrapTokens,
           syncCursors: bootstrapCursors,
-          crystallizedBeforeDate: cursorMeta.crystallizedBeforeDate,
+          crystallizedBeforeDate: nextCrystallizedBeforeDate,
         }).catch(() => undefined),
         bumpCalendarRevisionInSupabase(now.toISOString()).catch(() => undefined),
         saveGCalAuthCloud({
@@ -2024,6 +2035,13 @@ export async function syncGoogleCalendarLive(options?: {
           last_synced_at: now.toISOString(),
         }),
       ]);
+
+      try {
+        const snapAppts = getStore().appointments || [];
+        await crystallizeAppointmentsSnapshot(snapAppts).catch(() => undefined);
+      } catch {
+        // Non bloccante
+      }
 
       invalidateDataCache();
       invalidateGCalProjectionCache();

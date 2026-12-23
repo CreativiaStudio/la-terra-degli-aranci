@@ -183,7 +183,7 @@ export const CATEGORY_LABELS: Record<StatCategoryKey, string> = {
   compleanno: "🎉 Compleanno",
   anniversario: "🥂 Anniversario",
   corporate: "🏢 Aziendale / Corporate",
-  privato: "✨ Evento generico privato",
+  privato: "✨ Eventi generici (non identificabili)",
 };
 
 export const EVENT_CATEGORY_OPTIONS = [
@@ -235,12 +235,12 @@ export function normalizeStatCategory(
   fallbackText?: unknown
 ): StatCategoryKey {
   const s = `${String(sottoTipo || "")} ${String(tipoEvento || "")} ${String(fallbackText || "")}`.toLowerCase();
+  if (/\banniversar/.test(s)) return "anniversario";
   if (/\b(matrimon|wedding|nozze|sposi|promess[ae])\b/.test(s)) return "wedding";
   if (/\bcomunion/.test(s)) return "comunione";
   if (/\bbattesim|cresim/.test(s)) return "battesimo";
   if (/\b(18\s*anni|diciottesim|18esimo|18°)\b/.test(s)) return "diciottesimo";
   if (/\blaure[ae]\b/.test(s)) return "laurea";
-  if (/\banniversar/.test(s)) return "anniversario";
   if (/\b(aziendal|corporate|convegn|meeting|gala|conferenz|team\s*building)\b/.test(s)) return "corporate";
   if (/\b(compleann|festa\s*\d+|40\s*anni|50\s*anni|30\s*anni|60\s*anni|party)\b/.test(s)) return "compleanno";
   if (String(tipoEvento || "").toLowerCase() === "wedding") return "wedding";
@@ -307,6 +307,20 @@ export function computeRealStatistics(input: {
     const id = String(q.id);
     if (seenQuoteIds.has(id)) continue;
     if (String(q.event_kind || "").toLowerCase() === "interno" || String(q.event_kind || "").toLowerCase() === "appuntamento") {
+      continue;
+    }
+    const qStatusLow = String(q.status || "").toLowerCase().trim();
+    if (
+      [
+        "annullato",
+        "archiviato",
+        "rifiutato",
+        "rilasciato",
+        "scaduto",
+        "opzione_convertita",
+        "bozza_visita",
+      ].includes(qStatusLow)
+    ) {
       continue;
     }
 
@@ -389,16 +403,49 @@ export function computeRealStatistics(input: {
   const commercialEvents = events.filter((e) => !e.isAmici);
   const convertedClientIds = new Set<string>();
   const confirmedClientIds = new Set<string>();
+  const convertedPhones = new Set<string>();
+  const confirmedPhones = new Set<string>();
+  const convertedEmails = new Set<string>();
+  const confirmedEmails = new Set<string>();
+
+  const normPhoneTail = (raw: unknown): string => {
+    const digits = String(raw || "").replace(/\D/g, "");
+    return digits.length >= 9 ? digits.slice(-9) : "";
+  };
+  const normEmailKey = (raw: unknown): string => String(raw || "").trim().toLowerCase();
+
   for (const ev of commercialEvents) {
-    if (!ev.clientId) continue;
-    convertedClientIds.add(ev.clientId);
-    if (!ev.isVerbalOption) confirmedClientIds.add(ev.clientId);
+    if (ev.clientId) {
+      convertedClientIds.add(ev.clientId);
+      if (!ev.isVerbalOption) confirmedClientIds.add(ev.clientId);
+    }
+    const ph = normPhoneTail(ev.telefono);
+    if (ph) {
+      convertedPhones.add(ph);
+      if (!ev.isVerbalOption) confirmedPhones.add(ph);
+    }
+  }
+  for (const q of input.quotes || []) {
+    if (!q || isDemoEntity(q) || q.is_amici || String(q.event_kind || "").toLowerCase() === "amici") continue;
+    const st = String(q.status || "").toLowerCase().trim();
+    if (["annullato", "archiviato", "rifiutato", "rilasciato", "scaduto", "opzione_convertita", "bozza_visita"].includes(st)) continue;
+    const mail = normEmailKey(q.clients?.email || q.client_email);
+    const ph = normPhoneTail(q.clients?.telefono || q.telefono);
+    if (mail) {
+      convertedEmails.add(mail);
+      if (!q.is_option_deadline && st !== "opzione" && st !== "bozza" && st !== "inviato") confirmedEmails.add(mail);
+    }
+    if (ph) {
+      convertedPhones.add(ph);
+      if (!q.is_option_deadline && st !== "opzione" && st !== "bozza" && st !== "inviato") confirmedPhones.add(ph);
+    }
   }
 
   const seenApptIds = new Set<string>();
   const appointments: StatAppointmentRow[] = [];
   for (const a of input.appointments || []) {
     if (!a || !a.id || isDemoEntity(a)) continue;
+    if (String(a.stato || "").toLowerCase() === "annullato") continue;
     const id = String(a.id);
     if (seenApptIds.has(id)) continue;
     const iso = cleanIsoDate(a.dataAppuntamento || a.data_appuntamento || a.dataOra || a.data_ora);
@@ -409,11 +456,24 @@ export function computeRealStatistics(input: {
 
     seenApptIds.add(id);
     const clientId = a.client_id ? String(a.client_id) : null;
+    const apptPhone = normPhoneTail(a.telefono);
+    const apptEmail = normEmailKey(a.email);
     const isWedding = String(a.tipo || "").toLowerCase() === "wedding";
     const category = normalizeStatCategory(
       a.sotto_tipo_evento || a.sottoTipoEvento,
       isWedding ? "wedding" : "privato",
       `${a.note || ""} ${a.gcal_raw_summary || ""}`
+    );
+
+    const converted = Boolean(
+      (clientId && convertedClientIds.has(clientId)) ||
+        (apptPhone && convertedPhones.has(apptPhone)) ||
+        (apptEmail && convertedEmails.has(apptEmail))
+    );
+    const convertedConfirmed = Boolean(
+      (clientId && confirmedClientIds.has(clientId)) ||
+        (apptPhone && confirmedPhones.has(apptPhone)) ||
+        (apptEmail && confirmedEmails.has(apptEmail))
     );
 
     appointments.push({
@@ -425,8 +485,8 @@ export function computeRealStatistics(input: {
       category,
       categoryLabel: CATEGORY_LABELS[category],
       isWedding: category === "wedding",
-      converted: Boolean(clientId && convertedClientIds.has(clientId)),
-      convertedConfirmed: Boolean(clientId && confirmedClientIds.has(clientId)),
+      converted,
+      convertedConfirmed,
     });
   }
 
@@ -521,7 +581,7 @@ export function computeRealStatistics(input: {
     referenceDateIso,
     anniDisponibili,
     totaleAnniCoperti: {
-      minYear: anniDisponibili[0] || 2023,
+      minYear: anniDisponibili[0] || 2013,
       maxYear: anniDisponibili[anniDisponibili.length - 1] || 2028,
       minDate: allDates[0] || referenceDateIso,
       maxDate: allDates[allDates.length - 1] || referenceDateIso,
@@ -827,7 +887,7 @@ export function computeExecutiveSummary(bundle: RealStatisticsBundle): Executive
 
   const commercial = (bundle.events || []).filter((e) => !e.isAmici);
   const years = (bundle.anniDisponibili || [])
-    .filter((y) => y >= 2023)
+    .filter((y) => y >= 2013)
     .sort((a, b) => a - b);
   const effectiveYears = years.length > 0 ? years : [prevYear, currentYear, nextYear];
 
@@ -867,8 +927,8 @@ export function computeExecutiveSummary(bundle: RealStatisticsBundle): Executive
   for (let i = 1; i < yearlySeries.length; i++) {
     const cur = yearlySeries[i];
     const prev = yearlySeries[i - 1];
-    // Confronti YoY percentuali significativi sugli anni completi/correnti (baseline TDA consolidata dal 2025)
-    if (!cur.isFuture && cur.year === prev.year + 1 && prev.year >= 2025) {
+    // Confronti YoY percentuali significativi sugli anni completi/correnti (storico completo dal 2013)
+    if (!cur.isFuture && cur.year === prev.year + 1 && prev.year >= 2013) {
       if (prev.weddingTotal > 0) {
         cur.yoyDeltaWeddingPct =
           Math.round(((cur.weddingTotal - prev.weddingTotal) / prev.weddingTotal) * 1000) / 10;

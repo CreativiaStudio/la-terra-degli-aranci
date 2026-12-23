@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState, useEffect } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   buildMonthlyBuckets,
   CATEGORY_LABELS,
@@ -12,11 +13,13 @@ import {
   type StatCategoryKey,
   type StatLocationKey,
 } from "@/lib/statisticheEngine";
+import { syncGCalLiveAction } from "@/app/admin/calendario/gcalActions";
 
 import ExecutiveStatsView from "@/components/admin/ExecutiveStatsView";
 
 interface StatisticheClientProps {
   bundle: RealStatisticsBundle;
+  crystallizedCount?: number;
 }
 
 const GIORNI_SET = ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"];
@@ -26,10 +29,46 @@ function formatDateIt(iso: string): string {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
 }
 
-export default function StatisticheClient({ bundle }: StatisticheClientProps) {
-  const defaultYear = bundle.anniDisponibili.includes(2026)
-    ? 2026
-    : bundle.anniDisponibili[bundle.anniDisponibili.length - 1] || 2026;
+export default function StatisticheClient({ bundle, crystallizedCount = 0 }: StatisticheClientProps) {
+  const router = useRouter();
+  const currentYear = Number(bundle.referenceDateIso?.slice(0, 4)) || 2026;
+  const defaultYear = bundle.anniDisponibili.includes(currentYear)
+    ? currentYear
+    : bundle.anniDisponibili[bundle.anniDisponibili.length - 1] || currentYear;
+  const [backfillBusy, setBackfillBusy] = useState(false);
+  const [backfillMsg, setBackfillMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleBackfill2013 = async () => {
+    if (backfillBusy) return;
+    setBackfillBusy(true);
+    setBackfillMsg(null);
+    try {
+      const res = await syncGCalLiveAction({
+        fullSync: true,
+        timeMinOverride: "2013-01-01T00:00:00.000Z",
+      });
+      if (res?.success) {
+        setBackfillMsg({
+          ok: true,
+          text: `Storico importato e cristallizzato dal 2013 (${res.count ?? 0} eventi sincronizzati). Aggiornamento grafici...`,
+        });
+        router.refresh();
+      } else {
+        const err = String(res?.error || "");
+        const needsOAuth = err.includes("non_connesso") || err.includes("refresh_token");
+        setBackfillMsg({
+          ok: false,
+          text: needsOAuth
+            ? "Collega prima Google Calendar da Calendario → Connetti Google (account segreteriatda@gmail.com), poi ripeti il click."
+            : `Sincronizzazione storica non completata: ${err || "riprova tra poco"}.`,
+        });
+      }
+    } catch (e: any) {
+      setBackfillMsg({ ok: false, text: e?.message || "Errore durante l'importazione storica dal 2013." });
+    } finally {
+      setBackfillBusy(false);
+    }
+  };
 
   const [activeTab, setActiveTab] = useState<"panoramica" | "operativo" | "yoy" | "conversione" | "spazi">("panoramica");
   const [selectedYear, setSelectedYear] = useState<number | "all">(defaultYear);
@@ -45,13 +84,13 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
   const [showAllRows, setShowAllRows] = useState<boolean>(false);
 
   // Filtri Confronto YoY Mese per Mese
-  const [yoyYearA, setYoyYearA] = useState<number>(2026);
-  const [yoyYearB, setYoyYearB] = useState<number>(2025);
+  const [yoyYearA, setYoyYearA] = useState<number>(currentYear);
+  const [yoyYearB, setYoyYearB] = useState<number>(currentYear - 1);
   const [yoyMacro, setYoyMacro] = useState<"all" | "wedding" | "cerimonie" | "privato" | "corporate">("all");
   const [yoyLocation, setYoyLocation] = useState<"all" | "laterradegliaranci" | "villa_pagodina">("all");
 
   // Filtro Anno Conversione
-  const [convYear, setConvYear] = useState<number | "all">(2026);
+  const [convYear, setConvYear] = useState<number | "all">(currentYear);
 
   // Gestione query param opzionale (?preset=openday)
   useEffect(() => {
@@ -286,9 +325,11 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
   const visibleRows = showAllRows ? filteredEvents : filteredEvents.slice(0, 60);
 
   const yearsForPills = useMemo(() => {
-    const base = bundle.anniDisponibili.filter((y) => y >= 2023);
-    return base.length > 0 ? base : [2023, 2024, 2025, 2026, 2027, 2028];
-  }, [bundle.anniDisponibili]);
+    const base = bundle.anniDisponibili.filter((y) => y >= 2013);
+    return base.length > 0 ? base : [currentYear - 1, currentYear, currentYear + 1];
+  }, [bundle.anniDisponibili, currentYear]);
+
+  const spanYears = Math.max(1, bundle.totaleAnniCoperti.maxYear - bundle.totaleAnniCoperti.minYear + 1);
 
   return (
     <div style={{ maxWidth: "1320px", margin: "0 auto", fontFamily: "'Outfit', sans-serif", paddingBottom: "4rem" }}>
@@ -296,7 +337,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem", flexWrap: "wrap", gap: "1rem" }}>
         <div style={{ flex: "1 1 500px", minWidth: 0 }}>
           <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.8rem", color: "#e58c2c", fontWeight: 800 }}>
-            ANALISI REALE GOOGLE CALENDAR · 4 ANNI DI STORICO ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear})
+            STORICO COMPLETO {bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear} ({spanYears} {spanYears === 1 ? "ANNO" : "ANNI"} DI DATI REALI)
           </span>
           <h1 style={{ margin: "0.3rem 0 0 0", color: "#1e1b18", fontSize: "2.25rem", fontFamily: "Georgia, serif" }}>
             📊 Statistiche Eventi, YoY &amp; Conversioni
@@ -309,7 +350,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
           </p>
         </div>
 
-        {/* Badge Archivio Permanente + Link Calendario */}
+        {/* Badge Archivio Permanente + Import Storico 2013 + Link Calendario */}
         <div style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap", flexShrink: 0 }}>
           <span
             style={{
@@ -322,8 +363,25 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
               fontWeight: 700,
             }}
           >
-            🔒 Archivio Permanente · Aggiornato al {formatDateIt(bundle.referenceDateIso)}
+            🔒 Appuntamenti Cristallizzati: {crystallizedCount || bundle.totaliGlobali.appuntamentiTotali}
           </span>
+          <button
+            type="button"
+            onClick={handleBackfill2013}
+            disabled={backfillBusy}
+            style={{
+              padding: "0.48rem 0.95rem",
+              background: backfillBusy ? "#d6cfc5" : "linear-gradient(135deg, #e58c2c 0%, #c8741e 100%)",
+              color: "#fff",
+              border: "none",
+              borderRadius: "10px",
+              fontSize: "0.82rem",
+              fontWeight: 700,
+              cursor: backfillBusy ? "wait" : "pointer",
+            }}
+          >
+            {backfillBusy ? "⏳ Importazione 2013…" : "📥 Sincronizza Storico dal 2013"}
+          </button>
           <Link
             href="/admin/calendario"
             style={{
@@ -340,6 +398,25 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
           </Link>
         </div>
       </div>
+
+      {backfillMsg && (
+        <div
+          role="status"
+          style={{
+            marginBottom: "1rem",
+            padding: "0.8rem 1rem",
+            borderRadius: "12px",
+            background: backfillMsg.ok ? "#f0fdf4" : "#fffbeb",
+            border: `1px solid ${backfillMsg.ok ? "#86efac" : "#fcd34d"}`,
+            color: backfillMsg.ok ? "#166534" : "#92400e",
+            fontSize: "0.88rem",
+            fontWeight: 600,
+          }}
+        >
+          {backfillMsg.ok ? "✅ " : "ℹ️ "}
+          {backfillMsg.text}
+        </div>
+      )}
 
       {/* NAVIGAZIONE 5 TAB ANALITICHE */}
       <div
@@ -425,7 +502,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
               <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                 <span style={{ fontSize: "1.15rem" }}>📅</span>
                 <span style={{ fontSize: "0.82rem", fontWeight: 800, color: "#1e1b18", textTransform: "uppercase", letterSpacing: "1px" }}>
-                  Anno di Riferimento (4 Anni Reali):
+                  Anno di Riferimento ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear}):
                 </span>
               </div>
 
@@ -454,7 +531,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                         color: isSel ? "#fff" : "#475569",
                       }}
                     >
-                      {y} {y === 2026 ? "★" : ""}
+                      {y} {y === currentYear ? "★" : ""}
                     </button>
                   );
                 })}
@@ -611,7 +688,7 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                   <option value="laurea">🎓 Lauree</option>
                   <option value="compleanno">🎉 Compleanni</option>
                   <option value="corporate">🏢 Aziendali / Corporate</option>
-                  <option value="privato">✨ Eventi generici privati (senza dicitura)</option>
+                  <option value="privato">✨ Eventi generici (non identificabili)</option>
                   <option value="feste_private">🎊 Tutte le Feste &amp; Privati</option>
                 </select>
               </div>
@@ -1137,12 +1214,12 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                       key={row.year}
                       style={{
                         borderBottom: "1px solid #f1f5f9",
-                        background: row.year === 2026 ? "#fffaf2" : "transparent",
-                        fontWeight: row.year === 2026 ? 700 : 500,
+                        background: row.year === currentYear ? "#fffaf2" : "transparent",
+                        fontWeight: row.year === currentYear ? 700 : 500,
                       }}
                     >
                       <td style={{ padding: "0.7rem", textAlign: "left", fontWeight: 800, color: "#1e1b18" }}>
-                        {row.year} {row.year === 2026 ? "★" : ""}
+                        {row.year} {row.year === currentYear ? "★" : ""}
                       </td>
                       <td style={{ padding: "0.7rem", fontWeight: 800, color: "#1e1b18" }}>{row.totale}</td>
                       <td style={{ padding: "0.7rem", color: "#16a34a", fontWeight: 700 }}>{row.confermati}</td>
@@ -1178,8 +1255,8 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
                 Calcolato tramite il vero collegamento <code>client_id</code> tra appuntamenti in location e ricevimenti/opzioni su Supabase EU.
               </p>
             </div>
-            <div style={{ display: "flex", gap: "5px", background: "#f1f5f9", padding: "5px", borderRadius: "10px" }}>
-              {([2025, 2026, 2027, "all"] as const).map((y) => (
+            <div style={{ display: "flex", gap: "5px", flexWrap: "wrap", background: "#f1f5f9", padding: "5px", borderRadius: "10px" }}>
+              {([...yearsForPills, "all"] as Array<number | "all">).map((y) => (
                 <button
                   key={String(y)}
                   type="button"
@@ -1282,8 +1359,8 @@ export default function StatisticheClient({ bundle }: StatisticheClientProps) {
             </table>
           </div>
 
-          <div style={{ marginTop: "1.2rem", padding: "0.9rem 1.1rem", background: "#f8fafc", borderRadius: "10px", fontSize: "0.82rem", color: "#475569" }}>
-            ℹ️ <strong>Nota metodologica trasparente:</strong> sul 2026 il sistema incrocia <strong>{bundle.multiYear.find((m) => m.year === 2026)?.appuntamenti || 0} appuntamenti reali</strong> sincronizzati da Google Calendar; per gli anni precedenti (2023–2024) molti sopralluoghi storici non venivano registrati su Calendar, quindi la base statistica di conversione più affidabile parte dal 2026 in avanti.
+          <div style={{ marginTop: "1.2rem", padding: "0.9rem 1.1rem", background: "#ecfdf5", border: "1px solid #a7f3d0", borderRadius: "10px", fontSize: "0.82rem", color: "#166534", lineHeight: 1.5 }}>
+            🔒 <strong>Appuntamenti storici cristallizzati ({crystallizedCount || bundle.totaliGlobali.appuntamentiTotali}) — protetti anche dopo la pulizia calendario:</strong> ogni visita sincronizzata viene salvata in snapshot permanente su Supabase EU così il tasso di conversione (appuntamenti → eventi confermati) resta intatto anche quando i vecchi appuntamenti verranno rimossi da Google Calendar. Copertura attuale: <strong>{bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear}</strong> (per importare anche gli anni precedenti dal 2013 clicca <em>&laquo;Sincronizza Storico dal 2013&raquo;</em> in alto dopo il collegamento Google).
           </div>
         </div>
       )}

@@ -105,6 +105,7 @@ export default function ClientServiceWishlist({
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
   const [dockExpanded, setDockExpanded] = useState<boolean>(true);
   const [mobileSheetOpen, setMobileSheetOpen] = useState<boolean>(false);
+  const [selectionInView, setSelectionInView] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -113,6 +114,24 @@ export default function ClientServiceWishlist({
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (selectedServices.length === 0 && !notesOpen) {
+      setSelectionInView(false);
+      return;
+    }
+    if (typeof window === "undefined" || typeof IntersectionObserver === "undefined") return;
+    const el = document.getElementById("tda-wishlist-selection");
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        setSelectionInView(Boolean(entries[0]?.isIntersecting));
+      },
+      { threshold: 0.15 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [selectedServices.length, notesOpen]);
 
   const showSelectionToast = (msg: string) => {
     setToastMessage(msg);
@@ -1399,8 +1418,8 @@ export default function ClientServiceWishlist({
         </div>
       )}
 
-      {/* PANNELLO FLOTTANTE DESKTOP (in basso a destra) */}
-      {selectedCount > 0 && !isServiceLocked && (
+      {/* PANNELLO FLOTTANTE DESKTOP (in basso a destra, si nasconde quando la sezione invio è in vista) */}
+      {selectedCount > 0 && !isServiceLocked && !selectionInView && (
         <aside className="tda-wishlist-desktop-dock" aria-label={selectionLabel}>
           {dockExpanded && (
             <div className="tda-wishlist-dock-panel">
@@ -1464,7 +1483,7 @@ export default function ClientServiceWishlist({
       {/* BARRA STICKY MOBILE (< 768px) + BOTTOM SHEET */}
       {selectedCount > 0 && !isServiceLocked && (
         <>
-          <div className="tda-wishlist-mobile-bar" role="region" aria-label={selectionLabel}>
+          <div className="tda-wishlist-mobile-bar" role="region" aria-label={selectionLabel} style={selectionInView && !mobileSheetOpen ? { display: "none" } : undefined}>
             <div style={{ display: "flex", flexDirection: "column", gap: "0.1rem", minWidth: 0 }}>
               <span style={{ fontSize: "0.84rem", fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
                 ✨ {countLabel}

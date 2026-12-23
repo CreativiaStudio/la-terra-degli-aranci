@@ -50,8 +50,8 @@ export default function ExecutiveStatsView({
       };
     });
 
-    // Calcola delta YoY comparabile sugli anni consolidati (TDA dal 2025, Pagodina dal 2023)
-    const minBaseline = chartLocation === "pagodina" ? 2023 : 2025;
+    // Calcola delta YoY su tutti gli anni storici consecutivi con dati
+    const minBaseline = 2013;
     return pts.map((p, idx) => {
       const prev = idx > 0 ? pts[idx - 1] : null;
       let yoyPct: number | null = null;
@@ -149,8 +149,8 @@ export default function ExecutiveStatsView({
     );
   };
 
-  // Coordinate SVG Chart 1 (Yearly Bar + Trend Line)
-  const barSvgW = 680;
+  // Coordinate SVG Chart 1 (Yearly Bar + Trend Line — scala dinamica per 2013..2028)
+  const barSvgW = Math.max(680, seriesData.length * 64 + 80);
   const barSvgH = 315;
   const barPadLeft = 42;
   const barPadRight = 24;
@@ -590,12 +590,12 @@ export default function ExecutiveStatsView({
               </div>
             </div>
 
-            <div style={{ width: "100%", overflow: "hidden" }}>
+            <div style={{ width: "100%", overflowX: "auto", WebkitOverflowScrolling: "touch" }}>
               <svg
                 viewBox={`0 0 ${barSvgW} ${barSvgH}`}
                 role="img"
                 aria-label="Grafico andamento eventi per anno e prospettiva futura"
-                style={{ width: "100%", height: "auto", display: "block" }}
+                style={{ width: seriesData.length > 8 ? `${barSvgW}px` : "100%", minWidth: "100%", height: "auto", display: "block" }}
               >
                 {/* Sfondo zona prospettiva futura */}
                 {futureStartIdx >= 0 && (
@@ -899,28 +899,32 @@ export default function ExecutiveStatsView({
                   Clicca su una voce per aprire i ricevimenti o classificare i generici.
                 </p>
               </div>
-              <div style={{ display: "flex", gap: "4px", background: "#f1f5f9", padding: "3px", borderRadius: "9px" }}>
-                {([summary.prevYear, summary.currentYear, summary.nextYear, "all"] as const).map((yr) => (
-                  <button
-                    key={String(yr)}
-                    type="button"
-                    onClick={() => setMixYear(yr)}
-                    style={{
-                      padding: "0.28rem 0.55rem",
-                      borderRadius: "7px",
-                      border: "none",
-                      fontWeight: 700,
-                      fontSize: "0.74rem",
-                      cursor: "pointer",
-                      background: mixYear === yr ? "#1e1b18" : "transparent",
-                      color: mixYear === yr ? "#fff" : "#475569",
-                      fontFamily: "inherit",
-                    }}
-                  >
-                    {yr === "all" ? "Tutti" : yr}
-                  </button>
+              <select
+                value={String(mixYear)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setMixYear(val === "all" ? "all" : Number(val));
+                }}
+                aria-label="Anno Mix Tipologie"
+                style={{
+                  padding: "0.35rem 0.65rem",
+                  borderRadius: "9px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#1e1b18",
+                  fontWeight: 700,
+                  fontSize: "0.78rem",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                }}
+              >
+                <option value="all">Tutti gli anni ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear})</option>
+                {[...bundle.anniDisponibili].sort((a, b) => b - a).map((yr) => (
+                  <option key={yr} value={String(yr)}>
+                    {yr}{yr === summary.currentYear ? " (corrente)" : ""}
+                  </option>
                 ))}
-              </div>
+              </select>
             </div>
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "1rem", alignItems: "center", justifyContent: "center" }}>
@@ -1274,7 +1278,7 @@ export default function ExecutiveStatsView({
           lineHeight: 1.5,
         }}
       >
-        📌 <strong>Copertura dati reali:</strong> lo storico su Google Calendar di <strong>Villa Pagodina</strong> parte dal <strong>2023</strong>, mentre <strong>La Terra degli Aranci</strong> ha dati completi dalla fine del 2024 / pieno <strong>2025</strong> (motivo per cui la variazione <code>%</code> confronta dal 2025 in poi). I ricevimenti passati che su Google Calendar indicavano solo il cognome confluiscono in <strong>Eventi generici privati</strong> e possono essere classificati manualmente da <em>Dettaglio Evento</em>; tutto ciò che entra nel CRM resta archiviato su Supabase EU in modo permanente negli anni.
+        📌 <strong>Copertura dati reali ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear}):</strong> tutte le statistiche includono l&apos;intero storico disponibile su Supabase EU (matrimoni, comunioni, battesimi, eventi privati e appuntamenti). Dopo la riconnessione di Google Calendar è possibile importare gli anni dal <strong>2013</strong> con il pulsante <em>&laquo;Sincronizza Storico dal 2013&raquo;</em>: gli appuntamenti storici vengono cristallizzati automaticamente su archivio permanente per preservare il tasso di conversione anche dopo la pulizia del calendario. I ricevimenti passati che indicavano solo il cognome confluiscono in <strong>Eventi generici (non identificabili)</strong> e possono essere classificati da <em>Dettaglio Evento</em>.
       </div>
     </div>
   );

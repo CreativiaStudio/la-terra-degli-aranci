@@ -1400,15 +1400,48 @@ export function buildLiveRolePlayBundle(
         }
       : undefined;
 
-  const tickets: ScenarioSpec["tickets"] =
-    phase >= 4
+  const tickets: ScenarioSpec["tickets"] = isWed
+    ? [
+        {
+          id: `ticket-demo-${key}-open-1`,
+          servizi: [
+            { id: "live-w-spritz", nome: "Angolo Spritz & Mixology al Tramonto", quantita: 1, prezzo_unitario: 950, azione: "aggiunta" },
+          ],
+          noteSposi: "Vorremmo valutare l'aggiunta dell'Angolo Spritz prima della cena: riuscite a verificare con il fornitore? Non è ancora in conto fino ad approvazione in Allegato B.",
+          status: "nuovo",
+          createdDaysOffset: -2,
+        },
+        {
+          id: `ticket-demo-${key}-open-2`,
+          servizi: [
+            { id: "live-w-fuochi", nome: "Fuochi freddi (Taglio torta)", quantita: 1, prezzo_unitario: 500, azione: "aggiunta" },
+          ],
+          noteSposi: "Ci piacerebbe valutare i fuochi freddi al taglio torta in terrazza. In attesa di conferma disponibilità fornitore.",
+          status: "in_valutazione",
+          noteDirezione: "In verifica tecnica con fornitore pirotecnico prima dell'inserimento in Allegato B.",
+          createdDaysOffset: -1,
+        },
+        ...(phase >= 4
+          ? [
+              {
+                id: `ticket-demo-${key}-1`,
+                servizi: [
+                  { id: "live-w-add", nome: "Confettata & Angolo Rhum/Sigari", quantita: 2, prezzo_unitario: 600, azione: "aggiunta" as const },
+                ],
+                noteSposi: "Richiesta inviata dall'Area Clienti per integrazione servizi.",
+                status: "approvato" as const,
+                noteDirezione: "Verificato con fornitori e approvato tramite Allegato B.",
+                createdDaysOffset: -6,
+              },
+            ]
+          : []),
+      ]
+    : phase >= 4
       ? [
           {
             id: `ticket-demo-${key}-1`,
             servizi: [
-              isWed
-                ? { id: "live-w-add", nome: "Confettata & Angolo Rhum/Sigari", quantita: 2, prezzo_unitario: 600, azione: "aggiunta" }
-                : { id: "live-e-add", nome: "Sweet Table & Palloncini Battesimo", quantita: 2, prezzo_unitario: 300, azione: "aggiunta" },
+              { id: "live-e-add", nome: "Sweet Table & Palloncini Battesimo", quantita: 2, prezzo_unitario: 300, azione: "aggiunta" },
             ],
             noteSposi: "Richiesta inviata dall'Area Clienti per integrazione servizi.",
             status: "approvato",

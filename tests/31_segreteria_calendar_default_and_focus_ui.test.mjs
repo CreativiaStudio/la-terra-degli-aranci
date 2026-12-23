@@ -109,3 +109,51 @@ test("5. Cassa Ripartizione Societaria chiara con CompanySplitDashboard, split v
   assert.match(split, /Nessun giroconto inter-societario dovuto al momento/);
 });
 
+test("6. Storico Statistiche 2013-2028, appuntamenti cristallizzati, smart search Cassa e zero overlap Vetrina", async () => {
+  const { loadModule } = await import("./test-helper.mjs");
+  const stats = loadModule("src/lib/statisticheEngine.ts");
+  assert.equal(stats.normalizeStatCategory("Anniversario di matrimonio", "wedding", ""), "anniversario");
+
+  const bundle = stats.computeRealStatistics({
+    quotes: [
+      { id: "q-2015", client_id: "c1", data_evento: "2015-06-10", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "firmato" },
+      { id: "q-2016", client_id: "c2", data_evento: "2016-05-12", tipo_evento: "eventi", sotto_tipo_evento: "Comunione", status: "firmato" },
+      { id: "q-ann", client_id: "c3", data_evento: "2026-06-15", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "annullato" },
+      { id: "q-scad", client_id: "c4", data_evento: "2026-07-01", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "scaduto" },
+      { id: "q-vis", client_id: "c5", data_evento: "2026-08-01", tipo_evento: "wedding", sotto_tipo_evento: "Matrimonio", status: "bozza_visita" },
+    ],
+    appointments: [
+      { id: "a-arch", client_id: "c1", dataAppuntamento: "2015-01-20", tipo: "wedding", stato: "archiviato" },
+      { id: "a-cancel", client_id: "c2", dataAppuntamento: "2016-02-10", tipo: "privato", stato: "annullato" },
+    ],
+    referenceDateIso: "2026-12-23",
+  });
+  assert.equal(bundle.totaliGlobali.ricevimentiTotali, 2, "Stati terminali annullato/scaduto/bozza_visita vanno esclusi");
+  assert.equal(bundle.totaliGlobali.appuntamentiTotali, 1, "Appuntamento archiviato resta contato, annullato escluso");
+  assert.equal(bundle.totaliGlobali.clientiConvertitiTotali, 1);
+
+  const summary = stats.computeExecutiveSummary(bundle);
+  assert.ok(summary.yearlySeries.some((y) => y.year === 2015), "computeExecutiveSummary deve includere il 2015");
+  assert.ok(summary.yearlySeries.some((y) => y.year === 2016), "computeExecutiveSummary deve includere il 2016");
+
+  const retention = loadModule("src/lib/statsRetention.ts");
+  const merged = retention.mergeAppointmentsWithSnapshot(
+    [{ id: "a-live", gcal_id: "g-live", dataAppuntamento: "2026-01-10", client_id: "c1" }],
+    [
+      { id: "a-live", gcal_id: "g-live", dataAppuntamento: "2026-01-10", client_id: "c1", crystallized_at: "2026-12-23T09:00:00Z" },
+      { id: "a-old-del", gcal_id: "g-old", dataAppuntamento: "2014-03-11", client_id: "c99", crystallized_at: "2026-12-23T09:00:00Z" },
+    ]
+  );
+  assert.equal(merged.length, 2, "Snapshot preserva gli appuntamenti rimossi senza duplicare quelli live");
+  assert.equal(merged[1].stato, "archiviato");
+
+  const cassa = read("src/app/admin/cassa/CassaClient.tsx");
+  assert.match(cassa, /Cerca evento per nome, cognome, data/);
+  assert.equal(cassa.includes("aria-label=\"Seleziona evento dal menu a tendina\""), false);
+  assert.equal(cassa.includes("overflowX: \"auto\", padding: \"0.5rem 0 0.2rem 0\""), false);
+
+  const wish = read("src/app/cliente/components/ClientServiceWishlist.tsx");
+  assert.match(wish, /IntersectionObserver/);
+  assert.match(wish, /selectionInView/);
+});
+

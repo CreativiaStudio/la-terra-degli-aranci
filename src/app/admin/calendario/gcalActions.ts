@@ -32,8 +32,12 @@ import {
   writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
 
-export async function syncGCalLiveAction(options?: { fullSync?: boolean }) {
-  const result = await syncGoogleCalendarLive({ force: true, fullSync: Boolean(options?.fullSync) });
+export async function syncGCalLiveAction(options?: { fullSync?: boolean; timeMinOverride?: string }) {
+  const result = await syncGoogleCalendarLive({
+    force: true,
+    fullSync: Boolean(options?.fullSync),
+    timeMinOverride: options?.timeMinOverride,
+  });
   if (!result.success) {
     logError("EVENTI", "Direzione Roberto", "GCAL_SYNC_MANUALE_ERRORE", new Error(result.error || "Sync manuale fallita"));
   }

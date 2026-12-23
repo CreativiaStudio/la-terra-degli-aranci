@@ -1357,8 +1357,8 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
         ? "wedding"
         : "privato";
 
-  // 6. Estrazione codice contratto progressivo TDA (es. "26.27", "74.26", "1.27") e numero ospiti
-  const contractMatch = /(?<![\d.])\b(\d{1,3}\.(?:25|26|27|28|29))\b(?!\.\d)/.exec(summary);
+  // 6. Estrazione codice contratto progressivo TDA (es. "26.27", "74.26", "1.18") e numero ospiti
+  const contractMatch = /(?<![\d.])\b(\d{1,3}\.(?:1[3-9]|2[0-9]|3[0-5]))\b(?!\.\d)/.exec(summary);
   const contractCode = !isOptionDeadline && contractMatch ? contractMatch[1] : undefined;
 
   const paxMatch =
@@ -1410,11 +1410,11 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
   if (!dataEventoPresunta && (eventKind === "appuntamento" || isOptionDeadline)) {
     const numericDateInTitle = /\b(\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?)\b/.exec(summary);
     const monthDateRe = new RegExp(
-      `\\b((?:\\d{1,2}\\s+)?${IT_MONTHS_PATTERN}(?:\\s+(?:202[5-9]|2[5-9]))?)\\b`,
+      `\\b((?:\\d{1,2}\\s+)?${IT_MONTHS_PATTERN}(?:\\s+(?:20(?:1[3-9]|2[0-9]|3[0-5])|(?:1[3-9]|2[0-9]|3[0-5])))?)\\b`,
       "i"
     );
     const monthInTitle = monthDateRe.exec(summary);
-    const yearOnlyInTitle = /\b(202[6-9])\b/.exec(summary);
+    const yearOnlyInTitle = /\b(20(?:1[3-9]|2[0-9]|3[0-5]))\b/.exec(summary);
     dataEventoPresunta = numericDateInTitle?.[1] || monthInTitle?.[1] || yearOnlyInTitle?.[1] || undefined;
   }
 

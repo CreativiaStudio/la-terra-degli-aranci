@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState, useTransition } from "react";
+import React, { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { formatEuro } from "@/lib/contractPayments";
 import { computeCassaGlobalBreakdown } from "@/lib/cassaTotals";
@@ -241,6 +241,10 @@ export default function CassaClient({
   };
 
   /* ---------------------- Ripartizione per Evento ----------------------- */
+  const firstRealEventId = useMemo(
+    () => eventi.find((ev) => !ev.is_demo)?.id || eventi[0]?.id || "",
+    [eventi]
+  );
   const hasMatchedInitialQuote = Boolean(
     initialQuoteId && eventi.some((ev) => ev.id === initialQuoteId)
   );
@@ -248,20 +252,44 @@ export default function CassaClient({
     hasMatchedInitialQuote ? "evento" : eventi.length > 0 ? "evento" : "globale"
   );
   const [selectedEventId, setSelectedEventId] = useState<string>(
-    hasMatchedInitialQuote && initialQuoteId ? initialQuoteId : eventi[0]?.id || ""
+    hasMatchedInitialQuote && initialQuoteId ? initialQuoteId : firstRealEventId
   );
   const [societaQuery, setSocietaQuery] = useState("");
-  const [filterYear, setFilterYear] = useState<"all" | "2027" | "2026" | "2025">("all");
+  const [filterYear, setFilterYear] = useState<string>("all");
   const [filterType, setFilterType] = useState<"all" | "wedding" | "eventi">("all");
   const [filterWithPayments, setFilterWithPayments] = useState<boolean>(false);
+  const [showDemoEvents, setShowDemoEvents] = useState<boolean>(Boolean(hasMatchedInitialQuote && initialQuoteId && eventi.find((e) => e.id === initialQuoteId)?.is_demo));
   const [isSearchFocused, setIsSearchFocused] = useState<boolean>(false);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setIsSearchFocused(false);
+      }
+    };
+    document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, []);
 
   const isOfficialPayment = (p: CassaPaymentRow) => p.natura === "ufficiale" || (!p.natura && p.metodo !== "contanti");
   const isExtraPayment = (p: CassaPaymentRow) => p.natura === "extra" || (!p.natura && p.metodo === "contanti");
 
+  const availableYears = useMemo(() => {
+    const ys = new Set<string>();
+    for (const ev of eventi) {
+      const y = String(ev.data_evento || "").slice(0, 4);
+      if (/^\d{4}$/.test(y)) ys.add(y);
+    }
+    return Array.from(ys).sort((a, b) => b.localeCompare(a)).slice(0, 4);
+  }, [eventi]);
+
+  const demoCount = useMemo(() => eventi.filter((ev) => ev.is_demo).length, [eventi]);
+
   const filteredEventi = useMemo(() => {
     const needle = societaQuery.trim().toLowerCase();
-    return eventi.filter((ev) => {
+    const tokens = needle ? needle.split(/\s+/).filter(Boolean) : [];
+    const baseMatch = (ev: CassaEventoRow) => {
       if (filterYear !== "all") {
         if (!ev.data_evento || !ev.data_evento.startsWith(filterYear)) return false;
       }
@@ -272,18 +300,31 @@ export default function CassaClient({
         const hasPay = payments.some((p) => p.quote_id === ev.id && p.stato === "valido");
         if (!hasPay) return false;
       }
-      if (!needle) return true;
+      if (tokens.length === 0) return true;
       const haystack = [
         ev.sposi,
         ev.codice,
+        ev.id,
         ev.data_evento || "",
         formatDate(ev.data_evento),
+        ev.turno,
         ev.formula,
+        ev.telefono || "",
         ev.stageLabel,
-      ].join(" ").toLowerCase();
-      return haystack.includes(needle);
-    });
-  }, [eventi, societaQuery, filterYear, filterType, filterWithPayments, payments]);
+      ]
+        .join(" ")
+        .toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    };
+
+    const matchesDemoExplicit = showDemoEvents || needle.includes("demo");
+    if (matchesDemoExplicit) return eventi.filter(baseMatch);
+
+    const realMatches = eventi.filter((ev) => !ev.is_demo && baseMatch(ev));
+    if (realMatches.length > 0 || tokens.length === 0) return realMatches;
+    // Se l'utente sta cercando esplicitamente un nome non presente nei reali (es. "Luca Moretti"), mostra il match demo.
+    return eventi.filter(baseMatch);
+  }, [eventi, societaQuery, filterYear, filterType, filterWithPayments, showDemoEvents, payments]);
 
   const selectedEvent = useMemo(
     () => eventi.find((ev) => ev.id === selectedEventId) || filteredEventi[0] || eventi[0] || null,
@@ -1060,145 +1101,227 @@ export default function CassaClient({
 
             {societaView === "evento" && (
               <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
-                {/* Riga 1: Ricerca testuale con Clear + Select dropdown + Tasti Precedente/Successivo */}
-                <div style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "center" }}>
-                  <div style={{ position: "relative", flex: "1 1 300px" }}>
-                    <input
-                      type="search"
-                      value={societaQuery}
-                      onChange={(e) => setSocietaQuery(e.target.value)}
-                      onFocus={() => setIsSearchFocused(true)}
-                      placeholder="🔍 Cerca per nome sposi, codice o data (es. Marco Esposito, 18/09/2027)..."
-                      aria-label="Cerca evento"
+                {/* Barra di Ricerca Unificata (nome, cognome, data o codice) con elenco verticale */}
+                <div ref={searchWrapRef} style={{ position: "relative" }}>
+                  <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", alignItems: "center" }}>
+                    <div style={{ position: "relative", flex: "1 1 360px", minWidth: 0 }}>
+                      <input
+                        type="search"
+                        value={societaQuery}
+                        onChange={(e) => {
+                          setSocietaQuery(e.target.value);
+                          setIsSearchFocused(true);
+                        }}
+                        onFocus={() => setIsSearchFocused(true)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") setIsSearchFocused(false);
+                        }}
+                        placeholder="🔍 Cerca evento per nome, cognome, data (es. 18/09/2027) o codice..."
+                        aria-label="Cerca evento per nome, cognome, data o codice"
+                        autoComplete="off"
+                        style={{
+                          width: "100%",
+                          padding: "0.82rem 2.4rem 0.82rem 1rem",
+                          borderRadius: "12px",
+                          border: isSearchFocused ? "2px solid #e58c2c" : "1.5px solid #d4c8b8",
+                          fontSize: "0.94rem",
+                          boxSizing: "border-box",
+                          background: "#ffffff",
+                          outline: "none",
+                        }}
+                      />
+                      {societaQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSocietaQuery("");
+                            setIsSearchFocused(true);
+                          }}
+                          style={{
+                            position: "absolute",
+                            right: "0.75rem",
+                            top: "50%",
+                            transform: "translateY(-50%)",
+                            background: "transparent",
+                            border: "none",
+                            fontSize: "1rem",
+                            cursor: "pointer",
+                            color: "#94a3b8",
+                          }}
+                          title="Cancella ricerca"
+                          aria-label="Cancella ricerca"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsSearchFocused((v) => !v)}
                       style={{
-                        width: "100%",
-                        padding: "0.8rem 2.4rem 0.8rem 1rem",
+                        padding: "0.78rem 1rem",
                         borderRadius: "10px",
-                        border: "1.5px solid #d4c8b8",
-                        fontSize: "0.92rem",
-                        boxSizing: "border-box",
-                        background: "#fff",
+                        border: "1px solid #d4c8b8",
+                        background: isSearchFocused ? "#fff7ed" : "#fcfbf9",
+                        color: isSearchFocused ? "#c2410c" : "#1e1b18",
+                        fontWeight: 700,
+                        fontSize: "0.84rem",
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
                       }}
-                    />
-                    {societaQuery && (
+                    >
+                      {isSearchFocused ? "Chiudi elenco ▲" : `Sfoglia elenco (${filteredEventi.length}) ▼`}
+                    </button>
+
+                    <div style={{ display: "inline-flex", gap: "0.35rem" }}>
                       <button
                         type="button"
-                        onClick={() => setSocietaQuery("")}
+                        disabled={!prevEvent}
+                        onClick={() => prevEvent && selectEvento(prevEvent.id)}
                         style={{
-                          position: "absolute",
-                          right: "0.8rem",
-                          top: "50%",
-                          transform: "translateY(-50%)",
-                          background: "transparent",
-                          border: "none",
-                          fontSize: "1rem",
-                          cursor: "pointer",
-                          color: "#94a3b8",
+                          padding: "0.75rem 0.85rem",
+                          borderRadius: "10px",
+                          border: "1px solid #d4c8b8",
+                          background: prevEvent ? "#fff" : "#f1efec",
+                          color: prevEvent ? "#1e1b18" : "#a8a29e",
+                          fontWeight: 700,
+                          fontSize: "0.84rem",
+                          cursor: prevEvent ? "pointer" : "not-allowed",
+                          whiteSpace: "nowrap",
                         }}
-                        title="Cancella ricerca"
+                        title={prevEvent ? `Vai a ${prevEvent.sposi}` : "Nessun evento precedente"}
                       >
-                        ✕
+                        ◀ Prec
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        disabled={!nextEvent}
+                        onClick={() => nextEvent && selectEvento(nextEvent.id)}
+                        style={{
+                          padding: "0.75rem 0.85rem",
+                          borderRadius: "10px",
+                          border: "1px solid #d4c8b8",
+                          background: nextEvent ? "#fff" : "#f1efec",
+                          color: nextEvent ? "#1e1b18" : "#a8a29e",
+                          fontWeight: 700,
+                          fontSize: "0.84rem",
+                          cursor: nextEvent ? "pointer" : "not-allowed",
+                          whiteSpace: "nowrap",
+                        }}
+                        title={nextEvent ? `Vai a ${nextEvent.sposi}` : "Nessun evento successivo"}
+                      >
+                        Succ ▶
+                      </button>
+                    </div>
                   </div>
 
-                  {/* Dropdown per selezione rapida istantanea */}
-                  <div style={{ flex: "1 1 280px" }}>
-                    <select
-                      value={selectedEvent?.id || ""}
-                      onChange={(e) => selectEvento(e.target.value)}
+                  {/* Popover verticale dei risultati */}
+                  {isSearchFocused && (
+                    <div
+                      role="listbox"
+                      aria-label="Risultati ricerca eventi"
                       style={{
-                        width: "100%",
-                        padding: "0.8rem 1rem",
-                        borderRadius: "10px",
-                        border: "1.5px solid #d4c8b8",
-                        fontSize: "0.92rem",
-                        fontWeight: 600,
-                        background: "#fcfbf9",
-                        color: "#1e1b18",
-                        cursor: "pointer",
+                        position: "absolute",
+                        left: 0,
+                        right: 0,
+                        top: "calc(100% + 6px)",
+                        zIndex: 80,
+                        maxHeight: "340px",
+                        overflowY: "auto",
+                        background: "#ffffff",
+                        border: "1.5px solid #e7d8c2",
+                        borderRadius: "14px",
+                        boxShadow: "0 18px 44px rgba(28, 25, 23, 0.16)",
+                        padding: "0.4rem",
                       }}
-                      aria-label="Seleziona evento dal menu a tendina"
                     >
+                      <div style={{ padding: "0.35rem 0.65rem 0.45rem", fontSize: "0.74rem", fontWeight: 700, color: "#78716c", borderBottom: "1px solid #f1ece4", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "0.4rem" }}>
+                        <span>
+                          {filteredEventi.length === 1
+                            ? "1 evento trovato"
+                            : `${filteredEventi.length} eventi trovati`}
+                          {filteredEventi.length > 30 ? " (primi 30 mostrati — affina la ricerca)" : ""}
+                        </span>
+                        {!showDemoEvents && demoCount > 0 && <span>Demo nascoste di default</span>}
+                      </div>
+
                       {filteredEventi.length === 0 ? (
-                        <option value="">Nessun evento corrispondente ai filtri</option>
+                        <div style={{ padding: "1.1rem", textAlign: "center", color: "#94a3b8", fontSize: "0.88rem" }}>
+                          Nessun evento trovato per questa ricerca. Prova con nome, cognome, data o codice.
+                        </div>
                       ) : (
-                        filteredEventi.map((ev) => (
-                          <option key={ev.id} value={ev.id}>
-                            {ev.is_demo ? "🎭 DEMO · " : ev.tipo_evento === "wedding" ? "💍 " : "🎉 "}
-                            {formatDate(ev.data_evento)} — {ev.sposi} ({formatEuro(ev.concordato_cents / 100)})
-                          </option>
-                        ))
+                        filteredEventi.slice(0, 30).map((ev) => {
+                          const active = selectedEvent?.id === ev.id;
+                          return (
+                            <button
+                              key={`res-${ev.id}`}
+                              type="button"
+                              role="option"
+                              aria-selected={active}
+                              onClick={() => {
+                                selectEvento(ev.id);
+                                setIsSearchFocused(false);
+                              }}
+                              style={{
+                                width: "100%",
+                                textAlign: "left",
+                                border: active ? "1px solid #fdba74" : "1px solid transparent",
+                                background: active ? "#fff7ed" : "transparent",
+                                borderRadius: "10px",
+                                padding: "0.62rem 0.75rem",
+                                cursor: "pointer",
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: "0.75rem",
+                                flexWrap: "wrap",
+                                fontFamily: "inherit",
+                              }}
+                            >
+                              <div style={{ minWidth: 0, flex: "1 1 220px" }}>
+                                <div style={{ fontWeight: 700, fontSize: "0.9rem", color: "#1e1b18" }}>
+                                  {ev.is_demo ? "🎭 " : ev.tipo_evento === "wedding" ? "💍 " : "🎉 "}
+                                  {ev.sposi}
+                                  {active && (
+                                    <span style={{ marginLeft: "0.45rem", fontSize: "0.7rem", fontWeight: 800, color: "#c2410c", background: "#ffedd5", padding: "0.1rem 0.45rem", borderRadius: "999px" }}>
+                                      Selezionato ✓
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ fontSize: "0.76rem", color: "#78716c", marginTop: "0.12rem" }}>
+                                  📅 {formatDate(ev.data_evento)} · Cod. <strong>{ev.codice}</strong> · {ev.formula}
+                                </div>
+                              </div>
+                              <strong style={{ fontSize: "0.9rem", color: "#1e1b18", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                                {formatEuro(ev.concordato_cents / 100)}
+                              </strong>
+                            </button>
+                          );
+                        })
                       )}
-                    </select>
-                  </div>
-
-                  {/* Tasti di navigazione rapida Precedente / Successivo */}
-                  <div style={{ display: "inline-flex", gap: "0.35rem" }}>
-                    <button
-                      type="button"
-                      disabled={!prevEvent}
-                      onClick={() => prevEvent && selectEvento(prevEvent.id)}
-                      style={{
-                        padding: "0.75rem 0.9rem",
-                        borderRadius: "10px",
-                        border: "1px solid #d4c8b8",
-                        background: prevEvent ? "#fff" : "#f1efec",
-                        color: prevEvent ? "#1e1b18" : "#a8a29e",
-                        fontWeight: 700,
-                        fontSize: "0.85rem",
-                        cursor: prevEvent ? "pointer" : "not-allowed",
-                        whiteSpace: "nowrap",
-                      }}
-                      title={prevEvent ? `Vai a ${prevEvent.sposi}` : "Nessun evento precedente"}
-                    >
-                      ◀ Prec
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!nextEvent}
-                      onClick={() => nextEvent && selectEvento(nextEvent.id)}
-                      style={{
-                        padding: "0.75rem 0.9rem",
-                        borderRadius: "10px",
-                        border: "1px solid #d4c8b8",
-                        background: nextEvent ? "#fff" : "#f1efec",
-                        color: nextEvent ? "#1e1b18" : "#a8a29e",
-                        fontWeight: 700,
-                        fontSize: "0.85rem",
-                        cursor: nextEvent ? "pointer" : "not-allowed",
-                        whiteSpace: "nowrap",
-                      }}
-                      title={nextEvent ? `Vai a ${nextEvent.sposi}` : "Nessun evento successivo"}
-                    >
-                      Succ ▶
-                    </button>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
-                {/* Riga 2: Filtri Rapidi Anno, Tipo e Incassi */}
+                {/* Filtri Rapidi Compatti (senza scroll orizzontale eventi) */}
                 <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
                   <span style={{ fontSize: "0.74rem", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.5px", color: "#8a847c", marginRight: "0.2rem" }}>
                     Filtra:
                   </span>
-                  {[
-                    { id: "all", label: `Tutti (${eventi.length})` },
-                    { id: "2027", label: `2027 (${eventi.filter((e) => e.data_evento?.startsWith("2027")).length})` },
-                    { id: "2026", label: `2026 (${eventi.filter((e) => e.data_evento?.startsWith("2026")).length})` },
-                    { id: "2025", label: `2025 (${eventi.filter((e) => e.data_evento?.startsWith("2025")).length})` },
-                  ].map((chip) => {
+                  {[{ id: "all", label: "Tutti gli anni" }, ...availableYears.map((y) => ({ id: y, label: y }))].map((chip) => {
                     const active = filterYear === chip.id;
                     return (
                       <button
                         key={chip.id}
                         type="button"
-                        onClick={() => setFilterYear(chip.id as any)}
+                        onClick={() => setFilterYear(chip.id)}
                         style={{
                           border: active ? "1.5px solid #e58c2c" : "1px solid #e0ddd9",
                           background: active ? "#fff7ed" : "#fff",
                           color: active ? "#c2410c" : "#6a6764",
                           borderRadius: "999px",
-                          padding: "0.3rem 0.75rem",
+                          padding: "0.28rem 0.72rem",
                           fontSize: "0.76rem",
                           fontWeight: 700,
                           cursor: "pointer",
@@ -1213,8 +1336,8 @@ export default function CassaClient({
 
                   {[
                     { id: "all", label: "Tutti i tipi" },
-                    { id: "wedding", label: `💍 Matrimoni (${eventi.filter((e) => e.tipo_evento === "wedding").length})` },
-                    { id: "eventi", label: `🎉 Privati (${eventi.filter((e) => e.tipo_evento !== "wedding").length})` },
+                    { id: "wedding", label: "💍 Matrimoni" },
+                    { id: "eventi", label: "🎉 Privati" },
                   ].map((chip) => {
                     const active = filterType === chip.id;
                     return (
@@ -1227,7 +1350,7 @@ export default function CassaClient({
                           background: active ? "#eff6ff" : "#fff",
                           color: active ? "#1d4ed8" : "#6a6764",
                           borderRadius: "999px",
-                          padding: "0.3rem 0.75rem",
+                          padding: "0.28rem 0.72rem",
                           fontSize: "0.76rem",
                           fontWeight: 700,
                           cursor: "pointer",
@@ -1248,49 +1371,32 @@ export default function CassaClient({
                       background: filterWithPayments ? "#f0fdf4" : "#fff",
                       color: filterWithPayments ? "#15803d" : "#6a6764",
                       borderRadius: "999px",
-                      padding: "0.3rem 0.75rem",
+                      padding: "0.28rem 0.72rem",
                       fontSize: "0.76rem",
                       fontWeight: 700,
                       cursor: "pointer",
                     }}
                   >
-                    💰 Solo con incassi ({eventi.filter((e) => payments.some((p) => p.quote_id === e.id && p.stato === "valido")).length})
+                    💰 Solo con incassi
                   </button>
-                </div>
 
-                {/* Riga 3: Pill carousel con evidenziazione chiara */}
-                <div style={{ display: "flex", gap: "0.5rem", overflowX: "auto", padding: "0.5rem 0 0.2rem 0" }}>
-                  {filteredEventi.length === 0 ? (
-                    <span style={{ color: "#94a3b8", fontSize: "0.85rem", padding: "0.4rem 0" }}>
-                      Nessun evento trovato con i filtri attuali.
-                    </span>
-                  ) : (
-                    filteredEventi.map((ev) => {
-                      const active = selectedEvent?.id === ev.id;
-                      return (
-                        <button
-                          key={ev.id}
-                          type="button"
-                          onClick={() => selectEvento(ev.id)}
-                          style={{
-                            whiteSpace: "nowrap",
-                            borderRadius: "999px",
-                            border: active ? "2px solid #e58c2c" : "1px solid #e0ddd9",
-                            background: active ? "#fff7ed" : "#fff",
-                            color: active ? "#c2410c" : "#514d48",
-                            fontWeight: active ? 800 : 600,
-                            fontSize: "0.82rem",
-                            padding: "0.45rem 0.85rem",
-                            cursor: "pointer",
-                            boxShadow: active ? "0 2px 8px rgba(229,140,44,0.25)" : "none",
-                          }}
-                        >
-                          {active ? "✓ " : ""}
-                          {ev.is_demo ? "🎭 DEMO · " : ev.tipo_evento === "wedding" ? "💍 " : "🎉 "}
-                          {ev.sposi} · {formatDate(ev.data_evento)}
-                        </button>
-                      );
-                    })
+                  {demoCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowDemoEvents((v) => !v)}
+                      style={{
+                        border: showDemoEvents ? "1.5px solid #d97706" : "1px solid #e0ddd9",
+                        background: showDemoEvents ? "#fffbeb" : "#fff",
+                        color: showDemoEvents ? "#92400e" : "#78716c",
+                        borderRadius: "999px",
+                        padding: "0.28rem 0.72rem",
+                        fontSize: "0.76rem",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      🎭 Includi Demo ({demoCount})
+                    </button>
                   )}
                 </div>
               </div>
