@@ -319,12 +319,12 @@ function resolveMusica(answers: Record<string, any>) {
     ingressoSala: str(answers.brano_ingresso_pranzo_cena) || "Da definire",
     torta: str(answers.brano_ingresso_torta || answers.cake_cutting) || "Da definire",
     primoBallo: str(answers.canzone_primo_ballo || answers.first_dance) || "Da definire",
-    preferenzeGenerali: str(answers.music_preferences || answers.music_preference || answers.dj) || "",
+    preferenzeGenerali: str(answers.music_preferences || answers.music_preference || answers.musica_momento || answers.dj) || "",
   };
 }
 
 function resolvePalette(answers: Record<string, any>): { nome: string; colori: string[] } {
-  const raw = answers.palette_colors ?? answers.colori ?? answers.color_palette ?? answers.palette;
+  const raw = answers.palette_colors ?? answers.palette_colori ?? answers.colori ?? answers.color_palette ?? answers.palette;
   let colori: string[] = [];
   let textName = String(answers.palette_name || answers.nome_palette || "").trim();
 
@@ -437,7 +437,7 @@ export function buildPlannerEvents(params: {
       ...toStringArray(answers.rito_religioso),
       ...toStringArray(answers.rito_civile),
       ...toStringArray(answers.rito_simbolico),
-      String(answers.ceremony_type || "").trim(),
+      String(answers.rito_cerimonia || answers.ceremony_type || "").trim(),
     ]);
 
     const vendorGuests = (seatingRaw?.guests || [])
@@ -503,7 +503,7 @@ export function buildPlannerEvents(params: {
       serviziContratto: Array.isArray(q.servizi) ? q.servizi : [],
       paletteNome: palette.nome,
       paletteColori: palette.colori,
-      stile: String(answers.Stile_evento || answers.style || "").trim(),
+      stile: String(answers.Stile_evento || answers.stile_evento || answers.style || "").trim(),
       ritoSintesi: ritoParts.join(" · ") || "Da definire",
       musica: resolveMusica(answers),
       cronoprogramma: customCrono || defaultTimeline(turnoCode),
@@ -517,7 +517,7 @@ export function buildPlannerEvents(params: {
       notePlanner: noteSaved
         ? { note: noteSaved.note || "", author: noteSaved.author || "Regia Planner", updatedAt: noteSaved.updatedAt || "" }
         : { note: "", author: "", updatedAt: "" },
-      allergieNote: String(answers.dietary_notes || "").trim(),
+      allergieNote: String(answers.dietary_notes || answers.note_intolleranze || "").trim(),
     });
   }
 
@@ -572,7 +572,7 @@ export function buildPreFirmaPrefs(params: {
       tipoEvento: "Matrimonio / Diary",
       dataIndicativa: String(answers.la_nostra_data_perfetta || "").slice(0, 10),
       ospiti: null,
-      stile: String(answers.Stile_evento || answers.style || "").trim(),
+      stile: String(answers.Stile_evento || answers.stile_evento || answers.style || "").trim(),
       spazi,
       serviziInteresse: servizi,
       note: String(answers.Note_che_ci_rappresentano || answers.general_notes || answers.notes || "").trim(),

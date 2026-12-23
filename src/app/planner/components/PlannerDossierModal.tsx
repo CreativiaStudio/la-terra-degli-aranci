@@ -510,12 +510,59 @@ export default function PlannerDossierModal({
           )}
 
           {/* TAB 2: SCELTE & DIARIO COMPLETO (24 campi ufficiali) */}
-          {tab === "diario" && (
+          {tab === "diario" && (() => {
+            const officialKeys = new Set(
+              WEDDING_DIARY_SECTIONS.flatMap((s) => s.fields.map((f) => f.name))
+            );
+            const EXTRA_LABELS: Record<string, string> = {
+              stile_evento: "Stile dell'evento",
+              palette_colori: "Palette cromatica",
+              palette: "Palette cromatica",
+              rito_cerimonia: "Rito / Cerimonia",
+              ceremony_type: "Tipo di cerimonia",
+              musica_momento: "Musica & Atmosfera",
+              music_preferences: "Preferenze musicali",
+              note_intolleranze: "Esigenze alimentari",
+              dietary_notes: "Esigenze alimentari",
+              preferred_spaces: "Ambienti preferiti",
+              general_notes: "Note generali",
+              notes: "Note",
+            };
+            const extraEntries = Object.entries(event.diaryAnswers || {}).filter(
+              ([k, v]) => !officialKeys.has(k) && k !== "seating_plan" && k !== "cronoprogramma" && formatDiaryValue(v)
+            );
+            return (
             <>
               <div style={{ fontSize: "0.84rem", color: "#57534e" }}>
-                Sintesi integrale delle scelte espresse dalla coppia / dal cliente (24 campi ufficiali del Diario Evento).
+                Sintesi integrale delle scelte espresse dalla coppia / dal cliente (24 campi ufficiali del Diario Evento + preferenze rapide).
                 Le voci non ancora scelte compaiono come <em>Da definire</em>.
               </div>
+
+              {extraEntries.length > 0 && (
+                <div style={cardBox}>
+                  <span style={sectionLabel}>Preferenze &amp; Scelte Salvate (Riepilogo Rapido)</span>
+                  <div className="tda-planner-dossier-grid">
+                    {extraEntries.map(([key, val]) => (
+                      <div
+                        key={key}
+                        style={{
+                          background: "#faf5ff",
+                          border: "1px solid #ddd6fe",
+                          borderRadius: "10px",
+                          padding: "0.65rem 0.8rem",
+                        }}
+                      >
+                        <div style={{ fontSize: "0.72rem", fontWeight: 700, color: "#6d28d9", marginBottom: "0.2rem" }}>
+                          {EXTRA_LABELS[key] || key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
+                        </div>
+                        <div style={{ fontSize: "0.85rem", fontWeight: 700, color: "#1e1b18" }}>
+                          {formatDiaryValue(val)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div style={{ display: "grid", gap: "0.9rem" }}>
                 {WEDDING_DIARY_SECTIONS.map((section) => {
@@ -579,7 +626,8 @@ export default function PlannerDossierModal({
                 </div>
               )}
             </>
-          )}
+            );
+          })()}
 
           {/* TAB 3: OSPITI, TAVOLI & CUCINA */}
           {tab === "tavoli" && (
