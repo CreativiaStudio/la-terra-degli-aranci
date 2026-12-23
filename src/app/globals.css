@@ -846,3 +846,154 @@ input:read-only {
   }
 }
 
+/* ============================================================================
+   Wedding & Event Planner — Regia Fluida, Card Cliccabili & Dossier 360°
+   ============================================================================ */
+
+.tda-planner-header {
+  background: #ffffff;
+  border-bottom: 1px solid #e7e2d9;
+  padding: 0.9rem 1.6rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.85rem 1.2rem;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+}
+
+.tda-planner-main {
+  flex: 1;
+  padding: 1.5rem 1.6rem 2.5rem;
+  max-width: 1440px;
+  margin: 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.tda-planner-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1.25rem;
+}
+
+.tda-planner-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
+  gap: 1.05rem;
+  align-items: stretch;
+}
+
+.tda-planner-card {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  width: 100%;
+  box-sizing: border-box;
+  background: #ffffff;
+  border: 1px solid #e7e2d9;
+  border-radius: 18px;
+  padding: 1.15rem 1.2rem;
+  cursor: pointer;
+  font-family: inherit;
+  color: inherit;
+  box-shadow: 0 4px 14px rgba(30, 27, 24, 0.04);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.tda-planner-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px rgba(30, 27, 24, 0.09);
+  border-color: #c4b5fd;
+}
+
+.tda-planner-card:focus-visible {
+  outline: 2px solid #7c3aed;
+  outline-offset: 2px;
+}
+
+.tda-planner-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(24, 21, 18, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+
+.tda-planner-modal-sheet {
+  background: #fcfbf9;
+  width: min(100%, 1040px);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-shadow: -18px 0 48px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+}
+
+.tda-planner-dossier-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 0.9rem;
+}
+
+@media (max-width: 1023px) {
+  .tda-planner-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tda-planner-main {
+    padding: 1.15rem 1rem 2rem;
+  }
+  .tda-planner-header {
+    padding: 0.85rem 1rem;
+  }
+}
+
+@media (max-width: 599px) {
+  .tda-planner-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.7rem;
+  }
+  .tda-planner-hide-sm {
+    display: none !important;
+  }
+}
+
+@media print {
+  .tda-planner-header,
+  .tda-planner-footer,
+  .tda-planner-no-print {
+    display: none !important;
+  }
+  .tda-planner-main {
+    padding: 0 !important;
+    max-width: none !important;
+  }
+  .tda-planner-modal-backdrop {
+    position: static !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    display: block !important;
+  }
+  .tda-planner-modal-sheet {
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .tda-planner-modal-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+  }
+}
+
+

@@ -34,7 +34,7 @@ export default function CopyLinkButton({ link }: { link: string }) {
           boxShadow: "0 4px 12px rgba(229, 140, 44, 0.3)"
         }}
       >
-        {copied ? "Copaito! ✓" : "📋 Copia Link Contratto"}
+        {copied ? "Copiato! ✓" : "📋 Copia Link Contratto"}
       </button>
     </div>
   );

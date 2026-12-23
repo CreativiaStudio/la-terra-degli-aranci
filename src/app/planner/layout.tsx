@@ -33,91 +33,80 @@ export default function PlannerLayout({
         flexDirection: "column",
       }}
     >
-      {/* Top Header Planner */}
-      <header
-        style={{
-          background: "#ffffff",
-          borderBottom: "1px solid #e7e2d9",
-          padding: "1.1rem 2.2rem",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          position: "sticky",
-          top: 0,
-          zIndex: 50,
-          boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "1.2rem" }}>
+      {/* Top Header Planner (fluido su desktop, tablet e mobile) */}
+      <header className="tda-planner-header">
+        <div style={{ display: "flex", alignItems: "center", gap: "0.95rem", minWidth: 0 }}>
           <img
             src="/tda-simbolo.png"
             alt="La Terra degli Aranci"
-            style={{ height: "46px", width: "auto", objectFit: "contain" }}
+            style={{ height: "42px", width: "auto", objectFit: "contain", flexShrink: 0 }}
           />
-          <div>
+          <div style={{ minWidth: 0 }}>
             <div
               style={{
-                fontSize: "0.72rem",
+                fontSize: "0.68rem",
                 textTransform: "uppercase",
-                letterSpacing: "2px",
-                color: "#8b5cf6",
-                fontWeight: 700,
+                letterSpacing: "1.8px",
+                color: "#7c3aed",
+                fontWeight: 800,
               }}
             >
-              REGIA EVENTI & SUBENTRO -6 MESI
+              Regia Eventi &amp; Dossier 360°
             </div>
             <h1
               style={{
-                fontSize: "1.25rem",
+                fontSize: "1.18rem",
                 margin: 0,
                 color: "#1e1b18",
                 fontFamily: "Georgia, 'Playfair Display', serif",
                 fontWeight: 600,
+                lineHeight: 1.2,
               }}
             >
-              Wedding & Event Planner TDA
+              Wedding &amp; Event Planner TDA
             </h1>
           </div>
         </div>
 
-        {/* Info Planner & Logout */}
-        <div style={{ display: "flex", alignItems: "center", gap: "1.2rem" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
           <div
+            className="tda-planner-hide-sm"
             style={{
-              display: "flex",
+              display: "inline-flex",
               alignItems: "center",
-              gap: "0.5rem",
+              gap: "0.4rem",
               background: "#f3e8ff",
               border: "1px solid #d8b4fe",
               color: "#6b21a8",
-              padding: "0.4rem 0.9rem",
-              borderRadius: "20px",
-              fontSize: "0.82rem",
-              fontWeight: 600,
+              padding: "0.38rem 0.8rem",
+              borderRadius: "999px",
+              fontSize: "0.78rem",
+              fontWeight: 700,
+              whiteSpace: "nowrap",
             }}
           >
-            <span>💍</span>
-            <span>Finestra Operativa -6 Mesi Attiva</span>
+            <span>🛡️</span>
+            <span>Vista Operativa · Zero Prezzi</span>
           </div>
 
           <div
+            className="tda-planner-hide-sm"
             style={{
-              display: "flex",
+              display: "inline-flex",
               alignItems: "center",
-              gap: "0.6rem",
+              gap: "0.5rem",
               background: "#f5f2eb",
-              padding: "0.35rem 0.9rem",
-              borderRadius: "20px",
-              fontSize: "0.84rem",
+              border: "1px solid #e7e2d9",
+              padding: "0.35rem 0.8rem",
+              borderRadius: "999px",
+              fontSize: "0.78rem",
               color: "#44403c",
+              whiteSpace: "nowrap",
             }}
           >
-            <span style={{ fontSize: "1rem" }}>👩‍💼</span>
+            <span>👩‍💼</span>
             <span>
-              <strong>Ilaria Pellegrino</strong> · Wedding Planner
-            </span>
-            <span style={{ fontSize: "0.74rem", color: "#78716c", borderLeft: "1px solid #d6d3d1", paddingLeft: "0.55rem" }}>
-              Coord. struttura: Rosaria (Wedding Coordinator)
+              <strong>Regia Planner</strong> · Coord. Rosaria
             </span>
           </div>
 
@@ -126,16 +115,17 @@ export default function PlannerLayout({
             onClick={handleLogout}
             disabled={loggingOut}
             style={{
-              minHeight: "44px",
-              padding: "0 1.1rem",
+              minHeight: "40px",
+              padding: "0 1rem",
               borderRadius: "10px",
               border: "1px solid #d6cebf",
               background: "#ffffff",
               color: "#57534e",
-              fontSize: "0.85rem",
-              fontWeight: 600,
+              fontSize: "0.84rem",
+              fontWeight: 700,
               cursor: "pointer",
-              transition: "all 0.2s",
+              whiteSpace: "nowrap",
+              fontFamily: "inherit",
             }}
           >
             {loggingOut ? "Disconnessione..." : "Esci ⏻"}
@@ -144,21 +134,22 @@ export default function PlannerLayout({
       </header>
 
       {/* Main Content */}
-      <main style={{ flex: 1, padding: "2rem", maxWidth: "1400px", margin: "0 auto", width: "100%", boxSizing: "border-box" }}>
+      <main className="tda-planner-main">
         {children}
       </main>
 
       <footer
+        className="tda-planner-footer"
         style={{
           textAlign: "center",
-          padding: "1.2rem",
+          padding: "1.1rem",
           color: "#a8a29e",
-          fontSize: "0.8rem",
+          fontSize: "0.78rem",
           borderTop: "1px solid #eae5db",
           background: "#ffffff",
         }}
       >
-        La Terra degli Aranci • Dashboard Operativa Wedding & Event Planner • Vomero, Napoli
+        La Terra degli Aranci • Dashboard Operativa Wedding &amp; Event Planner • Vomero, Napoli
       </footer>
     </div>
   );

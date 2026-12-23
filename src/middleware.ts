@@ -183,6 +183,9 @@ export async function middleware(req: NextRequest) {
     if (currentRole === 'planner' || currentRole === 'admin') {
       const requestHeaders = new Headers(req.headers);
       requestHeaders.set('x-user-role', currentRole);
+      if (currentRole === 'planner') {
+        requestHeaders.set('x-financial-data-access', 'blocked');
+      }
       return NextResponse.next({ request: { headers: requestHeaders } });
     }
 
