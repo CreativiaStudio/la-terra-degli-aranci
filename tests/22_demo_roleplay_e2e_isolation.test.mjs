@@ -1030,9 +1030,13 @@ test("5. Regressione completa sui 9 rilievi Critic: R2 hydrate demo preservation
     assert.ok(clientDocsSrc.includes('"convertito"'), "ClientDocuments deve supportare status convertito in Fase 2");
     assert.ok(clientDocsSrc.includes('"lead_visita"'), "ClientDocuments deve gestire Fase 1 pre-preventivo");
     const cassaClientSrc = fs.readFileSync(path.join(projectRoot, "src/app/admin/cassa/CassaClient.tsx"), "utf8");
+    const cassaTotalsSrc = fs.readFileSync(path.join(projectRoot, "src/lib/cassaTotals.ts"), "utf8");
     assert.ok(
-      /validOfficialPayments\s*=\s*payments\.filter\(\(p\)\s*=>\s*!p\.is_demo/.test(cassaClientSrc),
-      "CassaClient Rendicontazione Globale Ufficiale deve escludere !p.is_demo"
+      /computeCassaGlobalBreakdown\(eventi,\s*payments\)/.test(cassaClientSrc) &&
+        /<CompanySplitDashboard\s+scope="globale"/.test(cassaClientSrc) &&
+        /!ev\?\.is_demo/.test(cassaTotalsSrc) &&
+        /!p\.is_demo/.test(cassaTotalsSrc),
+      "CassaClient Rendicontazione Globale Ufficiale deve escludere !ev.is_demo e !p.is_demo tramite computeCassaGlobalBreakdown"
     );
 
     const convertiSrc = fs.readFileSync(

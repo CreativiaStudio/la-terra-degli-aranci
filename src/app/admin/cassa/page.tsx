@@ -192,7 +192,18 @@ export default async function CassaPage({
       in_ritardo: r.in_ritardo,
     }));
 
-    const items = buildEventItems(q, String(q.id || ""));
+    const latestConfirmedWithItems = [...confirmedChanges]
+      .filter((c) => Array.isArray(c?.items_after) && c.items_after.length > 0)
+      .sort((a, b) => {
+        const ta = new Date(a?.confirmed_at || a?.created_at || "").getTime() || 0;
+        const tb = new Date(b?.confirmed_at || b?.created_at || "").getTime() || 0;
+        return ta - tb;
+      })
+      .at(-1);
+    const effectiveQuoteForItems = latestConfirmedWithItems
+      ? { ...q, items: latestConfirmedWithItems.items_after }
+      : q;
+    const items = buildEventItems(effectiveQuoteForItems, String(q.id || ""));
 
     const extra_quote = eq
       ? {

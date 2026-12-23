@@ -93,3 +93,19 @@ test("4. Vetrina Servizi flottante ('I Vostri Desideri'), zero 'carrello', notif
   assert.equal(clienti.includes("Rimuovi Dati Demo"), false);
 });
 
+test("5. Cassa Ripartizione Societaria chiara con CompanySplitDashboard, split visivo e Brand Vault", () => {
+  const cassa = read("src/app/admin/cassa/CassaClient.tsx");
+  assert.match(cassa, /import CompanySplitDashboard from "\.\/components\/CompanySplitDashboard"/);
+  assert.match(cassa, /<CompanySplitDashboard\s+scope="evento"/);
+  assert.match(cassa, /<CompanySplitDashboard\s+scope="globale"/);
+
+  const split = read("src/app/admin/cassa/components/CompanySplitDashboard.tsx");
+  const banned = /\b(banquetting|tenuta|celiachia|celiaco|revoca opzione|revoca contratto)\b/i;
+  assert.doesNotMatch(split, banned, "CompanySplitDashboard viola il Brand Vault");
+  assert.match(split, /Santo Stefano S\.r\.l\./);
+  assert.match(split, /Iovino Banqueting S\.r\.l\./);
+  assert.match(split, /tda-cassa-ratio-bar/);
+  assert.match(split, /tda-cassa-company-grid/);
+  assert.match(split, /Nessun giroconto inter-societario dovuto al momento/);
+});
+

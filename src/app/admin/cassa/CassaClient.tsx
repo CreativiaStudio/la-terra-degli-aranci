@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { formatEuro } from "@/lib/contractPayments";
 import { computeCassaGlobalBreakdown } from "@/lib/cassaTotals";
 import { recordPaymentAction } from "./paymentActions";
+import CompanySplitDashboard from "./components/CompanySplitDashboard";
 
 /* ------------------------------------------------------------------ */
 /* Tipi condivisi con il Server Component                              */
@@ -1395,186 +1396,19 @@ export default function CassaClient({
                 </div>
               </div>
 
-              {/* INDICATORE ECONOMICO UFFICIALE CONTRATTUALE EVENTO */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem" }}>
-                <div style={{ ...cardStyle, borderLeft: "6px solid #2563eb", background: "#f8fafc" }}>
-                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#2563eb" }}>
-                    🏛️ CONTABILITÀ CONTRATTUALE UFFICIALE (FATTURATA)
-                  </span>
-                  <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
-                    {formatEuro(ripartizioneEvento.totOffSp / 100)}
-                  </div>
-                  <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
-                    <div>
-                      <small style={{ color: "#64748b", display: "block" }}>Incassato Ufficiale</small>
-                      <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.totOffInc / 100)}</strong>
-                    </div>
-                    <div>
-                      <small style={{ color: "#64748b", display: "block" }}>Residuo Ufficiale</small>
-                      <strong style={{ color: ripartizioneEvento.totOffRes > 0 ? "#2563eb" : "#16a34a" }}>
-                        {formatEuro(ripartizioneEvento.totOffRes / 100)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* CARD DETTAGLIATE DI RIPARTIZIONE SOCIETARIA UFFICIALE (SANTO STEFANO S.R.L. vs IOVINO BANQUETING S.R.L.) */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "1.5rem" }}>
-                {/* SANTO STEFANO S.R.L. */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #ea580c" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.75rem" }}>
-                    <div>
-                      <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#c2410c" }}>
-                        STRUTTURA & VILLA (IVA 22%)
-                      </span>
-                      <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Santo Stefano S.r.l.
-                      </h3>
-                    </div>
-                    <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#c2410c" }}>
-                      {formatEuro(ripartizioneEvento.ssOffSp / 100)}
-                    </span>
-                  </div>
-
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
-                      <span>🏛️ Quota Ufficiale (Fitto & Servizi Fatturati)</span>
-                      <span>{formatEuro(ripartizioneEvento.ssOffSp / 100)}</span>
-                    </div>
-                    <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.ssOffInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Residuo Ufficiale:</span>{" "}
-                        <strong style={{ color: ripartizioneEvento.ssOffRes > 0 ? "#2563eb" : "#16a34a" }}>
-                          {formatEuro(ripartizioneEvento.ssOffRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* IOVINO BANQUETING S.R.L. */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #16a34a" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.75rem" }}>
-                    <div>
-                      <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#15803d" }}>
-                        SOMMINISTRAZIONE (IVA 10%)
-                      </span>
-                      <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Iovino Banqueting S.r.l.
-                      </h3>
-                    </div>
-                    <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#15803d" }}>
-                      {formatEuro(ripartizioneEvento.iovOffSp / 100)}
-                    </span>
-                  </div>
-
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
-                      <span>🏛️ Quota Ufficiale (Ristorazione & Somministrazione)</span>
-                      <span>{formatEuro(ripartizioneEvento.iovOffSp / 100)}</span>
-                    </div>
-                    <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneEvento.iovOffInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Residuo Ufficiale:</span>{" "}
-                        <strong style={{ color: ripartizioneEvento.iovOffRes > 0 ? "#2563eb" : "#16a34a" }}>
-                          {formatEuro(ripartizioneEvento.iovOffRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* CONGUAGLIO INTER-SOCIETARIO UFFICIALE */}
-              <div style={{ ...cardStyle, background: "linear-gradient(135deg, #1e1b18 0%, #3a342e 100%)", color: "#fff", border: "none" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
-                  <div>
-                    <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 800 }}>
-                      CONGUAGLIO INTER-SOCIETARIO UFFICIALE · QUESTO EVENTO
-                    </span>
-                    <h3 style={{ margin: "0.3rem 0 0.25rem 0", fontSize: "1.25rem", color: "#fff" }}>
-                      Allineamento Contabile tra Santo Stefano S.r.l. e Iovino Banqueting S.r.l.
-                    </h3>
-                    <small style={{ color: "#cbd5e1" }}>
-                      {ripartizioneEvento.conguaglioUfficiale
-                        ? `${COMPANY_LABELS[ripartizioneEvento.conguaglioUfficiale.da]} → ${COMPANY_LABELS[ripartizioneEvento.conguaglioUfficiale.a]} · Bonifico inter-societario dovuto`
-                        : "Incassi ufficiali perfettamente allineati alle spettanze contrattuali"}
-                    </small>
-                  </div>
-                  <div style={{ textAlign: "right" }}>
-                    <span style={{ fontSize: "0.72rem", color: "#a59d93", textTransform: "uppercase", display: "block" }}>Bonifico Ufficiale a Saldo</span>
-                    <span style={{ fontSize: "1.8rem", fontWeight: 800, color: "#e58c2c" }}>
-                      {ripartizioneEvento.conguaglioUfficiale ? formatEuro(ripartizioneEvento.conguaglioUfficiale.importo_cents / 100) : formatEuro(0)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Rendicontazione di Chiusura Cassa Ufficiale */}
-              {(() => {
-                const eventPayments = payments.filter((p) => p.quote_id === selectedEvent.id && p.stato === "valido" && isOfficialPayment(p));
-                const ssOfficial = eventPayments
-                  .filter((p) => p.incassato_da === "santo_stefano")
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const iovinoOfficial = eventPayments
-                  .filter((p) => p.incassato_da === "iovino")
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const totalOff = ssOfficial + iovinoOfficial;
-
-                return (
-                  <div style={{ ...cardStyle, border: "1.5px solid #d4c8b8", background: "#fdfbf7" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
-                      <div>
-                        <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1.5px", fontWeight: 800, color: "#8a847c" }}>
-                          RENDICONTAZIONE DI CHIUSURA CASSA UFFICIALE
-                        </span>
-                        <h3 style={{ margin: "0.2rem 0 0 0", color: "#1e1b18", fontSize: "1.2rem" }}>
-                          🎯 Totalizzatori Ufficiali Evento
-                        </h3>
-                      </div>
-                      <div style={{ textAlign: "right" }}>
-                        <span style={{ fontSize: "0.75rem", color: "#8a847c", textTransform: "uppercase", fontWeight: 700 }}>Totale Incassato Ufficiale</span>
-                        <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#1e1b18" }}>{formatEuro(totalOff / 100)}</div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#2563eb" }}>
-                          1. Quota Ufficiale Santo Stefano S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Fattura Location (IVA 22%)
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(ssOfficial / 100)}
-                        </div>
-                      </div>
-
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#15803d" }}>
-                          2. Quota Ufficiale Iovino Banqueting S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Fattura Banqueting (IVA 10%)
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(iovinoOfficial / 100)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+              {/* QUADRO ESECUTIVO + SPLIT SOCIETARIO VISIVO (SANTO STEFANO vs IOVINO) */}
+              <CompanySplitDashboard
+                scope="evento"
+                ssSpCents={ripartizioneEvento.ssOffSp}
+                iovSpCents={ripartizioneEvento.iovOffSp}
+                totSpCents={ripartizioneEvento.totOffSp}
+                ssIncCents={ripartizioneEvento.ssOffInc}
+                iovIncCents={ripartizioneEvento.iovOffInc}
+                totIncCents={ripartizioneEvento.totOffInc}
+                ssResCents={ripartizioneEvento.ssOffRes}
+                iovResCents={ripartizioneEvento.iovOffRes}
+                totResCents={ripartizioneEvento.totOffRes}
+              />
 
               {/* Tabella analitica servizi */}
               <div style={{ ...cardStyle, padding: "1.4rem 1.5rem" }}>
@@ -1588,8 +1422,8 @@ export default function CassaClient({
                       <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Prezzo Unit.</th>
                       <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Totale Lordo</th>
                       <th style={{ padding: "0.7rem 0.6rem" }}>Regola Ripartizione</th>
-                      <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spettanza Santo Stefano S.r.l.</th>
-                      <th style={{ padding: "0.7rem 0.6rem", textAlign: "right" }}>Spettanza Iovino Banqueting S.r.l.</th>
+                      <th style={{ padding: "0.7rem 0.7rem", textAlign: "right", background: "#fff7ed", color: "#c2410c", borderRadius: "6px 0 0 0" }}>Spettanza Santo Stefano S.r.l.</th>
+                      <th style={{ padding: "0.7rem 0.7rem", textAlign: "right", background: "#f0fdf4", color: "#15803d", borderRadius: "0 6px 0 0" }}>Spettanza Iovino Banqueting S.r.l.</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1624,8 +1458,8 @@ export default function CassaClient({
                                 {splitBadgeLabel(it.splitKey, it.splitLabel)}
                               </span>
                             </td>
-                            <td style={{ padding: "0.7rem 0.6rem", textAlign: "right", fontWeight: 700, color: "#c2410c", whiteSpace: "nowrap" }}>{formatEuro(it.spettanza_ss_cents / 100)}</td>
-                            <td style={{ padding: "0.7rem 0.6rem", textAlign: "right", fontWeight: 700, color: "#15803d", whiteSpace: "nowrap" }}>{formatEuro(it.spettanza_iovino_cents / 100)}</td>
+                            <td style={{ padding: "0.7rem 0.7rem", textAlign: "right", fontWeight: 700, color: "#c2410c", background: "#fffaf5", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{formatEuro(it.spettanza_ss_cents / 100)}</td>
+                            <td style={{ padding: "0.7rem 0.7rem", textAlign: "right", fontWeight: 700, color: "#15803d", background: "#f7fdf9", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{formatEuro(it.spettanza_iovino_cents / 100)}</td>
                           </tr>
                         );
                       })
@@ -1655,9 +1489,13 @@ export default function CassaClient({
                             <strong style={{ fontSize: "0.86rem", color: "#1e1b18" }}>{it.descrizione} (×{it.quantita})</strong>
                             <strong style={{ fontSize: "0.9rem", color: "#1e1b18", whiteSpace: "nowrap" }}>{formatEuro(it.totale_cents / 100)}</strong>
                           </div>
-                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.76rem", color: "#64748b", flexWrap: "wrap", gap: "0.35rem" }}>
-                            <span>SS: <strong style={{ color: "#c2410c" }}>{formatEuro(it.spettanza_ss_cents / 100)}</strong></span>
-                            <span>Iovino: <strong style={{ color: "#15803d" }}>{formatEuro(it.spettanza_iovino_cents / 100)}</strong></span>
+                          <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.76rem", flexWrap: "wrap", gap: "0.4rem" }}>
+                            <span style={{ padding: "0.2rem 0.55rem", borderRadius: "999px", background: "#fff7ed", border: "1px solid #fed7aa", color: "#9a3412", fontWeight: 700 }}>
+                              SS: <strong style={{ color: "#c2410c" }}>{formatEuro(it.spettanza_ss_cents / 100)}</strong>
+                            </span>
+                            <span style={{ padding: "0.2rem 0.55rem", borderRadius: "999px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", fontWeight: 700 }}>
+                              Iovino: <strong style={{ color: "#15803d" }}>{formatEuro(it.spettanza_iovino_cents / 100)}</strong>
+                            </span>
                           </div>
                         </div>
                       ))}
@@ -1733,186 +1571,19 @@ export default function CassaClient({
 
           {societaView === "globale" && ripartizioneGlobale && (
             <>
-              {/* INDICATORE ECONOMICO UFFICIALE AZIENDALE */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "1rem" }}>
-                <div style={{ ...cardStyle, borderLeft: "6px solid #2563eb", background: "#f8fafc" }}>
-                  <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#2563eb" }}>
-                    🏛️ TOTALE UFFICIALE AZIENDALE (CONTRATTI FATTURATI)
-                  </span>
-                  <div style={{ fontSize: "1.45rem", fontWeight: 800, color: "#1e293b", margin: "0.3rem 0 0.8rem" }}>
-                    {formatEuro(ripartizioneGlobale.totOffSp / 100)}
-                  </div>
-                  <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.85rem" }}>
-                    <div>
-                      <small style={{ color: "#64748b", display: "block" }}>Incassato Ufficiale</small>
-                      <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.totOffInc / 100)}</strong>
-                    </div>
-                    <div>
-                      <small style={{ color: "#64748b", display: "block" }}>Residuo Ufficiale</small>
-                      <strong style={{ color: ripartizioneGlobale.totOffRes > 0 ? "#2563eb" : "#16a34a" }}>
-                        {formatEuro(ripartizioneGlobale.totOffRes / 100)}
-                      </strong>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* CARD DETTAGLIATE GLOBALI UFFICIALI (SANTO STEFANO S.R.L. vs IOVINO BANQUETING S.R.L.) */}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 300px), 1fr))", gap: "1.5rem" }}>
-                {/* SANTO STEFANO S.R.L. */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #ea580c" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.75rem" }}>
-                    <div>
-                      <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#c2410c" }}>
-                        QUOTA STRUTTURA & VILLA (IVA 22%)
-                      </span>
-                      <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Santo Stefano S.r.l.
-                      </h3>
-                    </div>
-                    <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#c2410c" }}>
-                      {formatEuro(ripartizioneGlobale.ssOffSp / 100)}
-                    </span>
-                  </div>
-
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
-                      <span>🏛️ Quota Ufficiale Complessiva</span>
-                      <span>{formatEuro(ripartizioneGlobale.ssOffSp / 100)}</span>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.ssOffInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Residuo Ufficiale:</span>{" "}
-                        <strong style={{ color: ripartizioneGlobale.ssOffRes > 0 ? "#2563eb" : "#16a34a" }}>
-                          {formatEuro(ripartizioneGlobale.ssOffRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* IOVINO BANQUETING S.R.L. */}
-                <div style={{ ...cardStyle, borderLeft: "6px solid #16a34a" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "0.75rem" }}>
-                    <div>
-                      <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1px", fontWeight: 800, color: "#15803d" }}>
-                        QUOTA SOMMINISTRAZIONE (IVA 10%)
-                      </span>
-                      <h3 style={{ margin: "0.2rem 0", color: "#1e1b18", fontSize: "1.3rem" }}>
-                        Iovino Banqueting S.r.l.
-                      </h3>
-                    </div>
-                    <span style={{ fontSize: "1.2rem", fontWeight: 800, color: "#15803d" }}>
-                      {formatEuro(ripartizioneGlobale.iovOffSp / 100)}
-                    </span>
-                  </div>
-
-                  <div style={{ padding: "0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem", fontWeight: 700, color: "#2563eb", marginBottom: "0.4rem" }}>
-                      <span>🏛️ Quota Ufficiale Complessiva</span>
-                      <span>{formatEuro(ripartizioneGlobale.iovOffSp / 100)}</span>
-                    </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.5rem", fontSize: "0.8rem" }}>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Incassato Ufficiale:</span>{" "}
-                        <strong style={{ color: "#16a34a" }}>{formatEuro(ripartizioneGlobale.iovOffInc / 100)}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "#64748b" }}>Residuo Ufficiale:</span>{" "}
-                        <strong style={{ color: ripartizioneGlobale.iovOffRes > 0 ? "#2563eb" : "#16a34a" }}>
-                          {formatEuro(ripartizioneGlobale.iovOffRes / 100)}
-                        </strong>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* CONGUAGLIO GLOBALE UFFICIALE */}
-              <div style={{ ...cardStyle, background: "linear-gradient(135deg, #1e1b18 0%, #3a342e 100%)", color: "#fff", border: "none" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem" }}>
-                  <div>
-                    <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 800 }}>
-                      CONGUAGLIO INTER-SOCIETARIO UFFICIALE CONSOLIDATO
-                    </span>
-                    <h3 style={{ margin: "0.3rem 0 0.25rem 0", fontSize: "1.35rem", color: "#fff" }}>
-                      Compensazione Contrattuale tra Santo Stefano S.r.l. e Iovino Banqueting S.r.l.
-                    </h3>
-                    <small style={{ color: "#cbd5e1" }}>
-                      {ripartizioneGlobale.conguaglioUfficiale
-                        ? `${COMPANY_LABELS[ripartizioneGlobale.conguaglioUfficiale.da]} → ${COMPANY_LABELS[ripartizioneGlobale.conguaglioUfficiale.a]} · Bonifico inter-societario dovuto`
-                        : "Incassi ufficiali perfettamente allineati alle spettanze"}
-                    </small>
-                  </div>
-                  <div style={{ textAlign: "right" }}>
-                    <span style={{ fontSize: "0.72rem", color: "#a59d93", textTransform: "uppercase", display: "block" }}>Bonifico Ufficiale Globale</span>
-                    <span style={{ fontSize: "1.9rem", fontWeight: 800, color: "#e58c2c" }}>
-                      {ripartizioneGlobale.conguaglioUfficiale ? formatEuro(ripartizioneGlobale.conguaglioUfficiale.importo_cents / 100) : formatEuro(0)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Rendicontazione Globale Ufficiale */}
-              {(() => {
-                const validOfficialPayments = payments.filter((p) => !p.is_demo && p.stato === "valido" && isOfficialPayment(p));
-                const ssOfficial = validOfficialPayments
-                  .filter((p) => p.incassato_da === "santo_stefano")
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const iovinoOfficial = validOfficialPayments
-                  .filter((p) => p.incassato_da === "iovino")
-                  .reduce((sum, p) => sum + p.importo_cents, 0);
-                const totalOff = ssOfficial + iovinoOfficial;
-
-                return (
-                  <div style={{ ...cardStyle, border: "1.5px solid #d4c8b8", background: "#fdfbf7" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem", flexWrap: "wrap", gap: "0.5rem" }}>
-                      <div>
-                        <span style={{ fontSize: "0.72rem", textTransform: "uppercase", letterSpacing: "1.5px", fontWeight: 800, color: "#8a847c" }}>
-                          RENDICONTAZIONE GLOBALE UFFICIALE
-                        </span>
-                        <h3 style={{ margin: "0.2rem 0 0 0", color: "#1e1b18", fontSize: "1.2rem" }}>
-                          🎯 Totalizzatori Ufficiali Consolidati
-                        </h3>
-                      </div>
-                      <div style={{ textAlign: "right" }}>
-                        <span style={{ fontSize: "0.75rem", color: "#8a847c", textTransform: "uppercase", fontWeight: 700 }}>Totale Incassi Ufficiali Validati</span>
-                        <div style={{ fontSize: "1.25rem", fontWeight: 800, color: "#1e1b18" }}>{formatEuro(totalOff / 100)}</div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "1rem" }}>
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#2563eb" }}>
-                          1. Quota Ufficiale Santo Stefano S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Fatturato Ufficiale Location (Tracciato)
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(ssOfficial / 100)}
-                        </div>
-                      </div>
-
-                      <div style={{ padding: "0.9rem", borderRadius: "10px", background: "#fff", border: "1px solid #e2e8f0" }}>
-                        <div style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "0.5px", fontWeight: 800, color: "#15803d" }}>
-                          2. Quota Ufficiale Iovino Banqueting S.r.l.
-                        </div>
-                        <div style={{ fontSize: "0.78rem", color: "#64748b", margin: "0.2rem 0 0.5rem" }}>
-                          Fatturato Ufficiale Banqueting (Tracciato)
-                        </div>
-                        <div style={{ fontSize: "1.3rem", fontWeight: 800, color: "#1e293b" }}>
-                          {formatEuro(iovinoOfficial / 100)}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+              {/* QUADRO ESECUTIVO + SPLIT SOCIETARIO CONSOLIDATO (SANTO STEFANO vs IOVINO) */}
+              <CompanySplitDashboard
+                scope="globale"
+                ssSpCents={ripartizioneGlobale.ssOffSp}
+                iovSpCents={ripartizioneGlobale.iovOffSp}
+                totSpCents={ripartizioneGlobale.totOffSp}
+                ssIncCents={ripartizioneGlobale.ssOffInc}
+                iovIncCents={ripartizioneGlobale.iovOffInc}
+                totIncCents={ripartizioneGlobale.totOffInc}
+                ssResCents={ripartizioneGlobale.ssOffRes}
+                iovResCents={ripartizioneGlobale.iovOffRes}
+                totResCents={ripartizioneGlobale.totOffRes}
+              />
 
               <div style={{ display: "flex", justifyContent: "flex-end" }}>
                 <button

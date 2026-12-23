@@ -1215,4 +1215,152 @@ input:read-only {
   }
 }
 
+/* ============================================================================
+   Cassa Unificata — Ripartizione Societaria Visiva (Santo Stefano vs Iovino)
+   ============================================================================ */
+
+.tda-cassa-split-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.tda-cassa-split-hero {
+  background: #ffffff;
+  border: 1px solid #e7e0d6;
+  border-radius: 16px;
+  padding: clamp(1rem, 2.5vw, 1.45rem);
+  box-shadow: 0 6px 20px rgba(30, 27, 24, 0.04);
+}
+
+.tda-cassa-kpi-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.tda-cassa-kpi-chip {
+  min-width: 0;
+  border: 1px solid #e5e0d8;
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.tda-cassa-kpi-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.tda-cassa-kpi-value {
+  font-size: clamp(1.18rem, 2.1vw, 1.5rem);
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.tda-cassa-ratio-bar {
+  display: flex;
+  width: 100%;
+  height: 16px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #ece7df;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.tda-cassa-ratio-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.55rem 1.25rem;
+  margin-top: 0.65rem;
+}
+
+.tda-cassa-company-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.1rem;
+  align-items: stretch;
+}
+
+.tda-cassa-company-card {
+  min-width: 0;
+  border: 2px solid #e7e0d6;
+  border-radius: 16px;
+  background: #ffffff;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 8px 24px rgba(30, 27, 24, 0.045);
+}
+
+.tda-cassa-company-head {
+  padding: 0.95rem 1.2rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.tda-cassa-company-body {
+  padding: 1rem 1.2rem 1.2rem;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.tda-cassa-metric-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px dashed #ebe5dc;
+}
+
+.tda-cassa-metric-label {
+  font-size: 0.86rem;
+  color: #57534e;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.tda-cassa-conguaglio {
+  border-radius: 16px;
+  background: linear-gradient(135deg, #1e1b18 0%, #342c24 100%);
+  color: #ffffff;
+  padding: clamp(1rem, 2.5vw, 1.4rem) clamp(1.1rem, 2.5vw, 1.6rem);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1rem;
+  box-shadow: 0 12px 28px rgba(28, 25, 23, 0.16);
+}
+
+@media (max-width: 767px) {
+  .tda-cassa-company-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 639px) {
+  .tda-cassa-kpi-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tda-cassa-conguaglio {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .tda-cassa-conguaglio > div:last-child {
+    text-align: left !important;
+  }
+}
+
 
