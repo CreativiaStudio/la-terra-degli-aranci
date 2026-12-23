@@ -82,8 +82,7 @@ export default function ClientPortalWrapper({
     setDiaryProgress((prev) => (prev === pct ? prev : pct));
   }, []);
 
-  // Il reminder del Wedding Diary è mostrato esclusivamente per i matrimoni (Wedding).
-  const showDiaryBanner = isWedding && !isHistorical && activeTab !== "diary" && diaryProgress < 80;
+  // Il reminder del Wedding Diary è definito sotto, dopo `perms`.
 
   // I servizi sono concordati, inseriti e inviati esclusivamente dalla Direzione
   // (Roberto) tramite Allegato B. Gli sposi non possono mai modificarli in autonomia
@@ -110,6 +109,13 @@ export default function ClientPortalWrapper({
     daysLeft,
   });
   const perms = currentPhase.permissions;
+  const showDiaryBanner =
+    isWedding &&
+    !isHistorical &&
+    perms.showDiary &&
+    perms.diaryEditable &&
+    activeTab !== "diary" &&
+    diaryProgress < 80;
 
   // Avviso riutilizzabile per le sezioni operative bloccate in attesa di firma.
   const lockedSectionNotice = (
@@ -406,8 +412,8 @@ export default function ClientPortalWrapper({
           );
         })()}
 
-        {/* Banner Bloccante: Area Riservata in attesa della firma digitale */}
-        {isAreaLocked && (
+        {/* Banner Bloccante unico: nascosto nella tab Documenti (già presente il box firma in ClientDocuments) e in Fase 1 */}
+        {isAreaLocked && activeTab !== "documenti" && currentPhase.phase !== 1 && (
           <div
             style={{
               background: "linear-gradient(135deg, #ffffff 0%, #fff7ed 100%)",
@@ -444,8 +450,8 @@ export default function ClientPortalWrapper({
 
             <p style={{ color: "#4a3c31", fontSize: "1rem", lineHeight: 1.65, margin: "0 0 1.5rem 0", maxWidth: "760px" }}>
               {isEng
-                ? "Welcome to La Terra degli Aranci! Your date is currently held as an option. The Wedding Diary is already active: tell us your tastes, the spaces you love and your ideas even before the visit or the signature. Only after the contract is signed will the strictly accounting and operational sections unlock (final table plan and payment schedule)."
-                : "Benvenuti a La Terra degli Aranci! La vostra data è attualmente bloccata in opzione. Il Wedding Diary è già attivo e accessibile: raccontateci i vostri gusti, gli spazi che amate e le vostre idee già prima della visita o della firma contrattuale. Solo dopo la firma si sbloccheranno le sezioni strettamente contabili e operative (disposizione definitiva dei tavoli e piano acconti)."}
+                ? "Welcome to La Terra degli Aranci! Your date is currently reserved pending contract signature and deposit. The Wedding Diary is already active: tell us your tastes, the spaces you love and your ideas even before the visit or the signature. Only after the contract is signed will the strictly accounting and operational sections unlock (final table plan and payment schedule)."
+                : "Benvenuti a La Terra degli Aranci! La vostra data è attualmente riservata in attesa di firma del contratto e acconto. Il Wedding Diary è già attivo e accessibile: raccontateci i vostri gusti, gli spazi che amate e le vostre idee già prima della visita o della firma contrattuale. Solo dopo la firma si sbloccheranno le sezioni strettamente contabili e operative (disposizione definitiva dei tavoli e piano acconti)."}
             </p>
 
             <div className="tda-sym-grid-2" style={{ display: "flex", flexWrap: "wrap", gap: "0.8rem", alignItems: "center" }}>
@@ -470,7 +476,7 @@ export default function ClientPortalWrapper({
                   : "✍️ Firma il Contratto"}
               </a>
 
-              {isWedding && (
+              {isWedding && perms.showDiary && (
                 <button
                   type="button"
                   onClick={() => setActiveTab("diary")}
@@ -806,7 +812,7 @@ export default function ClientPortalWrapper({
               >
                 🥂 {isEng ? "Upcoming Club Events" : "Eventi in Programma"}
               </button>
-              {isWedding && (
+              {isWedding && perms.showDiary && (
                 <button
                   type="button"
                   onClick={() => setActiveTab("diary")}

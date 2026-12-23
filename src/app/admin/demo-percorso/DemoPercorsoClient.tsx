@@ -8,7 +8,6 @@ import type {
 } from "@/lib/demoRolePlay";
 import {
   advanceLiveDemoPhaseAction,
-  purgeAllDemoRolePlayAction,
   seedAllDemoRolePlayAction,
 } from "./actions";
 
@@ -193,23 +192,6 @@ export default function DemoPercorsoClient({
     });
   };
 
-  const handlePurgeAll = () => {
-    setStatusBanner(null);
-    startTransition(async () => {
-      const res = await purgeAllDemoRolePlayAction();
-      if (!res.success) {
-        setStatusBanner({ kind: "err", text: res.error || "Errore pulizia dati demo." });
-        return;
-      }
-      setScenarios(res.scenarios || []);
-      const p = res.purged;
-      setStatusBanner({
-        kind: "ok",
-        text: `Pulizia completata (record reali intatti): rimossi ${p?.removedClients || 0} clienti demo, ${p?.removedQuotes || 0} preventivi/eventi, ${p?.removedAppointments || 0} appuntamenti, ${p?.removedPayments || 0} incassi.`,
-      });
-    });
-  };
-
   const handleAdvancePhase = (track: DemoLiveTrack, phase: DemoPhaseNumber) => {
     setStatusBanner(null);
     startTransition(async () => {
@@ -285,23 +267,6 @@ export default function DemoPercorsoClient({
               }}
             >
               {isPending ? "Aggiornamento..." : "✨ Inizializza / Ripristina Tutti gli Scenari (A·B·C)"}
-            </button>
-            <button
-              type="button"
-              onClick={handlePurgeAll}
-              disabled={isPending}
-              style={{
-                background: "rgba(255,255,255,0.08)",
-                color: "#fecaca",
-                border: "1px solid rgba(248, 113, 113, 0.4)",
-                borderRadius: "12px",
-                padding: "0.7rem 1rem",
-                fontWeight: 600,
-                fontSize: "0.84rem",
-                cursor: isPending ? "wait" : "pointer",
-              }}
-            >
-              🧹 Pulisci Dati Demo
             </button>
           </div>
         </div>

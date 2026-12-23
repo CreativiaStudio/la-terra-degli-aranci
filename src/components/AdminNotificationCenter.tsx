@@ -39,6 +39,7 @@ function pruneStaleReadMap(
 const TYPE_META: Record<AdminNotification["tipo"], { icon: string; label: string }> = {
   ticket_servizi: { icon: "🎫", label: "Ticket Servizi" },
   contratto_firmato: { icon: "✍️", label: "Contratto" },
+  preventivo_accettato: { icon: "📋", label: "Preventivo Accettato" },
   allegato_b: { icon: "📎", label: "Allegato B" },
   appuntamento: { icon: "📅", label: "Appuntamento" },
   diary: { icon: "💍", label: "Wedding Diary" },

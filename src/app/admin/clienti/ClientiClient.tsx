@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   createEventForClientAction,
-  purgeDemoDataAction,
   type ClientiFormula,
 } from "./actions";
 import TagEditorModal, { TAG_STYLES } from "./TagEditorModal";
@@ -535,33 +534,6 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
     closeInvito();
   };
 
-  const [isPurging, setIsPurging] = useState(false);
-  const hasDemoData = useMemo(() => clienti.some((c) => c.isDemo), [clienti]);
-
-  const handlePurgeDemo = async () => {
-    const ok = window.confirm(
-      "Sei sicuro di voler rimuovere tutti i dati demo (scenari dimostrativi)?\n\nI contatti reali dell'Open Day e tutti gli eventi reali rimarranno 100% INTATTI."
-    );
-    if (!ok) return;
-
-    setIsPurging(true);
-    try {
-      const res = await purgeDemoDataAction();
-      if (res.success) {
-        alert(
-          `Dati demo rimossi con successo!\n- Clienti demo rimossi: ${res.removed?.removedClients ?? 0}\n- Preventivi demo rimossi: ${res.removed?.removedQuotes ?? 0}\n- Incassi demo rimossi: ${res.removed?.removedPayments ?? 0}\n- Preventivi extra rimossi: ${res.removed?.removedExtraQuotes ?? 0}\n\nI contatti reali Open Day sono preservati.`
-        );
-        router.refresh();
-      } else {
-        alert(`Errore nella rimozione dei dati demo: ${res.error || "Errore sconosciuto"}`);
-      }
-    } catch (e: any) {
-      alert(`Errore: ${e.message || e}`);
-    } finally {
-      setIsPurging(false);
-    }
-  };
-
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -759,30 +731,6 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
           </div>
 
           <div className="tda-sym-grid-2" style={{ display: "flex", gap: "0.6rem", alignItems: "center", flexWrap: "wrap" }}>
-            {hasDemoData && (
-              <button
-                type="button"
-                onClick={handlePurgeDemo}
-                disabled={isPurging}
-                title="Rimuove solo i 4 scenari dimostrativi lasciando i contatti Open Day e reali al 100% intatti"
-                style={{
-                  padding: "0.7rem 1.1rem",
-                  background: "#fff1f2",
-                  color: "#be123c",
-                  border: "1px solid #fecdd3",
-                  borderRadius: "10px",
-                  fontWeight: 700,
-                  fontSize: "0.88rem",
-                  cursor: isPurging ? "wait" : "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "0.4rem",
-                }}
-              >
-                {isPurging ? "⏳ Pulizia..." : "🗑️ Rimuovi Dati Demo"}
-              </button>
-            )}
-
             <button
               type="button"
               onClick={() => openModal()}

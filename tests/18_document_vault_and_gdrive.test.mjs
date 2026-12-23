@@ -844,8 +844,8 @@ test("Allineamento Segreteria Calendar + Focus Appuntamenti e Area Cliente weddi
   assert.match(segClient, /CalendarioClient/);
 
   const clientPortal = readSource("src/app/cliente/ClientPortalWrapper.tsx");
-  assert.match(clientPortal, /isWedding && !isHistorical && \(\s*<button[^>]*onClick=\{\(\) => setActiveTab\("diary"\)\}/s);
-  assert.match(clientPortal, /isWedding && !isHistorical && \(\s*<button[^>]*onClick=\{\(\) => setActiveTab\("tavoli"\)\}/s);
+  assert.match(clientPortal, /isWedding && !isHistorical && perms\.showDiary && \(\s*<button[^>]*onClick=\{\(\) => setActiveTab\("diary"\)\}/s);
+  assert.match(clientPortal, /isWedding && !isHistorical && perms\.showTavoli && \(\s*<button[^>]*onClick=\{\(\) => setActiveTab\("tavoli"\)\}/s);
   assert.equal(clientPortal.includes("PrivateEventDossier"), false, "Eventi non matrimonio non devono mostrare Wedding Diary / Dossier");
   assert.equal(clientPortal.includes("15200"), false, "Nessun fallback hardcoded 15200 in ClientPortalWrapper");
 

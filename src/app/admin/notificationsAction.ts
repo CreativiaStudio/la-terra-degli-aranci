@@ -41,7 +41,7 @@ import { getBlackboxEntries, getBlackboxEntriesUnified } from "@/lib/blackbox";
 
 export interface AdminNotification {
   id: string;
-  tipo: "ticket_servizi" | "contratto_firmato" | "allegato_b" | "appuntamento" | "diary" | "openday" | "scadenza_rata" | "scadenza_opzione" | "sistema_allerta";
+  tipo: "ticket_servizi" | "contratto_firmato" | "preventivo_accettato" | "allegato_b" | "appuntamento" | "diary" | "openday" | "scadenza_rata" | "scadenza_opzione" | "sistema_allerta";
   titolo: string;
   messaggio: string;
   data: string;
@@ -486,6 +486,46 @@ export async function getAdminNotificationsAction(): Promise<AdminNotification[]
       badgeLabel: "Firmato",
       badgeColor: "#166534",
       badgeBg: "#dcfce7",
+      priorita: "alta",
+    });
+  }
+
+  /* 2c) Preventivi accettati online in attesa di contratto ----------- */
+  for (const quote of quotes) {
+    if (!quote || String(quote.status || "").toLowerCase() !== "accettato") continue;
+
+    const quoteId = String(quote.id || "").trim();
+    if (!quoteId) continue;
+    const key = quoteId.toLowerCase();
+
+    const checkKeys = new Set<string>();
+    addSafeContractKey(checkKeys, quoteId);
+    const alreadySigned = [...checkKeys].some((k) => signedQuoteIds.has(k));
+    if (alreadySigned) continue;
+
+    const acceptedAt =
+      (quote as any).accepted_at ||
+      (quote as any).accettato_il ||
+      quote.updated_at ||
+      quote.created_at;
+    if (!isRecent(acceptedAt, RECENT_DAYS)) continue;
+
+    const client =
+      quote.clients ||
+      getClients(store).find((c) => c && c.id === quote.client_id) ||
+      {};
+    const name = fullName(client.nome, client.cognome) || resolveQuoteName(store, quoteId);
+
+    notifications.push({
+      id: `quote-accepted:${key}`,
+      tipo: "preventivo_accettato",
+      titolo: "Preventivo accettato online",
+      messaggio: `${name} ha accettato la proposta — pronto per conversione in contratto`,
+      data: String(acceptedAt || ""),
+      link: `/admin/contratti/converti?quote_id=${encodeURIComponent(quoteId)}`,
+      badgeLabel: "Accettato",
+      badgeColor: "#0369a1",
+      badgeBg: "#e0f2fe",
       priorita: "alta",
     });
   }

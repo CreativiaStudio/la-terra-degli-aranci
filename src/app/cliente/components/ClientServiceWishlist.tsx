@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { SERVICES_CATALOG, type ServiceCatalogItem } from "@/lib/servicesCatalog";
 import { getEventFreezeStatus } from "@/lib/eventWindow";
 import {
@@ -103,6 +103,39 @@ export default function ClientServiceWishlist({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [notesOpen, setNotesOpen] = useState<boolean>(false);
+  const [dockExpanded, setDockExpanded] = useState<boolean>(true);
+  const [mobileSheetOpen, setMobileSheetOpen] = useState<boolean>(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  const showSelectionToast = (msg: string) => {
+    setToastMessage(msg);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      setToastMessage(null);
+    }, 2800);
+  };
+
+  const scrollToSelectionSummary = () => {
+    setMobileSheetOpen(false);
+    setNotesOpen(true);
+    window.setTimeout(() => {
+      const el = document.getElementById("tda-wishlist-selection");
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      const textarea = document.getElementById("service-wishlist-notes");
+      if (textarea instanceof HTMLTextAreaElement) {
+        textarea.focus({ preventScroll: true });
+      }
+    }, 60);
+  };
 
   // Carica lo storico dei ticket inviati per questo preventivo.
   useEffect(() => {
@@ -187,6 +220,7 @@ export default function ClientServiceWishlist({
   const addService = (item: ServiceCatalogItem) => {
     setErrorMessage(null);
     setSuccessMessage(null);
+    const alreadyInList = selectedServices.some((s) => s.id === item.id);
     setSelectedServices((prev) => {
       if (prev.some((s) => s.id === item.id)) return prev;
       const entry: ServiceTicketItem = {
@@ -200,6 +234,14 @@ export default function ClientServiceWishlist({
       };
       return [...prev, entry];
     });
+    if (!alreadyInList) {
+      setDockExpanded(true);
+      showSelectionToast(
+        isEng
+          ? `${item.nome} added to Your Event Selection`
+          : `${item.nome} aggiunto a I Vostri Desideri`
+      );
+    }
   };
 
   const removeService = (id: string) => {
@@ -293,7 +335,7 @@ export default function ClientServiceWishlist({
   const cardStyle: React.CSSProperties = {
     background: "#ffffff",
     borderRadius: "16px",
-    padding: "2rem 2.25rem",
+    padding: "clamp(1.2rem, 3vw, 2rem) clamp(1.1rem, 3vw, 2.25rem)",
     border: "1px solid #eee7de",
     boxShadow: "0 10px 30px rgba(0,0,0,0.03)",
   };
@@ -312,8 +354,176 @@ export default function ClientServiceWishlist({
     fontFamily: "inherit",
   });
 
+  const selectionLabel = isEng ? "Your Event Selection" : "I Vostri Desideri";
+  const countLabel = `${selectedCount} ${
+    isEng
+      ? selectedCount === 1
+        ? "experience"
+        : "experiences"
+      : selectedCount === 1
+      ? "esperienza"
+      : "esperienze"
+  }`;
+
+  const renderDockListBody = () => (
+    <>
+      <div
+        style={{
+          overflowY: "auto",
+          padding: "0.75rem 0.9rem",
+          display: "flex",
+          flexDirection: "column",
+          gap: "0.55rem",
+          flex: 1,
+          minHeight: 0,
+        }}
+      >
+        {selectedServices.map((s) => (
+          <div
+            key={`dock-${s.id}`}
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "0.55rem",
+              padding: "0.55rem 0.65rem",
+              borderRadius: "12px",
+              background: "#faf8f5",
+              border: "1px solid #eee5d8",
+            }}
+          >
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div
+                style={{
+                  fontSize: "0.83rem",
+                  fontWeight: 600,
+                  color: "#1e1b18",
+                  lineHeight: 1.25,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+                title={s.nome}
+              >
+                {s.nome}
+              </div>
+              <small style={{ color: "#7a746c", fontSize: "0.74rem" }}>
+                {Number(s.prezzo_unitario) > 0
+                  ? `€ ${(Number(s.prezzo_unitario) * (Number(s.quantita) || 1)).toLocaleString("it-IT")}`
+                  : isEng
+                  ? "To be quoted"
+                  : "Da quotare"}
+              </small>
+            </div>
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", flexShrink: 0 }}>
+              <button
+                type="button"
+                aria-label={isEng ? `Decrease ${s.nome}` : `Riduci quantità ${s.nome}`}
+                onClick={() => changeQuantity(s.id, -1)}
+                style={{
+                  width: "24px",
+                  height: "24px",
+                  borderRadius: "7px",
+                  border: "1px solid #e2d7c7",
+                  background: "#ffffff",
+                  color: "#b8761f",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  lineHeight: 1,
+                }}
+              >
+                −
+              </button>
+              <span style={{ minWidth: "1.2rem", textAlign: "center", fontSize: "0.8rem", fontWeight: 700, color: "#1e1b18" }}>
+                {Number(s.quantita) || 1}
+              </span>
+              <button
+                type="button"
+                aria-label={isEng ? `Increase ${s.nome}` : `Aumenta quantità ${s.nome}`}
+                onClick={() => changeQuantity(s.id, 1)}
+                style={{
+                  width: "24px",
+                  height: "24px",
+                  borderRadius: "7px",
+                  border: "1px solid #e2d7c7",
+                  background: "#ffffff",
+                  color: "#b8761f",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  lineHeight: 1,
+                }}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                aria-label={isEng ? `Remove ${s.nome}` : `Rimuovi ${s.nome}`}
+                onClick={() => removeService(s.id)}
+                style={{
+                  width: "24px",
+                  height: "24px",
+                  borderRadius: "7px",
+                  border: "1px solid #fecaca",
+                  background: "#fef2f2",
+                  color: "#b91c1c",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  lineHeight: 1,
+                }}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div
+        style={{
+          padding: "0.8rem 0.95rem",
+          borderTop: "1px solid #eee5d8",
+          background: "#fdfbf7",
+          display: "flex",
+          flexDirection: "column",
+          gap: "0.55rem",
+        }}
+      >
+        {indicativeTotal > 0 && (
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.84rem", color: "#5a554e" }}>
+            <span>{isEng ? "Indicative total" : "Totale indicativo"}</span>
+            <strong style={{ color: "#1e1b18", fontSize: "0.92rem" }}>
+              € {indicativeTotal.toLocaleString("it-IT")}
+            </strong>
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={scrollToSelectionSummary}
+          style={{
+            width: "100%",
+            padding: "0.72rem 1rem",
+            borderRadius: "12px",
+            border: "none",
+            background: "linear-gradient(135deg, #e58c2c 0%, #d17a22 100%)",
+            color: "#ffffff",
+            fontWeight: 700,
+            fontSize: "0.88rem",
+            cursor: "pointer",
+            fontFamily: "inherit",
+            boxShadow: "0 6px 16px rgba(229,140,44,0.3)",
+          }}
+        >
+          {isEng ? "Review & Send Request →" : "Completa e Invia Richiesta →"}
+        </button>
+      </div>
+    </>
+  );
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "2rem" }}>
+    <div className={`tda-wishlist-root${selectedCount > 0 && !isServiceLocked ? " tda-wishlist-root--has-items" : ""}`}>
       {/* INTRO & REGOLE */}
       <div
         style={{
@@ -387,8 +597,8 @@ export default function ClientServiceWishlist({
               : ""}
             <div style={{ marginTop: "0.35rem", color: "#8a6a3c" }}>
               {isEng
-                ? "For variations to these items, write a note in the request cart."
-                : "Per variazioni a queste voci, scrivete una nota nel carrello della richiesta."}
+                ? "For variations to these items, write a note in Your Event Selection."
+                : "Per variazioni a queste voci, scrivete una nota nella sezione I Vostri Desideri."}
             </div>
           </div>
         )}
@@ -584,11 +794,13 @@ export default function ClientServiceWishlist({
         </div>
       )}
 
-      {/* CARRELLO DELLA RICHIESTA IN CORSO */}
+      {/* SELEZIONE DESIDERI IN CORSO */}
       {(selectedServices.length > 0 || notesOpen) && (
         <div
+          id="tda-wishlist-selection"
           style={{
             ...cardStyle,
+            scrollMarginTop: "104px",
             border: selectedServices.length > 0 ? "1px solid #f3d9b4" : "1px solid #eee7de",
             boxShadow: "0 12px 30px rgba(229,140,44,0.08)",
           }}
@@ -615,10 +827,10 @@ export default function ClientServiceWishlist({
                   marginBottom: "0.3rem",
                 }}
               >
-                {isEng ? "CURRENT REQUEST" : "RICHIESTA IN CORSO"}
+                {isEng ? "CURRENT REQUEST" : "SELEZIONE EVENTO"}
               </span>
               <h2 style={{ fontSize: "1.45rem", color: "#1e1b18", margin: 0, fontWeight: 600 }}>
-                🛒 {isEng ? "Request Cart" : "Carrello della Richiesta"}
+                ✨ {selectionLabel}
               </h2>
             </div>
             <span
@@ -1007,7 +1219,7 @@ export default function ClientServiceWishlist({
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 240px), 1fr))",
               gap: "1.3rem",
             }}
           >
@@ -1169,6 +1381,173 @@ export default function ClientServiceWishlist({
           </div>
         )}
       </div>
+
+      {/* TOAST CONFERMA AGGIUNTA */}
+      {toastMessage && (
+        <div className="tda-wishlist-toast" role="status" aria-live="polite">
+          <span>✓ {toastMessage}</span>
+          {selectedCount > 0 && (
+            <button
+              type="button"
+              className="tda-wishlist-toast-action"
+              onClick={scrollToSelectionSummary}
+            >
+              {isEng ? "View" : "Vedi"} ({selectedCount})
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* PANNELLO FLOTTANTE DESKTOP (in basso a destra) */}
+      {selectedCount > 0 && !isServiceLocked && (
+        <aside className="tda-wishlist-desktop-dock" aria-label={selectionLabel}>
+          {dockExpanded && (
+            <div className="tda-wishlist-dock-panel">
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.6rem",
+                  padding: "0.8rem 0.95rem",
+                  background: "linear-gradient(135deg, #1e1b18 0%, #342c24 100%)",
+                  color: "#ffffff",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", minWidth: 0 }}>
+                  <span aria-hidden="true">✨</span>
+                  <strong style={{ fontSize: "0.9rem", whiteSpace: "nowrap" }}>{selectionLabel}</strong>
+                  <span className="tda-wishlist-dock-badge">{selectedCount}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDockExpanded(false)}
+                  aria-label={isEng ? "Minimize selection panel" : "Riduci pannello selezione"}
+                  style={{
+                    border: "1px solid rgba(255,255,255,0.22)",
+                    background: "rgba(255,255,255,0.08)",
+                    color: "#ffffff",
+                    borderRadius: "8px",
+                    padding: "0.2rem 0.5rem",
+                    fontSize: "0.78rem",
+                    cursor: "pointer",
+                    fontFamily: "inherit",
+                  }}
+                >
+                  −
+                </button>
+              </div>
+              {renderDockListBody()}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="tda-wishlist-dock-pill"
+            onClick={() => setDockExpanded((prev) => !prev)}
+            aria-expanded={dockExpanded}
+          >
+            <span aria-hidden="true">✨</span>
+            <span>{selectionLabel}</span>
+            <span className="tda-wishlist-dock-badge">{selectedCount}</span>
+            {indicativeTotal > 0 && (
+              <span style={{ color: "#f6d7b0", fontSize: "0.84rem" }}>
+                € {indicativeTotal.toLocaleString("it-IT")}
+              </span>
+            )}
+            <span style={{ fontSize: "0.72rem", opacity: 0.85 }}>{dockExpanded ? "▼" : "▲"}</span>
+          </button>
+        </aside>
+      )}
+
+      {/* BARRA STICKY MOBILE (< 768px) + BOTTOM SHEET */}
+      {selectedCount > 0 && !isServiceLocked && (
+        <>
+          <div className="tda-wishlist-mobile-bar" role="region" aria-label={selectionLabel}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.1rem", minWidth: 0 }}>
+              <span style={{ fontSize: "0.84rem", fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                ✨ {countLabel}
+              </span>
+              {indicativeTotal > 0 && (
+                <span style={{ fontSize: "0.76rem", color: "#f6d7b0" }}>
+                  {isEng ? "Indicative:" : "Indicativo:"} € {indicativeTotal.toLocaleString("it-IT")}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileSheetOpen(true)}
+              style={{
+                flexShrink: 0,
+                padding: "0.62rem 1rem",
+                borderRadius: "999px",
+                border: "none",
+                background: "linear-gradient(135deg, #e58c2c 0%, #d17a22 100%)",
+                color: "#ffffff",
+                fontWeight: 700,
+                fontSize: "0.84rem",
+                cursor: "pointer",
+                fontFamily: "inherit",
+                whiteSpace: "nowrap",
+              }}
+            >
+              {isEng ? `View Selection (${selectedCount})` : `Vedi Selezione (${selectedCount})`}
+            </button>
+          </div>
+
+          {mobileSheetOpen && (
+            <div
+              className="tda-wishlist-mobile-sheet-backdrop"
+              onClick={() => setMobileSheetOpen(false)}
+              role="dialog"
+              aria-modal="true"
+              aria-label={selectionLabel}
+            >
+              <div
+                className="tda-wishlist-mobile-sheet"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "0.75rem",
+                    padding: "0.95rem 1rem",
+                    background: "linear-gradient(135deg, #1e1b18 0%, #342c24 100%)",
+                    color: "#ffffff",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                    <span aria-hidden="true">✨</span>
+                    <strong style={{ fontSize: "0.98rem" }}>{selectionLabel}</strong>
+                    <span className="tda-wishlist-dock-badge">{selectedCount}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMobileSheetOpen(false)}
+                    aria-label={isEng ? "Close selection" : "Chiudi selezione"}
+                    style={{
+                      border: "1px solid rgba(255,255,255,0.28)",
+                      background: "rgba(255,255,255,0.1)",
+                      color: "#ffffff",
+                      borderRadius: "8px",
+                      padding: "0.3rem 0.65rem",
+                      fontSize: "0.84rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+                {renderDockListBody()}
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

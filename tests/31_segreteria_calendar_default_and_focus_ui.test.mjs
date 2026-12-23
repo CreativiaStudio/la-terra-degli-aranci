@@ -65,3 +65,31 @@ test("3. cliente/page.tsx forza R2 su demo e non fa mai fallback silenzioso su R
   assert.equal(p5.permissions.tavoliEditable, false);
 });
 
+test("4. Vetrina Servizi flottante ('I Vostri Desideri'), zero 'carrello', notifica preventivo_accettato e rimozione bottoni purge", () => {
+  const wish = read("src/app/cliente/components/ClientServiceWishlist.tsx");
+  assert.doesNotMatch(wish, /\bcarrello\b/i, "ClientServiceWishlist non deve usare la parola 'carrello'");
+  assert.match(wish, /I Vostri Desideri/);
+  assert.match(wish, /tda-wishlist-desktop-dock/);
+  assert.match(wish, /tda-wishlist-mobile-bar/);
+  assert.match(wish, /tda-wishlist-mobile-sheet/);
+  assert.match(wish, /tda-wishlist-toast/);
+  assert.match(wish, /tda-wishlist-selection/);
+
+  const css = read("src/app/globals.css");
+  assert.match(css, /\.tda-wishlist-desktop-dock/);
+  assert.match(css, /\.tda-wishlist-mobile-bar/);
+  assert.match(css, /\.tda-wishlist-mobile-sheet/);
+
+  const notif = read("src/app/admin/notificationsAction.ts");
+  assert.match(notif, /"preventivo_accettato"/);
+  assert.match(notif, /quote-accepted:/);
+
+  const bell = read("src/components/AdminNotificationCenter.tsx");
+  assert.match(bell, /preventivo_accettato:/);
+
+  const demo = read("src/app/admin/demo-percorso/DemoPercorsoClient.tsx");
+  assert.equal(demo.includes("Pulisci Dati Demo"), false);
+  const clienti = read("src/app/admin/clienti/ClientiClient.tsx");
+  assert.equal(clienti.includes("Rimuovi Dati Demo"), false);
+});
+

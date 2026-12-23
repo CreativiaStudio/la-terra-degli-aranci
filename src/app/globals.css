@@ -1006,4 +1006,213 @@ input:read-only {
   }
 }
 
+/* ============================================================================
+   Area Cliente — Pannello Flottante "I Vostri Desideri" (Desktop + Mobile)
+   ============================================================================ */
+
+.tda-wishlist-root {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+.tda-wishlist-root--has-items {
+  padding-bottom: 1rem;
+}
+
+.tda-wishlist-toast {
+  position: fixed;
+  top: max(1rem, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 160;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  max-width: min(520px, calc(100vw - 1.5rem));
+  padding: 0.72rem 1rem 0.72rem 0.9rem;
+  border-radius: 999px;
+  background: #1e1b18;
+  color: #ffffff;
+  border: 1px solid rgba(229, 140, 44, 0.55);
+  box-shadow: 0 14px 36px rgba(28, 25, 23, 0.28);
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.3;
+  animation: tdaWishlistToastIn 0.22s ease-out;
+}
+
+.tda-wishlist-toast-action {
+  flex-shrink: 0;
+  border: none;
+  border-radius: 999px;
+  background: #e58c2c;
+  color: #ffffff;
+  padding: 0.3rem 0.75rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.tda-wishlist-desktop-dock {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 140;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.55rem;
+  pointer-events: none;
+}
+
+.tda-wishlist-desktop-dock > * {
+  pointer-events: auto;
+}
+
+.tda-wishlist-dock-panel {
+  width: min(360px, calc(100vw - 2rem));
+  max-height: min(62vh, 460px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: #ffffff;
+  border: 1px solid #e7d8c2;
+  box-shadow: 0 18px 46px rgba(28, 25, 23, 0.2);
+  overflow: hidden;
+  animation: tdaWishlistPanelIn 0.2s ease-out;
+}
+
+.tda-wishlist-dock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.75rem 1.15rem;
+  border-radius: 999px;
+  border: 1px solid rgba(229, 140, 44, 0.6);
+  background: linear-gradient(135deg, #1e1b18 0%, #342c24 100%);
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 12px 30px rgba(28, 25, 23, 0.28);
+  font-family: inherit;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.tda-wishlist-dock-pill:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 16px 34px rgba(28, 25, 23, 0.34);
+}
+
+.tda-wishlist-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.55rem;
+  height: 1.55rem;
+  padding: 0 0.45rem;
+  border-radius: 999px;
+  background: #e58c2c;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.tda-wishlist-mobile-bar {
+  display: none;
+}
+
+.tda-wishlist-mobile-sheet-backdrop {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .tda-wishlist-root--has-items {
+    padding-bottom: calc(5.8rem + env(safe-area-inset-bottom));
+  }
+  .tda-wishlist-toast {
+    top: auto;
+    bottom: calc(5.2rem + env(safe-area-inset-bottom));
+    border-radius: 14px;
+    width: calc(100vw - 1.5rem);
+    max-width: calc(100vw - 1.5rem);
+    justify-content: space-between;
+  }
+  .tda-wishlist-desktop-dock {
+    display: none;
+  }
+  .tda-wishlist-mobile-bar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 140;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+    background: rgba(30, 27, 24, 0.96);
+    backdrop-filter: blur(8px);
+    color: #ffffff;
+    border-top: 1px solid rgba(229, 140, 44, 0.55);
+    box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.22);
+  }
+  .tda-wishlist-mobile-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 170;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    background: rgba(24, 21, 18, 0.52);
+    backdrop-filter: blur(3px);
+  }
+  .tda-wishlist-mobile-sheet {
+    width: 100%;
+    max-height: 78vh;
+    display: flex;
+    flex-direction: column;
+    border-radius: 20px 20px 0 0;
+    background: #ffffff;
+    box-shadow: 0 -16px 42px rgba(0, 0, 0, 0.26);
+    overflow: hidden;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@keyframes tdaWishlistToastIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+@keyframes tdaWishlistPanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tda-wishlist-toast,
+  .tda-wishlist-dock-panel,
+  .tda-wishlist-dock-pill {
+    animation: none;
+    transition: none;
+  }
+}
+
 
