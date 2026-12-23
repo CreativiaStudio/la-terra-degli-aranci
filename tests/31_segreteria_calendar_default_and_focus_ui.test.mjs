@@ -157,3 +157,17 @@ test("6. Storico Statistiche 2013-2028, appuntamenti cristallizzati, smart searc
   assert.match(wish, /selectionInView/);
 });
 
+test("7. Hotfix F2 -> Portale Cliente deterministico e force hydrate in demo-percorso/actions.ts", async () => {
+  const actions = read("src/app/admin/demo-percorso/actions.ts");
+  const matches = actions.match(/hydrateStoreFromCloud\(\{\s*force:\s*true,\s*scopes:\s*\["r2"\]\s*\}\)/g) || [];
+  assert.equal(matches.length, 2, "seed e advance devono forzare force: true su R2");
+
+  const { loadModule } = await import("./test-helper.mjs");
+  const drp = loadModule("src/lib/demoRolePlay.ts");
+  const f2 = drp.resolveDeterministicDemoPortalQuote("quote-demo-rp-live-w", 2);
+  assert.ok(f2, "quote-demo-rp-live-w in Fase 2 deve sempre risolversi");
+  assert.equal(f2.demo_phase, 2);
+  assert.equal(f2.clients?.nome, "Simone");
+  assert.equal(drp.resolveDeterministicDemoPortalQuote("quote-demo-inesistente"), null);
+});
+

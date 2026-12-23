@@ -432,7 +432,7 @@ export default function StatisticheClient({ bundle, crystallizedCount = 0 }: Sta
         {[
           { key: "panoramica", label: "✨ Colpo d'Occhio" },
           { key: "operativo", label: "📊 Controllo Operativo" },
-          { key: "yoy", label: "📈 Confronto YoY" },
+          { key: "yoy", label: "📈 Confronto tra Anni" },
           { key: "conversione", label: "🎯 Conversione Visite" },
           { key: "spazi", label: "🏛️ Spazi & Extra" },
         ].map((t) => {
@@ -557,6 +557,28 @@ export default function StatisticheClient({ bundle, crystallizedCount = 0 }: Sta
                 >
                   Tutti ({bundle.totaliGlobali.ricevimentiTotali})
                 </button>
+                {typeof selectedYear === "number" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setYoyYearA(selectedYear);
+                      setYoyYearB(bundle.anniDisponibili.includes(selectedYear - 1) ? selectedYear - 1 : selectedYear);
+                      setActiveTab("yoy");
+                    }}
+                    style={{
+                      padding: "0.45rem 0.9rem",
+                      borderRadius: "8px",
+                      border: "1px solid #fdba74",
+                      fontWeight: 700,
+                      fontSize: "0.82rem",
+                      cursor: "pointer",
+                      background: "#fff7ed",
+                      color: "#c2410c",
+                    }}
+                  >
+                    ⇄ Confronta {selectedYear} vs {selectedYear - 1}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1018,43 +1040,14 @@ export default function StatisticheClient({ bundle, crystallizedCount = 0 }: Sta
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "1rem", marginBottom: "1.2rem" }}>
               <div>
                 <h2 style={{ margin: 0, fontSize: "1.3rem", color: "#1e1b18" }}>
-                  📈 Confronto Storico Mese per Mese &amp; a Parità di Data ({yoyYearA} vs {yoyYearB})
+                  📈 Confronto tra Anni — Mese per Mese ({yoyYearA} vs {yoyYearB})
                 </h2>
                 <p style={{ margin: "0.25rem 0 0 0", fontSize: "0.86rem", color: "#64748b" }}>
-                  Confronto reale sullo stesso identico periodo dell&apos;anno per rispettare la stagionalità (YTD al {yoy.ytdCutoffLabel}).
+                  Scegli liberamente i due anni qui sotto: il confronto rispetta la stessa identica data dell&apos;anno (al {yoy.ytdCutoffLabel}).
                 </p>
               </div>
-              <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
-                {[
-                  { a: 2026, b: 2025, label: "2026 vs 2025" },
-                  { a: 2027, b: 2026, label: "2027 vs 2026" },
-                  { a: 2025, b: 2024, label: "2025 vs 2024" },
-                  { a: 2024, b: 2023, label: "2024 vs 2023" },
-                ].map((pair) => {
-                  const active = yoyYearA === pair.a && yoyYearB === pair.b;
-                  return (
-                    <button
-                      key={pair.label}
-                      type="button"
-                      onClick={() => {
-                        setYoyYearA(pair.a);
-                        setYoyYearB(pair.b);
-                      }}
-                      style={{
-                        padding: "0.45rem 0.85rem",
-                        borderRadius: "9px",
-                        border: active ? "2px solid #e58c2c" : "1px solid #cbd5e1",
-                        background: active ? "#fff7ed" : "#fff",
-                        color: active ? "#b45f0c" : "#334155",
-                        fontWeight: 700,
-                        fontSize: "0.82rem",
-                        cursor: "pointer",
-                      }}
-                    >
-                      {pair.label}
-                    </button>
-                  );
-                })}
+              <div style={{ padding: "0.45rem 0.85rem", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0", fontSize: "0.82rem", fontWeight: 700, color: "#1e1b18" }}>
+                Differenza periodo: <span style={{ color: yoy.ytdDelta >= 0 ? "#16a34a" : "#dc2626" }}>{yoy.ytdDelta >= 0 ? `+${yoy.ytdDelta}` : yoy.ytdDelta}{yoy.ytdDeltaPct !== null ? ` (${yoy.ytdDeltaPct >= 0 ? "+" : ""}${yoy.ytdDeltaPct}%)` : ""}</span>
               </div>
             </div>
 

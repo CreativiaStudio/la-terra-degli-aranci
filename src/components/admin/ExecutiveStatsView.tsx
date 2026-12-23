@@ -24,9 +24,19 @@ export default function ExecutiveStatsView({
 
   const [chartMetric, setChartMetric] = useState<"wedding" | "all">("wedding");
   const [chartLocation, setChartLocation] = useState<"all" | "tda" | "pagodina">("all");
-  const [selectedYearFocus, setSelectedYearFocus] = useState<number>(summary.currentYear);
+  const [selectedYearFocus, setSelectedYearFocus] = useState<number | "all">(summary.currentYear);
   const [mixYear, setMixYear] = useState<number | "all">(summary.currentYear);
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number>(5); // Giugno di default
+
+  const availableYearsDesc = useMemo(
+    () => [...bundle.anniDisponibili].sort((a, b) => b - a),
+    [bundle.anniDisponibili]
+  );
+
+  const selectAnalysisYear = (yr: number | "all") => {
+    setSelectedYearFocus(yr);
+    setMixYear(yr);
+  };
 
   // Serie annuale filtrata per metrica e sede
   const seriesData = useMemo(() => {
@@ -74,9 +84,83 @@ export default function ExecutiveStatsView({
   );
 
   const focusedPoint =
-    seriesData.find((d) => d.year === selectedYearFocus) ||
-    seriesData.find((d) => d.isCurrent) ||
-    seriesData[seriesData.length - 1];
+    selectedYearFocus === "all"
+      ? seriesData.find((d) => d.isCurrent) || seriesData[seriesData.length - 1]
+      : seriesData.find((d) => d.year === selectedYearFocus) ||
+        seriesData.find((d) => d.isCurrent) ||
+        seriesData[seriesData.length - 1];
+
+  // Dati dinamici KPI in base all'anno selezionato (oppure cumulativo se "all")
+  const kpiStats = useMemo(() => {
+    const isAll = selectedYearFocus === "all";
+    const yearNum = isAll ? summary.currentYear : selectedYearFocus;
+    const prevYr = yearNum - 1;
+    const nextYr = yearNum + 1;
+
+    const ptCur = summary.yearlySeries.find((y) => y.year === yearNum);
+    const ptPrev = summary.yearlySeries.find((y) => y.year === prevYr);
+    const ptNext = summary.yearlySeries.find((y) => y.year === nextYr);
+    const beyondPts = summary.yearlySeries.filter((y) => y.year > nextYr);
+
+    const wedCur = isAll
+      ? summary.yearlySeries.reduce((s, y) => s + y.weddingTotal, 0)
+      : ptCur?.weddingTotal || 0;
+    const wedCurConf = isAll
+      ? summary.yearlySeries.reduce((s, y) => s + y.weddingConfirmed, 0)
+      : ptCur?.weddingConfirmed || 0;
+    const wedCurOpt = isAll
+      ? summary.yearlySeries.reduce((s, y) => s + y.weddingOptions, 0)
+      : ptCur?.weddingOptions || 0;
+    const wedPrev = ptPrev?.weddingTotal || 0;
+    const wedDelta = wedCur - wedPrev;
+    const wedDeltaPct = !isAll && wedPrev > 0 ? Math.round((wedDelta / wedPrev) * 1000) / 10 : null;
+
+    const evtCur = isAll
+      ? summary.yearlySeries.reduce((s, y) => s + y.total, 0)
+      : ptCur?.total || 0;
+    const evtPrev = ptPrev?.total || 0;
+    const evtDelta = evtCur - evtPrev;
+    const evtDeltaPct = !isAll && evtPrev > 0 ? Math.round((evtDelta / evtPrev) * 1000) / 10 : null;
+    const tdaCur = isAll
+      ? summary.yearlySeries.reduce((s, y) => s + y.tda.total, 0)
+      : ptCur?.tda.total || 0;
+    const pagCur = isAll
+      ? summary.yearlySeries.reduce((s, y) => s + y.pagodina.total, 0)
+      : ptCur?.pagodina.total || 0;
+
+    const nextWed = ptNext?.weddingTotal || 0;
+    const nextWedConf = ptNext?.weddingConfirmed || 0;
+    const nextWedOpt = ptNext?.weddingOptions || 0;
+    const beyondWed = beyondPts.reduce((s, y) => s + y.weddingTotal, 0);
+    const nextAll = ptNext?.total || 0;
+    const futureAll = nextAll + beyondPts.reduce((s, y) => s + y.total, 0);
+    const nextPct = !isAll && wedCur > 0 ? Math.round((nextWed / wedCur) * 1000) / 10 : null;
+
+    return {
+      isAll,
+      yearNum,
+      prevYr,
+      nextYr,
+      wedCur,
+      wedCurConf,
+      wedCurOpt,
+      wedPrev,
+      wedDelta,
+      wedDeltaPct,
+      evtCur,
+      evtPrev,
+      evtDelta,
+      evtDeltaPct,
+      tdaCur,
+      pagCur,
+      nextWed,
+      nextWedConf,
+      nextWedOpt,
+      beyondWed,
+      futureAll,
+      nextPct,
+    };
+  }, [selectedYearFocus, summary]);
 
   // Dati Donut Tipologie
   const categoryMix = useMemo(
@@ -192,13 +276,77 @@ export default function ExecutiveStatsView({
     return `M ${first} L ${pts} L ${last} Z`;
   })();
 
-  const futurePct = Math.min(100, Math.round(summary.futureOutlook.pctOfCurrentYearWeddings || 0));
+  const futurePct = Math.min(100, Math.round(kpiStats.nextPct || 0));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.4rem" }}>
+      {/* SELETTORE ANNO GLOBALE (AGGIORNA KPI, DONUT E GRAFICO STORICO) */}
+      <div
+        style={{
+          background: "#ffffff",
+          borderRadius: "14px",
+          border: "1px solid #e7e1d6",
+          padding: "0.75rem 1rem",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "0.65rem",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+          <span style={{ fontSize: "0.76rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.06em", color: "#57534e" }}>
+            📅 Anno in Analisi:
+          </span>
+          <button
+            type="button"
+            onClick={() => selectAnalysisYear("all")}
+            style={{
+              padding: "0.36rem 0.8rem",
+              borderRadius: "999px",
+              border: selectedYearFocus === "all" ? "1.5px solid #1e1b18" : "1px solid #e2e8f0",
+              background: selectedYearFocus === "all" ? "#1e1b18" : "#f8fafc",
+              color: selectedYearFocus === "all" ? "#ffffff" : "#475569",
+              fontSize: "0.8rem",
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            Tutti ({bundle.totaleAnniCoperti.minYear}–{bundle.totaleAnniCoperti.maxYear})
+          </button>
+          {availableYearsDesc.map((yr) => {
+            const active = selectedYearFocus === yr;
+            return (
+              <button
+                key={`exec-yr-${yr}`}
+                type="button"
+                onClick={() => selectAnalysisYear(yr)}
+                style={{
+                  padding: "0.36rem 0.78rem",
+                  borderRadius: "999px",
+                  border: active ? "1.5px solid #e58c2c" : "1px solid #e2e8f0",
+                  background: active ? "#e58c2c" : "#ffffff",
+                  color: active ? "#ffffff" : "#334155",
+                  fontSize: "0.8rem",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {yr}{yr === summary.currentYear ? " ★" : ""}
+              </button>
+            );
+          })}
+        </div>
+        <span style={{ fontSize: "0.76rem", color: "#64748b", fontWeight: 600 }}>
+          {selectedYearFocus === "all"
+            ? "Vista cumulativa dell'intero storico"
+            : `KPI e mix aggiornati sul ${selectedYearFocus}`}
+        </span>
+      </div>
+
       {/* FASCIA 4 KPI TREND DIREZIONALI (COLPO D'OCCHIO IN 5 SECONDI) */}
       <div className="tda-stats-kpi-grid">
-        {/* KPI 1: Matrimoni Anno Corrente vs Precedente */}
+        {/* KPI 1: Matrimoni Anno Selezionato vs Precedente */}
         <div
           style={{
             background: "linear-gradient(135deg, #ffffff 0%, #fffaf2 100%)",
@@ -226,23 +374,27 @@ export default function ExecutiveStatsView({
                 textOverflow: "ellipsis",
               }}
             >
-              💍 MATRIMONI {summary.currentYear} VS {summary.prevYear}
+              {kpiStats.isAll ? "💍 MATRIMONI TOTALI" : `💍 MATRIMONI ${kpiStats.yearNum} VS ${kpiStats.prevYr}`}
             </div>
             <div style={{ marginTop: "0.35rem" }}>
               <div style={{ fontSize: "2.25rem", fontWeight: 900, color: "#1e1b18", lineHeight: 1.05 }}>
-                {summary.weddingsYoY.current}
+                {kpiStats.wedCur}
               </div>
               <div style={{ fontSize: "0.8rem", color: "#64748b", fontWeight: 600, marginTop: "0.2rem" }}>
-                nozze nel {summary.currentYear} ({summary.weddingsYoY.prev} nel {summary.prevYear})
+                {kpiStats.isAll
+                  ? `nozze complessive (${bundle.totaleAnniCoperti.minYear}–${bundle.totaleAnniCoperti.maxYear})`
+                  : `nozze nel ${kpiStats.yearNum} (${kpiStats.wedPrev} nel ${kpiStats.prevYr})`}
               </div>
             </div>
           </div>
 
           <div>
-            {renderTrendPill(
-              summary.weddingsYoY.delta,
-              summary.weddingsYoY.deltaPct,
-              summary.prevYear
+            {kpiStats.isAll ? (
+              <span style={{ fontSize: "0.76rem", fontWeight: 700, color: "#92400e" }}>
+                Archivio storico cumulativo
+              </span>
+            ) : (
+              renderTrendPill(kpiStats.wedDelta, kpiStats.wedDeltaPct, kpiStats.prevYr)
             )}
           </div>
 
@@ -255,12 +407,11 @@ export default function ExecutiveStatsView({
               color: "#64748b",
             }}
           >
-            ✓ <strong>{summary.weddingsYoY.currentConfirmed}</strong> conf. &middot; ?{" "}
-            <strong>{summary.weddingsYoY.currentOptions}</strong> opzioni
+            ✓ <strong>{kpiStats.wedCurConf}</strong> conf. &middot; ⏳ <strong>{kpiStats.wedCurOpt}</strong> opzioni
           </div>
         </div>
 
-        {/* KPI 2: Prospettiva Matrimoni Anno Prossimo */}
+        {/* KPI 2: Prospettiva Matrimoni Anno Successivo */}
         <div
           style={{
             background: "linear-gradient(135deg, #ffffff 0%, #f0fdf4 100%)",
@@ -288,17 +439,15 @@ export default function ExecutiveStatsView({
                 textOverflow: "ellipsis",
               }}
             >
-              🔮 PROSPETTIVA {summary.nextYear}
+              🔮 PROSPETTIVA {kpiStats.nextYr}
             </div>
             <div style={{ marginTop: "0.35rem" }}>
               <div style={{ fontSize: "2.25rem", fontWeight: 900, color: "#16a34a", lineHeight: 1.05 }}>
-                {summary.futureOutlook.nextYearWeddings}
+                {kpiStats.nextWed}
               </div>
               <div style={{ fontSize: "0.8rem", color: "#475569", fontWeight: 600, marginTop: "0.2rem" }}>
-                matrimoni {summary.nextYear}
-                {summary.futureOutlook.beyondNextYearWeddings > 0
-                  ? ` (+${summary.futureOutlook.beyondNextYearWeddings} sul ${summary.nextYear + 1})`
-                  : ""}
+                matrimoni {kpiStats.nextYr}
+                {kpiStats.beyondWed > 0 ? ` (+${kpiStats.beyondWed} oltre)` : ""}
               </div>
             </div>
           </div>
@@ -316,8 +465,8 @@ export default function ExecutiveStatsView({
                 gap: "0.5rem",
               }}
             >
-              <span>Copertura vs {summary.currentYear}</span>
-              <span>{summary.futureOutlook.pctOfCurrentYearWeddings ?? 0}%</span>
+              <span>Copertura vs {kpiStats.yearNum}</span>
+              <span>{kpiStats.nextPct ?? 0}%</span>
             </div>
             <div style={{ height: "8px", borderRadius: "999px", background: "#dcfce7", overflow: "hidden" }}>
               <div
@@ -340,13 +489,12 @@ export default function ExecutiveStatsView({
               color: "#475569",
             }}
           >
-            ✓ <strong>{summary.futureOutlook.nextYearWeddingsConfirmed}</strong> conf. &middot; ?{" "}
-            <strong>{summary.futureOutlook.nextYearWeddingsOptions}</strong> opz. &middot;{" "}
-            <strong>{summary.futureOutlook.totalFutureEvents}</strong> futuri
+            ✓ <strong>{kpiStats.nextWedConf}</strong> conf. &middot; ⏳ <strong>{kpiStats.nextWedOpt}</strong> opz. &middot;{" "}
+            <strong>{kpiStats.futureAll}</strong> futuri
           </div>
         </div>
 
-        {/* KPI 3: Tutti i Ricevimenti Anno Corrente */}
+        {/* KPI 3: Tutti i Ricevimenti Anno Selezionato */}
         <div
           style={{
             background: "#ffffff",
@@ -373,20 +521,28 @@ export default function ExecutiveStatsView({
                 textOverflow: "ellipsis",
               }}
             >
-              🎉 RICEVIMENTI {summary.currentYear}
+              {kpiStats.isAll ? "🎉 RICEVIMENTI TOTALI" : `🎉 RICEVIMENTI ${kpiStats.yearNum}`}
             </div>
             <div style={{ marginTop: "0.35rem" }}>
               <div style={{ fontSize: "2.25rem", fontWeight: 900, color: "#1e1b18", lineHeight: 1.05 }}>
-                {summary.eventsYoY.current}
+                {kpiStats.evtCur}
               </div>
               <div style={{ fontSize: "0.8rem", color: "#64748b", fontWeight: 600, marginTop: "0.2rem" }}>
-                eventi nel {summary.currentYear} ({summary.eventsYoY.prev} nel {summary.prevYear})
+                {kpiStats.isAll
+                  ? `eventi totali (${bundle.totaleAnniCoperti.minYear}–${bundle.totaleAnniCoperti.maxYear})`
+                  : `eventi nel ${kpiStats.yearNum} (${kpiStats.evtPrev} nel ${kpiStats.prevYr})`}
               </div>
             </div>
           </div>
 
           <div>
-            {renderTrendPill(summary.eventsYoY.delta, summary.eventsYoY.deltaPct, summary.prevYear)}
+            {kpiStats.isAll ? (
+              <span style={{ fontSize: "0.76rem", fontWeight: 700, color: "#475569" }}>
+                TDA + Villa Pagodina
+              </span>
+            ) : (
+              renderTrendPill(kpiStats.evtDelta, kpiStats.evtDeltaPct, kpiStats.prevYr)
+            )}
           </div>
 
           <div
@@ -398,8 +554,8 @@ export default function ExecutiveStatsView({
               color: "#64748b",
             }}
           >
-            🌿 TDA: <strong>{summary.eventsYoY.tdaCurrent}</strong> &middot; 🏛️ Pagodina:{" "}
-            <strong>{summary.eventsYoY.pagodinaCurrent}</strong>
+            🌿 TDA: <strong>{kpiStats.tdaCur}</strong> &middot; 🏛️ Pagodina:{" "}
+            <strong>{kpiStats.pagCur}</strong>
           </div>
         </div>
 

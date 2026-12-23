@@ -67,7 +67,7 @@ export async function seedAllDemoRolePlayAction(): Promise<{
   if (!auth.ok) return { success: false, error: auth.error };
 
   try {
-    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+    await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
     const refIso = new Date().toISOString().slice(0, 10);
 
     const staticBundle = buildStaticRolePlayBundle(refIso);
@@ -124,7 +124,7 @@ export async function advanceLiveDemoPhaseAction(
   }
 
   try {
-    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+    await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
     const refIso = new Date().toISOString().slice(0, 10);
     const liveBundle = buildLiveRolePlayBundle(track, numPhase, refIso);
     const replaceKey = track === "wedding" ? "-rp-live-w" : "-rp-live-e";

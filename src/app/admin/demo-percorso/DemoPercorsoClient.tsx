@@ -26,7 +26,7 @@ const euro = (val: number) =>
     maximumFractionDigits: 0,
   }).format(Number(val) || 0);
 
-function ScenarioLinks({ scenario }: { scenario: DemoScenarioSummary }) {
+function ScenarioLinks({ scenario, disabled = false }: { scenario: DemoScenarioSummary; disabled?: boolean }) {
   const btnStyle: React.CSSProperties = {
     display: "inline-flex",
     alignItems: "center",
@@ -42,7 +42,17 @@ function ScenarioLinks({ scenario }: { scenario: DemoScenarioSummary }) {
   };
 
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.75rem" }}>
+    <div
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        gap: "0.4rem",
+        marginTop: "0.75rem",
+        opacity: disabled ? 0.55 : 1,
+        pointerEvents: disabled ? "none" : "auto",
+      }}
+      aria-busy={disabled}
+    >
       <a href={scenario.links.cliente} target="_blank" rel="noreferrer" style={{ ...btnStyle, background: "#fffbeb", borderColor: "#f59e0b", color: "#92400e" }}>
         👤 Portale Cliente
       </a>
@@ -449,7 +459,7 @@ export default function DemoPercorsoClient({
                     )}
                   </div>
 
-                  <ScenarioLinks scenario={sc} />
+                  <ScenarioLinks scenario={sc} disabled={isPending} />
                 </div>
               ))}
             </div>

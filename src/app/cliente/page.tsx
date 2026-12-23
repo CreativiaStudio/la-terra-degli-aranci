@@ -23,13 +23,14 @@ import {
   getSafeQuoteUrlRef,
   isClientPortalAuthorized,
   isDemoEntity,
+  resolveDeterministicDemoPortalQuote,
 } from "@/lib/demoRolePlay";
 import ClientPortalWrapper from "./ClientPortalWrapper";
 
 export const revalidate = 0;
 
 interface PageProps {
-  searchParams: Promise<{ id?: string; lang?: string; mode?: string }>;
+  searchParams: Promise<{ id?: string; lang?: string; mode?: string; phase?: string }>;
 }
 
 export default async function ClientPortalPage({ searchParams }: PageProps) {
@@ -56,6 +57,12 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
     if (isDemoRouteId) {
       const storeSnap = getStore();
       const sLower = searchId.toLowerCase();
+      const requestedPhaseNum = params.phase ? Number(params.phase) : NaN;
+      const hasRequestedPhase =
+        Number.isFinite(requestedPhaseNum) && requestedPhaseNum >= 1 && requestedPhaseNum <= 5;
+      const isLiveScenarioId =
+        sLower.includes("-rp-live-w") || sLower.includes("-rp-live-e");
+
       const matchedQuote =
         getQuoteLocal(searchId) ||
         (storeSnap.quotes || []).find(
@@ -65,19 +72,35 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
               String(q.client_id || "").toLowerCase() === sLower)
         ) ||
         null;
-      if (matchedQuote) {
+
+      if (
+        isLiveScenarioId &&
+        hasRequestedPhase &&
+        (!matchedQuote || Number(matchedQuote.demo_phase) !== Math.round(requestedPhaseNum))
+      ) {
+        directTargetedQuote = resolveDeterministicDemoPortalQuote(
+          searchId,
+          Math.round(requestedPhaseNum)
+        );
+      } else if (matchedQuote) {
         const clientRec =
           matchedQuote.clients ||
           (storeSnap.clients || []).find((c: any) => c?.id === matchedQuote.client_id) ||
           null;
         directTargetedQuote = { ...matchedQuote, clients: clientRec };
       } else {
+        const altClientId = sLower.startsWith("quote-")
+          ? sLower.replace(/^quote-/, "client-")
+          : sLower;
         const matchedClient = (storeSnap.clients || []).find(
-          (c: any) => c && String(c.id || "").toLowerCase() === sLower
+          (c: any) =>
+            c &&
+            (String(c.id || "").toLowerCase() === sLower ||
+              String(c.id || "").toLowerCase() === altClientId)
         );
         if (matchedClient) {
           const matchedAppt = (storeSnap.appointments || []).find(
-            (a: any) => a && String(a.client_id || "").toLowerCase() === sLower
+            (a: any) => a && String(a.client_id || "").toLowerCase() === String(matchedClient.id || "").toLowerCase()
           );
           directTargetedQuote = {
             id: matchedClient.id,
@@ -96,6 +119,11 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
             totale_calcolato: 0,
             clients: matchedClient,
           };
+        } else {
+          directTargetedQuote = resolveDeterministicDemoPortalQuote(
+            searchId,
+            hasRequestedPhase ? Math.round(requestedPhaseNum) : null
+          );
         }
       }
     } else {

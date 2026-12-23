@@ -1648,7 +1648,7 @@ export function describeRolePlayScenarios(
       residuoEuro,
       extraEuro: Number(extraRec?.totale || 0),
       links: {
-        cliente: `/cliente?mode=${modeParam}&id=${encodeURIComponent(clientTargetId)}`,
+        cliente: `/cliente?mode=${modeParam}&id=${encodeURIComponent(clientTargetId)}&phase=${effectivePhase}`,
         clienteStorico: `/cliente?mode=storico&id=${encodeURIComponent(clientTargetId)}`,
         estrattoConto: quoteId ? `/api/estratto-conto?quoteId=${encodeURIComponent(quoteId)}` : null,
         regiaEvento: quoteId ? `/admin/eventi/${encodeURIComponent(quoteId)}` : null,
@@ -1667,4 +1667,91 @@ export function describeRolePlayScenarios(
   }
 
   return summaries;
+}
+
+/**
+ * Fallback deterministico anti-404 per i soli ID Role Play ufficiali (live + statici A·B·C):
+ * se uno switch rapido di fase (es. F1 -> F2) o un lag di replica R2 rende momentaneamente
+ * irreperibile la riga `quote-demo-rp-*` o `client-demo-rp-*`, ricostruisce lo scenario esatto
+ * in memoria con isolamento `is_demo: true`. Ritorna `null` per qualsiasi ID demo sconosciuto.
+ */
+export function resolveDeterministicDemoPortalQuote(
+  searchId: string,
+  requestedPhase?: number | null,
+  referenceDateIso: string = new Date().toISOString().slice(0, 10)
+): any | null {
+  const sLower = String(searchId || "").trim().toLowerCase();
+  if (!sLower) return null;
+
+  const pickFromBundle = (bundle: DemoSeedBundle, matchLower: string): any | null => {
+    const quote =
+      bundle.quotes.find(
+        (q) =>
+          q &&
+          (String(q.id || "").toLowerCase() === matchLower ||
+            String(q.client_id || "").toLowerCase() === matchLower)
+      ) || null;
+    if (quote) {
+      const clientRec =
+        bundle.clients.find((c) => c && String(c.id || "") === String(quote.client_id || "")) ||
+        bundle.clients[0] ||
+        null;
+      return {
+        ...quote,
+        demo_phase: clientRec?.demo_phase ?? (quote as any).demo_phase,
+        demo_track: clientRec?.demo_track ?? (quote as any).demo_track,
+        clients: clientRec,
+      };
+    }
+    const client =
+      bundle.clients.find(
+        (c) =>
+          c &&
+          (String(c.id || "").toLowerCase() === matchLower ||
+            String(c.id || "").toLowerCase().replace(/^client-/, "quote-") === matchLower)
+      ) || null;
+    if (client) {
+      const appt =
+        bundle.appointments.find((a) => a && String(a.client_id || "") === String(client.id || "")) ||
+        null;
+      return {
+        id: client.id,
+        client_id: client.id,
+        tipo_evento: client.demo_track === "eventi" ? "eventi" : "wedding",
+        sotto_tipo_evento:
+          client.demo_track === "eventi"
+            ? "Battesimo / Evento Privato (Demo)"
+            : "Matrimonio (Demo)",
+        data_evento: appt?.dataEventoPresunta || "",
+        status: "lead_visita",
+        is_demo: true,
+        demo_track: client.demo_track,
+        demo_phase: client.demo_phase,
+        items: [],
+        totale_calcolato: 0,
+        clients: client,
+      };
+    }
+    return null;
+  };
+
+  const isLiveW = sLower === "quote-demo-rp-live-w" || sLower === "client-demo-rp-live-w";
+  const isLiveE = sLower === "quote-demo-rp-live-e" || sLower === "client-demo-rp-live-e";
+  if (isLiveW || isLiveE) {
+    const track: DemoLiveTrack = isLiveW ? "wedding" : "eventi";
+    const rawPhase = Number(requestedPhase);
+    const safePhase: DemoPhaseNumber =
+      rawPhase >= 1 && rawPhase <= 5
+        ? (Math.round(rawPhase) as DemoPhaseNumber)
+        : sLower.startsWith("quote-")
+          ? 2
+          : 1;
+    return pickFromBundle(buildLiveRolePlayBundle(track, safePhase, referenceDateIso), sLower);
+  }
+
+  if (sLower.startsWith("quote-demo-rp-") || sLower.startsWith("client-demo-rp-")) {
+    return pickFromBundle(buildStaticRolePlayBundle(referenceDateIso), sLower);
+  }
+
+  return null;
 }
