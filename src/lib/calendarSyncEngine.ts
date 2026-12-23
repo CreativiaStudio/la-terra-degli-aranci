@@ -1214,10 +1214,9 @@ export function reconcileIncrementalGCalDelta(params: {
             }
           }
         } else if (linkedQuote?.id && String(linkedQuote.id).startsWith("gcal-ev-")) {
-          const evDate = String(prevEv?.start || linkedQuote?.data_evento || "").slice(0, 10);
-          if (!evDate || evDate >= todayIso) {
-            safePruneQuoteIdsSet.add(String(linkedQuote.id));
-          }
+          // Eliminazione esplicita (`status === "cancelled"`) su Google Calendar di un evento puro GCal senza incassi/contratto:
+          // rimuovi sempre dalla tabella `quotes` anche se la data evento è passata (protegge solo gli eventi con dati commerciali/pagamenti).
+          safePruneQuoteIdsSet.add(String(linkedQuote.id));
         }
       }
       continue;

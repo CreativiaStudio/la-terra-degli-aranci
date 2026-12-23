@@ -220,3 +220,76 @@ test("9. Template email luxury con logo/banner villa e white-label senza 'Amazon
   assert.equal(regiaSrc.includes("Amazon SES"), false);
 });
 
+test("10. Sync live GCal istantaneo (3-4s) e pulizia eventi cancelled anche con data passata", async () => {
+  const calClient = read("src/app/admin/calendario/CalendarioClient.tsx");
+  assert.match(calClient, /const POLL_BASE_MS = 4_000;/);
+  assert.match(calClient, /const MAX_BACKOFF_MS = 60_000;/);
+
+  const calRoute = read("src/app/api/calendario-window/route.ts");
+  assert.match(calRoute, /syncGCalIncrementalFastIfStale\(3_000\)/);
+
+  const { loadModule } = await import("./test-helper.mjs");
+  const engine = loadModule("src/lib/calendarSyncEngine.ts");
+  const gcalId = "6li62p1j6ti38b9k75imab9k6gp30b9p71j62b9g6ss38cb3c9hj0c356k";
+  const quoteId = `gcal-ev-${gcalId}`;
+  const existingEventsByGcalId = new Map([
+    [
+      gcalId,
+      {
+        id: `gcal-${gcalId}`,
+        gcal_id: gcalId,
+        summary: "Nota test 16 dic",
+        start: "2026-12-16T02:00:00+01:00",
+        event_kind: "evento",
+        tda_entity_id: quoteId,
+      },
+    ],
+  ]);
+  const existingQuotesByKey = new Map([
+    [
+      quoteId,
+      {
+        id: quoteId,
+        gcal_id: gcalId,
+        data_evento: "2026-12-16",
+        status: "firmato",
+        items: [],
+      },
+    ],
+  ]);
+
+  const res = engine.reconcileIncrementalGCalDelta({
+    changedItems: [{ id: gcalId, status: "cancelled" }],
+    existingEventsByGcalId,
+    existingQuotesByKey,
+    candidateClients: [],
+    paidQuoteIdsForDeleted: new Set(),
+    syncLinks: {},
+    anomalies: [],
+    manualOverrides: {},
+    now: new Date("2026-12-23T11:00:00.000Z"),
+  });
+  assert.ok(
+    res.safePruneQuoteIds.includes(quoteId),
+    "Un evento puro gcal-ev-* esplicitamente cancelled deve essere rimosso anche se la data è passata"
+  );
+
+  // Protezione intatta per eventi con incassi o contratto
+  const resPaid = engine.reconcileIncrementalGCalDelta({
+    changedItems: [{ id: gcalId, status: "cancelled" }],
+    existingEventsByGcalId,
+    existingQuotesByKey,
+    candidateClients: [],
+    paidQuoteIdsForDeleted: new Set([quoteId]),
+    syncLinks: {},
+    anomalies: [],
+    manualOverrides: {},
+    now: new Date("2026-12-23T11:00:00.000Z"),
+  });
+  assert.equal(
+    resPaid.safePruneQuoteIds.includes(quoteId),
+    false,
+    "Un evento con pagamenti NON deve essere eliminato"
+  );
+});
+

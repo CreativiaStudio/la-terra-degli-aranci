@@ -2208,15 +2208,15 @@ export default function CalendarioClient({
   }, [calendarRev, gcalAuth?.last_synced_at]);
 
   // Live sync "in simbiosi" con Google Calendar:
-  // - Controlla solo calendar_rev (zero egress se invariato) ogni 20s SOLO a scheda visibile (!document.hidden).
-  // - Rientro sulla finestra/tab triggera un check immediato (throttle 8s).
-  // - Backoff esponenziale su errori 429/5xx fino a 120s per garantire massima stabilità.
+  // - Controlla solo calendar_rev (zero egress se invariato) ogni 4s SOLO a scheda visibile (!document.hidden).
+  // - Rientro sulla finestra/tab triggera un check immediato (throttle 2s).
+  // - Backoff esponenziale su errori 429/5xx fino a 60s per garantire massima stabilità.
   useEffect(() => {
     if (!gcalAuth?.connected) return;
     let disposed = false;
     let timerId: number | null = null;
-    const POLL_BASE_MS = 20_000;
-    const MAX_BACKOFF_MS = 120_000;
+    const POLL_BASE_MS = 4_000;
+    const MAX_BACKOFF_MS = 60_000;
 
     const runLiveCheck = async () => {
       if (disposed || livePollInFlightRef.current) return;
@@ -2273,7 +2273,7 @@ export default function CalendarioClient({
     const onVisibilityOrFocus = () => {
       if (typeof document !== "undefined" && document.hidden) return;
       const nowMs = Date.now();
-      if (nowMs - lastFocusCheckAtRef.current < 8_000) return;
+      if (nowMs - lastFocusCheckAtRef.current < 2_000) return;
       lastFocusCheckAtRef.current = nowMs;
       void runLiveCheck();
     };
