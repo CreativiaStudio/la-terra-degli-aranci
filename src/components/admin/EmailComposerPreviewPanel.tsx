@@ -141,7 +141,7 @@ function getStatusBadgeMeta(rec: EmailOutboxRecord): {
 }
 
 export default function EmailComposerPreviewPanel({
-  title = "Centro Notifiche & Email Tracciate (Amazon SES)",
+  title = "Centro Notifiche & Email Tracciate",
   recipientEmail,
   recipientName,
   templates,
@@ -289,7 +289,7 @@ export default function EmailComposerPreviewPanel({
         setSendFeedback(
           res.simulatedDemo
             ? `🧪 Email registrata in modalità Demo isolata verso ${effectiveTo}`
-            : `✅ Email inviata via info@laterradegliaranci.it (Amazon SES · ID: ${String(res.messageId || "").slice(0, 14)})`
+            : `✅ Email inviata da info@laterradegliaranci.it (Rif. ${String(res.messageId || "").slice(0, 14)})`
         );
       } else {
         setSendFeedback(`⚠️ ${res.error || "Invio email non riuscito"}`);
@@ -326,7 +326,7 @@ export default function EmailComposerPreviewPanel({
             💌 {title}
           </h3>
           <div style={{ fontSize: "0.78rem", color: "#6a6764", marginTop: "0.2rem" }}>
-            Mittente ufficiale isolato: <strong>info@laterradegliaranci.it</strong> (Amazon SES Milano · tracciamento aperture &amp; click in tempo reale)
+            Mittente ufficiale: <strong>info@laterradegliaranci.it</strong> · tracciamento consegne, aperture e click in tempo reale
           </div>
         </div>
         {topBadgesSlot}
@@ -477,9 +477,9 @@ export default function EmailComposerPreviewPanel({
               }}
             >
               {sending
-                ? "⏳ Invio via Amazon SES..."
+                ? "⏳ Invio email in corso..."
                 : effectiveTo
-                  ? "📨 Invia Email (Amazon SES)"
+                  ? "📨 Invia Email Ufficiale"
                   : "📨 Email cliente mancante"}
             </button>
             {customActionsSlot}
@@ -612,7 +612,7 @@ export default function EmailComposerPreviewPanel({
                 srcDoc={previewHtml}
                 style={{
                   width: "100%",
-                  height: viewport === "mobile" ? "520px" : "480px",
+                  height: viewport === "mobile" ? "580px" : "560px",
                   border: "none",
                   display: "block",
                   background: "#faf9f7",
@@ -623,7 +623,7 @@ export default function EmailComposerPreviewPanel({
         </div>
       </div>
 
-      {/* Sezione Inferiore: Tracciamento Live Email (Amazon SES + SNS) */}
+      {/* Sezione Inferiore: Tracciamento Live Email */}
       <div
         style={{
           marginTop: "1.15rem",
@@ -642,7 +642,7 @@ export default function EmailComposerPreviewPanel({
           }}
         >
           <div style={{ fontSize: "0.84rem", fontWeight: 800, color: "#1e1b18" }}>
-            📡 Tracciamento Live Aperture, Letture &amp; Click (Amazon SES + SNS)
+            📡 Tracciamento Live Aperture, Letture &amp; Click
           </div>
           <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
             <span style={{ padding: "0.24rem 0.6rem", borderRadius: 999, background: "#fef9c3", color: "#854d0e", fontSize: "0.74rem", fontWeight: 700 }}>

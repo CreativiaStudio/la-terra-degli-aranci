@@ -1219,7 +1219,7 @@ function InfoRow({ label, value }: { label: string; value: React.ReactNode }) {
   return (
     <div style={{ display: "flex", justifyContent: "space-between", gap: "1rem", padding: "0.45rem 0", borderBottom: "1px solid #f4f0ea" }}>
       <span style={{ color: "#8a847c", fontSize: "0.88rem" }}>{label}</span>
-      <span style={{ color: "#2c2a27", fontWeight: 600, fontSize: "0.9rem", textAlign: "right" }}>{value}</span>
+      <span style={{ color: "#2c2a27", fontWeight: 600, fontSize: "0.9rem", textAlign: "right", overflowWrap: "anywhere", wordBreak: "break-word" }}>{value}</span>
     </div>
   );
 }
@@ -1557,8 +1557,8 @@ function PanoramicaTab({
         </div>
         <div style={{ fontSize: "0.82rem", color: "#6a6764", marginTop: "0.2rem" }}>
           {emailCount > 0 || coccolaCount > 0
-            ? `${emailCount} email tracciate · ${coccolaCount} coccole registrate. Gestisci anteprima desktop/mobile, Amazon SES e WhatsApp nella tab dedicata.`
-            : "Nessuna email o coccola inviata al momento. Apri la tab dedicata per inviare comunicazioni tracciate via Amazon SES o WhatsApp."}
+            ? `${emailCount} email tracciate · ${coccolaCount} coccole registrate. Gestisci anteprima desktop/mobile, Email Ufficiale e WhatsApp nella tab dedicata.`
+            : "Nessuna email o coccola inviata al momento. Apri la tab dedicata per inviare comunicazioni tracciate via Email o WhatsApp."}
         </div>
       </div>
       <ActionButton primary onClick={onGoToComunicazioni}>

@@ -451,7 +451,7 @@ export async function sendCoccolaEmailSesAction(input: {
       return {
         success: false,
         outboxEntry: sesRes.entry,
-        error: sesRes.error || 'Invio tramite Amazon SES non riuscito.',
+        error: sesRes.error || 'Invio email non riuscito.',
       };
     }
 
@@ -472,7 +472,7 @@ export async function sendCoccolaEmailSesAction(input: {
     logError('EVENTI', 'Direzione TDA', 'COCCOLA_SES_ERRORE', err, { quoteId: input?.quoteId });
     return {
       success: false,
-      error: err?.message || 'Errore imprevisto durante invio email Amazon SES.',
+      error: err?.message || "Errore imprevisto durante l'invio email.",
     };
   }
 }

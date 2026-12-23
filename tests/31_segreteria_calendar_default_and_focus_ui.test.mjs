@@ -193,3 +193,30 @@ test("8. Regia Evento: tab Comunicazioni dedicata, Panoramica/Cassa lineari e fi
   assert.match(regiaSrc, /showTotalizzatori/);
 });
 
+test("9. Template email luxury con logo/banner villa e white-label senza 'Amazon SES' in UI", async () => {
+  const bannerPath = path.join(projectRoot, "public/email-banner-tda.jpg");
+  assert.equal(fs.existsSync(bannerPath), true, "public/email-banner-tda.jpg deve esistere");
+  const stat = fs.statSync(bannerPath);
+  assert.ok(stat.size > 10000 && stat.size < 200000, `Banner troppo pesante o vuoto: ${stat.size} bytes`);
+
+  const { loadModule } = await import("./test-helper.mjs");
+  const tpl = loadModule("src/lib/emailTemplatePreview.ts");
+  const html = tpl.renderBrandedTdaEmailHtml({
+    subject: "Conferma incontro",
+    bodyText: "Gentili Sposi, vi aspettiamo.",
+    recipientName: "Simone e Martina",
+    ctaLabel: "Apri Area Riservata",
+    ctaUrl: "https://ecosistema.laterradegliaranci.it/cliente?id=123",
+  });
+  assert.ok(html.includes("logo-simbolo.png"));
+  assert.ok(html.includes("email-banner-tda.jpg"));
+  assert.ok(html.includes("#e58c2c"));
+  assert.equal(/amazon ses|ses milano|\baws\b/i.test(html), false);
+  assert.equal(/\b(tenuta|banquetting|celiachia|revoca opzione)\b/i.test(html), false);
+
+  const panelSrc = read("src/components/admin/EmailComposerPreviewPanel.tsx");
+  const regiaSrc = read("src/app/admin/eventi/[id]/EventRegiaClient.tsx");
+  assert.equal(panelSrc.includes("Amazon SES"), false);
+  assert.equal(regiaSrc.includes("Amazon SES"), false);
+});
+

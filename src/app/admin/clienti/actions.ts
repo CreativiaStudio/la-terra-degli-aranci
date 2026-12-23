@@ -864,7 +864,7 @@ export async function sendClientEmailSesAction(input: {
       return {
         success: false,
         outboxEntry: sesRes.entry,
-        error: sesRes.error || 'Invio email tramite Amazon SES non riuscito.',
+        error: sesRes.error || 'Invio email non riuscito.',
       };
     }
 
@@ -881,7 +881,7 @@ export async function sendClientEmailSesAction(input: {
     });
     return {
       success: false,
-      error: err?.message || 'Errore imprevisto durante invio email Amazon SES.',
+      error: err?.message || "Errore imprevisto durante l'invio email.",
     };
   }
 }

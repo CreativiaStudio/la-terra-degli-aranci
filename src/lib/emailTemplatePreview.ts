@@ -81,10 +81,14 @@ export function formatTextParagraphsHtml(text: string): string {
     .join("");
 }
 
+const TDA_LOGO_URL = "https://ecosistema.laterradegliaranci.it/logo-simbolo.png";
+const TDA_BANNER_URL = "https://ecosistema.laterradegliaranci.it/email-banner-tda.jpg";
+
 /**
  * Genera HTML editoriale responsivo brandizzato La Terra degli Aranci
- * con layout fisso (header #1e1b18 + bordo #e58c2c, corpo leggibile su #ffffff,
- * auto-linkificazione sicura degli URL per tracking click SES e footer istituzionale).
+ * con testata istituzionale (#1e1b18 + logo ufficiale + filettatura #e58c2c),
+ * banner fotografico panoramico della Sala Bianca, corpo leggibile su #ffffff,
+ * auto-linkificazione sicura degli URL e footer istituzionale.
  */
 export function renderBrandedTdaEmailHtml(params: {
   subject: string;
@@ -109,19 +113,27 @@ export function renderBrandedTdaEmailHtml(params: {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${safeSubject}</title>
 </head>
-<body style="margin:0;padding:0;background-color:#faf9f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e1b18;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#faf9f7;padding:24px 12px;">
+<body style="margin:0;padding:0;background-color:#f4efe6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e1b18;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f4efe6;padding:24px 12px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border:1px solid #e6e1d8;border-radius:16px;overflow:hidden;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border:1px solid #e6ddd0;border-radius:18px;overflow:hidden;">
           <tr>
-            <td style="background-color:#1e1b18;padding:22px 26px;border-bottom:4px solid #e58c2c;">
-              <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#e58c2c;font-weight:700;">La Terra degli Aranci</div>
-              <div style="font-size:18px;font-weight:700;color:#ffffff;margin-top:5px;line-height:1.35;">${safeSubject || "Comunicazione dalla Direzione"}</div>
+            <td align="center" style="background-color:#1e1b18;padding:26px 28px 22px 28px;border-bottom:3px solid #e58c2c;">
+              <img src="${TDA_LOGO_URL}" alt="La Terra degli Aranci" width="54" style="display:block;width:54px;height:auto;margin:0 auto 10px auto;border:0;" />
+              <div style="font-family:Georgia,'Times New Roman',serif;font-size:13px;letter-spacing:2.5px;text-transform:uppercase;color:#f6c177;font-weight:700;line-height:1.3;">La Terra degli Aranci</div>
+              <div style="font-size:10px;letter-spacing:2px;text-transform:uppercase;color:#b9afa3;margin-top:4px;line-height:1.3;">Un giardino di emozioni &middot; Napoli</div>
+              <div style="width:44px;height:2px;background-color:#e58c2c;margin:14px auto 12px auto;"></div>
+              <div style="font-family:Georgia,'Times New Roman',serif;font-size:20px;font-weight:400;color:#ffffff;line-height:1.35;margin:0;">${safeSubject || "Comunicazione dalla Direzione"}</div>
             </td>
           </tr>
           <tr>
-            <td style="padding:26px;">
+            <td style="padding:0;line-height:0;background-color:#efeae1;">
+              <img src="${TDA_BANNER_URL}" alt="La Terra degli Aranci — Sala Bianca, Napoli" width="600" style="display:block;width:100%;max-width:600px;height:150px;object-fit:cover;border:0;" />
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px 30px 26px 30px;">
               ${
                 safeRecipient &&
                 !/^\s*(?:gentil[ie]|car[io]|ciao|buongiorno|buonasera|salve)\b/i.test(
@@ -133,17 +145,23 @@ export function renderBrandedTdaEmailHtml(params: {
               ${paragraphs || `<p style="margin:0;font-size:14px;color:#8a847c;font-style:italic;">Scrivi o seleziona una frase per visualizzare l'anteprima del messaggio...</p>`}
               ${
                 safeCtaUrl && safeCtaLabel
-                  ? `<div style="margin:22px 0 8px 0;">
-                      <a href="${safeCtaUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#e58c2c;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:10px;">${safeCtaLabel}</a>
-                    </div>`
+                  ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:26px auto 6px auto;">
+                      <tr>
+                        <td align="center" style="border-radius:999px;background-color:#e58c2c;">
+                          <a href="${safeCtaUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#e58c2c;color:#ffffff;text-decoration:none;font-weight:700;font-size:12px;letter-spacing:0.8px;text-transform:uppercase;padding:13px 28px;border-radius:999px;">${safeCtaLabel}</a>
+                        </td>
+                      </tr>
+                    </table>`
                   : ""
               }
+              <div style="width:100%;height:1px;background-color:#efeae1;margin:24px 0 0 0;"></div>
             </td>
           </tr>
           <tr>
-            <td style="background-color:#faf9f7;padding:18px 26px;border-top:1px solid #e6e1d8;font-size:12px;line-height:1.55;color:#6a6764;">
-              <strong style="color:#1e1b18;">La Terra degli Aranci</strong> · Piazzetta S. Stefano 7, 80127 Napoli<br/>
-              Per qualsiasi necessità puoi rispondere direttamente a questa email (<code>info@laterradegliaranci.it</code>).
+            <td align="center" style="background-color:#f8f5ef;padding:18px 26px 22px 26px;border-top:1px solid #e8dfd2;font-size:12px;line-height:1.65;color:#6a6764;">
+              <strong style="color:#1e1b18;font-family:Georgia,'Times New Roman',serif;font-size:13px;letter-spacing:0.5px;">La Terra degli Aranci</strong><br/>
+              Piazzetta S. Stefano 7, 80127 Napoli &middot; <a href="https://www.laterradegliaranci.it" target="_blank" rel="noopener noreferrer" style="color:#c46f18;text-decoration:none;font-weight:600;">www.laterradegliaranci.it</a><br/>
+              Per qualsiasi esigenza puoi rispondere direttamente a questa email (<span style="color:#1e1b18;font-weight:600;">info@laterradegliaranci.it</span>).
             </td>
           </tr>
         </table>
