@@ -1,0 +1,67 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+
+const projectRoot = path.resolve(import.meta.dirname, "..");
+const read = (rel) => fs.readFileSync(path.join(projectRoot, rel), "utf8");
+
+test("1. Segreteria usa vista Mese ('griglia') di default nel Calendario e supporta 'dopodomani' nel Focus", () => {
+  const seg = read("src/app/segreteria/SegreteriaClient.tsx");
+  assert.match(seg, /initialView="griglia"/, "Calendario Segreteria deve aprirsi sempre in vista Mese ('griglia')");
+  assert.match(seg, /"dopodomani"/);
+  assert.match(seg, /DOPODOMANI/);
+  assert.match(seg, /dayAfterTomorrowIso/);
+  assert.match(seg, /rangeCounts/);
+  assert.match(seg, /CoppiaFocusCard/);
+  assert.match(seg, /Coppia in Focus · Vista Segreteria iPad · Zero Prezzi/);
+});
+
+test("2. Brand Vault & includeFinancials: false intatti in Segreteria", () => {
+  const page = read("src/app/segreteria/page.tsx");
+  assert.match(page, /includeFinancials:\s*false/);
+
+  const seg = read("src/app/segreteria/SegreteriaClient.tsx");
+  const banned = /\b(banquetting|tenuta|celiachia|celiaco|revoca opzione|revoca contratto)\b/i;
+  assert.doesNotMatch(seg, banned);
+
+  // Controllo zero gradienti arancioni doppi su AppuntamentoCard
+  const start = seg.indexOf("function AppuntamentoCard(");
+  const end = seg.indexOf("function quickBtn(", start);
+  const cardSrc = seg.slice(start, end);
+  assert.doesNotMatch(cardSrc, /linear-gradient\(135deg,\s*#e58c2c/);
+  assert.match(cardSrc, /Modifica \/ Sposta/);
+  assert.match(cardSrc, /Tour Foto/);
+});
+
+test("3. cliente/page.tsx forza R2 su demo e non fa mai fallback silenzioso su Roberto Sola", async () => {
+  const cli = read("src/app/cliente/page.tsx");
+  assert.match(cli, /hydrateStoreFromCloud\(\{\s*force:\s*true,\s*scopes:\s*\["r2",\s*"tickets"\]\s*\}\)/);
+  assert.match(cli, /if \(searchId && isDemoRouteId\)/);
+  assert.match(cli, /Scenario demo non trovato/);
+
+  const { loadModule } = await import("./test-helper.mjs");
+  const { resolveClientPhase } = loadModule("src/lib/clientPhaseStandard.ts");
+  const p1 = resolveClientPhase({ demoPhase: 1 });
+  assert.equal(p1.phase, 1);
+  assert.equal(p1.permissions.showEstrattoConto, false);
+  assert.equal(p1.permissions.showTavoli, false);
+  assert.equal(p1.permissions.showConciergeTickets, false);
+
+  const p2 = resolveClientPhase({ demoPhase: 2 });
+  assert.equal(p2.phase, 2);
+  assert.equal(p2.permissions.showEstrattoConto, true);
+  assert.equal(p2.permissions.tavoliEditable, false);
+
+  const p4 = resolveClientPhase({ status: "firmato", daysLeft: 90 });
+  assert.equal(p4.phase, 4);
+  assert.equal(p4.permissions.diaryEditable, true);
+  assert.equal(p4.permissions.tavoliEditable, true);
+  assert.equal(p4.permissions.ticketsEditable, true);
+
+  const p5 = resolveClientPhase({ status: "firmato", isFrozen: true });
+  assert.equal(p5.phase, 5);
+  assert.equal(p5.permissions.readOnlyFreeze, true);
+  assert.equal(p5.permissions.tavoliEditable, false);
+});
+

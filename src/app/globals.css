@@ -467,9 +467,19 @@ input:read-only {
 }
 .tda-segreteria-card {
   display: grid;
-  grid-template-columns: minmax(160px, 0.75fr) minmax(250px, 1.5fr) minmax(190px, 1fr) minmax(220px, auto);
-  gap: 1.2rem;
-  align-items: center;
+  grid-template-columns: minmax(128px, 152px) minmax(0, 1fr) minmax(235px, 275px);
+  gap: 1.1rem;
+  align-items: start;
+}
+@media (max-width: 960px) {
+  .tda-segreteria-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.85rem;
+  }
+  .tda-seg-actions-wrap {
+    min-width: 0 !important;
+    width: 100%;
+  }
 }
 .tda-blackbox-row {
   display: grid;

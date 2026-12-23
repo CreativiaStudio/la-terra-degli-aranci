@@ -53,7 +53,7 @@ function resolveFocusedAppointment(
 }
 
 type CategoriaFilter = "tutti" | "wedding" | "privato";
-type FocusRange = "oggi" | "domani" | "settimana" | "giorno" | "tutti";
+type FocusRange = "oggi" | "domani" | "dopodomani" | "settimana" | "giorno" | "tutti";
 type LocationScope = "tutte" | "tda" | "pagodina";
 type TabId = "calendar" | "agenda" | "tour";
 
@@ -704,6 +704,7 @@ export default function SegreteriaClient({
   const [focusRange, setFocusRange] = useState<FocusRange>("tutti");
   const todayIso = useMemo(() => toIsoDate(new Date()), []);
   const tomorrowIso = useMemo(() => addDays(todayIso, 1), [todayIso]);
+  const dayAfterTomorrowIso = useMemo(() => addDays(todayIso, 2), [todayIso]);
   const weekEndIso = useMemo(() => addDays(todayIso, 7), [todayIso]);
   const [focusDate, setFocusDate] = useState<string>(todayIso);
   const [locationScope, setLocationScope] = useState<LocationScope>("tutte");
@@ -744,25 +745,41 @@ export default function SegreteriaClient({
     return indexed.filter(({ hay }) => terms.every((t) => hay.includes(t))).map(({ a }) => a);
   }, [indexed, query]);
 
-  // 2) Focus Giorno / Finestra temporale + Location
-  const preCategoria = useMemo(() => {
+  // Conteggi live per finestra temporale (dopo ricerca testuale e filtro location)
+  const searchedByLoc = useMemo(() => {
+    if (locationScope === "tutte") return searched;
     return searched.filter((a) => {
+      const isPagodina = normalize(
+        `${a.note || ""} ${a.preferenze?.noteGenerali || ""}`
+      ).includes("pagodina");
+      return locationScope === "pagodina" ? isPagodina : !isPagodina;
+    });
+  }, [searched, locationScope]);
+
+  const rangeCounts = useMemo(() => {
+    return {
+      oggi: searchedByLoc.filter((a) => a.dataAppuntamento === todayIso).length,
+      domani: searchedByLoc.filter((a) => a.dataAppuntamento === tomorrowIso).length,
+      dopodomani: searchedByLoc.filter((a) => a.dataAppuntamento === dayAfterTomorrowIso).length,
+      settimana: searchedByLoc.filter(
+        (a) => Boolean(a.dataAppuntamento && a.dataAppuntamento >= todayIso && a.dataAppuntamento <= weekEndIso)
+      ).length,
+      tutti: searchedByLoc.length,
+    };
+  }, [searchedByLoc, todayIso, tomorrowIso, dayAfterTomorrowIso, weekEndIso]);
+
+  // 2) Focus Giorno / Finestra temporale
+  const preCategoria = useMemo(() => {
+    return searchedByLoc.filter((a) => {
       const d = a.dataAppuntamento || "";
       if (focusRange === "oggi" && d !== todayIso) return false;
       if (focusRange === "domani" && d !== tomorrowIso) return false;
+      if (focusRange === "dopodomani" && d !== dayAfterTomorrowIso) return false;
       if (focusRange === "settimana" && (!d || d < todayIso || d > weekEndIso)) return false;
       if (focusRange === "giorno" && d !== focusDate) return false;
-
-      if (locationScope !== "tutte") {
-        const isPagodina = normalize(
-          `${a.note || ""} ${a.preferenze?.noteGenerali || ""}`
-        ).includes("pagodina");
-        if (locationScope === "pagodina" && !isPagodina) return false;
-        if (locationScope === "tda" && isPagodina) return false;
-      }
       return true;
     });
-  }, [searched, focusRange, todayIso, tomorrowIso, weekEndIso, focusDate, locationScope]);
+  }, [searchedByLoc, focusRange, todayIso, tomorrowIso, dayAfterTomorrowIso, weekEndIso, focusDate]);
 
   const counts = useMemo(() => {
     const wedding = preCategoria.filter((a) => a.tipo === "wedding").length;
@@ -946,17 +963,18 @@ export default function SegreteriaClient({
         </p>
       </div>
 
-      {/* Tab di navigazione touch */}
+      {/* Tab di navigazione lineare */}
       <div
         className="tda-sym-tabs"
         style={{
           display: "flex",
-          gap: "0.6rem",
-          background: "#ffffff",
-          padding: "0.5rem",
-          borderRadius: "16px",
-          boxShadow: "0 4px 14px rgba(0,0,0,0.05)",
-          marginBottom: "1.6rem",
+          flexWrap: "wrap",
+          gap: "0.35rem",
+          background: "#f5f2eb",
+          border: "1px solid #e7e2d9",
+          padding: "0.35rem",
+          borderRadius: "14px",
+          marginBottom: "1.4rem",
         }}
       >
         {[
@@ -971,23 +989,26 @@ export default function SegreteriaClient({
               type="button"
               onClick={() => setActiveTab(t.id)}
               style={{
-                flex: 1,
-                minHeight: "56px",
-                borderRadius: "12px",
-                border: "none",
-                background: active ? "#1e3a2f" : "transparent",
-                color: active ? "#ffffff" : "#44403c",
-                fontWeight: 800,
-                fontSize: "1.02rem",
+                flex: "1 1 200px",
+                minHeight: "46px",
+                padding: "0.55rem 0.9rem",
+                borderRadius: "10px",
+                border: active ? "1px solid #1e1b18" : "1px solid transparent",
+                background: active ? "#1e1b18" : "transparent",
+                color: active ? "#ffffff" : "#57534e",
+                fontWeight: 700,
+                fontSize: "0.92rem",
                 cursor: "pointer",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: "0.6rem",
-                transition: "all 0.2s",
+                gap: "0.5rem",
+                fontFamily: "inherit",
+                whiteSpace: "nowrap",
+                transition: "all 0.16s ease",
               }}
             >
-              <span style={{ fontSize: "1.3rem" }}>{t.icon}</span>
+              <span style={{ fontSize: "1.05rem" }}>{t.icon}</span>
               <span>{t.label}</span>
             </button>
           );
@@ -1120,8 +1141,19 @@ export default function SegreteriaClient({
             <KpiCard label="📅 Totale in Agenda" value={String(kpi.total)} accent="#1e3a2f" />
           </div>
 
-          {/* Filtri puliti */}
-          <div style={{ ...cardStyle, padding: "1.1rem 1.3rem", marginBottom: "1.3rem", display: "grid", gap: "0.9rem" }}>
+          {/* Filtri lineari e compatti */}
+          <div
+            style={{
+              background: "#ffffff",
+              border: "1px solid #e7e2d9",
+              borderRadius: "16px",
+              padding: "1rem 1.15rem",
+              marginBottom: "1.2rem",
+              display: "grid",
+              gap: "0.75rem",
+              boxShadow: "0 2px 10px rgba(30,27,24,0.03)",
+            }}
+          >
             <input
               type="search"
               value={query}
@@ -1129,43 +1161,61 @@ export default function SegreteriaClient({
                 setQuery(e.target.value);
                 setVisibleCount(25);
               }}
-              placeholder="🔍 Cerca per nome o telefono…"
+              placeholder="🔍 Cerca cliente, coppia, telefono o nota…"
               aria-label="Cerca appuntamenti"
               style={{
                 width: "100%",
                 boxSizing: "border-box",
-                padding: "0.85rem 1rem",
-                borderRadius: "12px",
-                border: "1px solid #e0ddd9",
+                padding: "0.62rem 0.9rem",
+                borderRadius: "10px",
+                border: "1px solid #d6cebf",
                 fontFamily: "inherit",
-                fontSize: "1.02rem",
-                background: "#fff",
-                color: "#2c2a27",
+                fontSize: "0.9rem",
+                background: "#fcfbf9",
+                color: "#1e1b18",
               }}
             />
 
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", alignItems: "center" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center" }}>
               {(
                 [
-                  { id: "oggi" as const, label: "☀️ Oggi" },
-                  { id: "domani" as const, label: "🌅 Domani" },
-                  { id: "settimana" as const, label: "📆 Prossimi 7gg" },
-                  { id: "giorno" as const, label: "🗓️ Giorno Specifico" },
-                  { id: "tutti" as const, label: "📋 Tutti" },
+                  { id: "oggi" as const, label: "Oggi", count: rangeCounts.oggi },
+                  { id: "domani" as const, label: "Domani", count: rangeCounts.domani },
+                  { id: "dopodomani" as const, label: "Dopodomani", count: rangeCounts.dopodomani },
+                  { id: "settimana" as const, label: "Prossimi 7gg", count: rangeCounts.settimana },
+                  { id: "giorno" as const, label: "🗓️ Giorno Specifico", count: undefined },
+                  { id: "tutti" as const, label: "Tutti", count: rangeCounts.tutti },
                 ] as const
-              ).map((r) => (
-                <FilterPill
-                  key={r.id}
-                  active={focusRange === r.id}
-                  onClick={() => {
-                    setFocusRange(r.id);
-                    setVisibleCount(25);
-                  }}
-                  tone="orange"
-                >
-                  {r.label}
-                </FilterPill>
-              ))}
+              ).map((r) => {
+                const active = focusRange === r.id;
+                return (
+                  <FilterPill
+                    key={r.id}
+                    active={active}
+                    onClick={() => {
+                      setFocusRange(r.id);
+                      setVisibleCount(25);
+                    }}
+                    tone="orange"
+                  >
+                    <span>{r.label}</span>
+                    {r.count !== undefined && (
+                      <span
+                        style={{
+                          fontSize: "0.7rem",
+                          padding: "0.04rem 0.4rem",
+                          borderRadius: "999px",
+                          background: active ? "rgba(255,255,255,0.22)" : "#f3efe8",
+                          color: active ? "#fff" : "#57534e",
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {r.count}
+                      </span>
+                    )}
+                  </FilterPill>
+                );
+              })}
             </div>
 
             {focusRange === "giorno" && (
@@ -1251,11 +1301,11 @@ export default function SegreteriaClient({
               </div>
             )}
 
-            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", alignItems: "center" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", alignItems: "center", paddingTop: "0.65rem", borderTop: "1px solid #f0ece4" }}>
               {([
-                { key: "tutti" as const, label: "Tutti", count: counts.tutti },
-                { key: "wedding" as const, label: "💍 Solo Wedding", count: counts.wedding },
-                { key: "privato" as const, label: "🎉 Solo Eventi Privati", count: counts.privato },
+                { key: "tutti" as const, label: "Tutte le tipologie", count: counts.tutti },
+                { key: "wedding" as const, label: "💍 Wedding", count: counts.wedding },
+                { key: "privato" as const, label: "🎉 Eventi Privati", count: counts.privato },
               ]).map((t) => (
                 <FilterPill
                   key={t.key}
@@ -1266,15 +1316,15 @@ export default function SegreteriaClient({
                   }}
                   tone="dark"
                 >
-                  {t.label}
+                  <span>{t.label}</span>
                   <span
                     style={{
-                      background: categoria === t.key ? "#e58c2c" : "#f0eee9",
-                      color: categoria === t.key ? "#fff" : "#514d48",
+                      background: categoria === t.key ? "rgba(255,255,255,0.22)" : "#f3efe8",
+                      color: categoria === t.key ? "#fff" : "#57534e",
                       borderRadius: "999px",
-                      padding: "0.05rem 0.55rem",
-                      fontSize: "0.8rem",
-                      marginLeft: "0.1rem",
+                      padding: "0.04rem 0.4rem",
+                      fontSize: "0.7rem",
+                      fontVariantNumeric: "tabular-nums",
                     }}
                   >
                     {t.count}
@@ -1282,13 +1332,13 @@ export default function SegreteriaClient({
                 </FilterPill>
               ))}
 
-              <span style={{ width: "1px", height: "26px", background: "#eae5db", margin: "0 0.2rem" }} />
+              <span style={{ width: "1px", height: "22px", background: "#e7e2d9", margin: "0 0.25rem" }} />
 
               {(
                 [
                   { id: "tutte" as const, label: "Tutte le Location" },
                   { id: "tda" as const, label: "🍊 La Terra degli Aranci" },
-                  { id: "pagodina" as const, label: "🌿 Villa Pagodina" },
+                  { id: "pagodina" as const, label: "🏡 Villa Pagodina" },
                 ] as const
               ).map((loc) => (
                 <FilterPill
@@ -1311,13 +1361,14 @@ export default function SegreteriaClient({
             {groupedDays.map((group) => {
               const isTodayGroup = group.dateKey === todayIso;
               const isTomorrowGroup = group.dateKey === tomorrowIso;
+              const isDayAfterTomorrowGroup = group.dateKey === dayAfterTomorrowIso;
               const dayHeading =
                 group.dateKey === "Senza data"
                   ? "Data da definire"
                   : formatDataLunga(group.dateKey).replace(/^./, (c) => c.toUpperCase());
 
               return (
-                <div key={group.dateKey} style={{ display: "grid", gap: "0.75rem" }}>
+                <div key={group.dateKey} style={{ display: "grid", gap: "0.65rem" }}>
                   <div
                     style={{
                       display: "flex",
@@ -1325,28 +1376,33 @@ export default function SegreteriaClient({
                       justifyContent: "space-between",
                       flexWrap: "wrap",
                       gap: "0.5rem",
-                      padding: "0.45rem 0.8rem",
+                      padding: "0.42rem 0.85rem",
                       borderRadius: "10px",
-                      background: isTodayGroup ? "#fff7ed" : "#f4efe6",
-                      border: `1px solid ${isTodayGroup ? "#fed7aa" : "#e5ddd1"}`,
+                      background: isTodayGroup ? "#fff7ed" : "#f6f3ed",
+                      border: `1px solid ${isTodayGroup ? "#fdba74" : "#e7e2d9"}`,
                     }}
                   >
                     <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                      <span style={{ fontWeight: 800, fontSize: "0.94rem", color: "#1e1b18" }}>
-                        📅 {dayHeading}
+                      <span style={{ fontWeight: 700, fontSize: "0.9rem", color: "#1e1b18", fontFamily: "Georgia, 'Playfair Display', serif" }}>
+                        {dayHeading}
                       </span>
                       {isTodayGroup && (
-                        <span style={{ fontSize: "0.7rem", fontWeight: 800, background: "#e58c2c", color: "#fff", padding: "2px 8px", borderRadius: "999px" }}>
+                        <span style={{ fontSize: "0.66rem", fontWeight: 800, background: "#c2410c", color: "#fff", padding: "2px 8px", borderRadius: "999px", letterSpacing: "0.4px" }}>
                           OGGI
                         </span>
                       )}
                       {isTomorrowGroup && (
-                        <span style={{ fontSize: "0.7rem", fontWeight: 800, background: "#1e3a2f", color: "#fff", padding: "2px 8px", borderRadius: "999px" }}>
+                        <span style={{ fontSize: "0.66rem", fontWeight: 800, background: "#1e1b18", color: "#fff", padding: "2px 8px", borderRadius: "999px", letterSpacing: "0.4px" }}>
                           DOMANI
                         </span>
                       )}
+                      {isDayAfterTomorrowGroup && (
+                        <span style={{ fontSize: "0.66rem", fontWeight: 800, background: "#57534e", color: "#fff", padding: "2px 8px", borderRadius: "999px", letterSpacing: "0.4px" }}>
+                          DOPODOMANI
+                        </span>
+                      )}
                     </div>
-                    <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "#6e6a63" }}>
+                    <span style={{ fontSize: "0.76rem", fontWeight: 700, color: "#78716c" }}>
                       {group.items.length} {group.items.length === 1 ? "visita" : "visite"}
                     </span>
                   </div>
@@ -1357,6 +1413,7 @@ export default function SegreteriaClient({
                       appointment={a}
                       todayIso={todayIso}
                       tomorrowIso={tomorrowIso}
+                      dayAfterTomorrowIso={dayAfterTomorrowIso}
                       pending={pendingId === a.id}
                       onStatus={handleStatus}
                       onOpenPreferences={() => setEditing(a)}
@@ -1431,7 +1488,7 @@ export default function SegreteriaClient({
           calendarRev={calendarData.calendarRev}
           initialMonth={calendarFocusDate ? calendarFocusDate.slice(0, 7) : undefined}
           initialDate={calendarFocusDate || undefined}
-          initialView={calendarFocusDate ? "giorno" : undefined}
+          initialView="griglia"
           onFocusAppointmentDate={(iso) => {
             setFocusRange("giorno");
             setFocusDate(iso);
@@ -1497,25 +1554,29 @@ function KpiCard({
   return (
     <div
       style={{
-        ...cardStyle,
-        padding: "1.1rem 1.3rem",
-        borderTop: `5px solid ${accent}`,
-        background: highlight ? "#fff7ed" : "#fff",
-        boxShadow: highlight ? "0 10px 26px rgba(229,140,44,0.18)" : cardStyle.boxShadow,
+        background: highlight ? "#fffaf5" : "#ffffff",
+        border: "1px solid #e7e2d9",
+        borderTop: `3px solid ${accent}`,
+        borderRadius: "14px",
+        padding: "0.9rem 1.1rem",
+        boxShadow: "0 2px 8px rgba(30,27,24,0.03)",
+        minWidth: 0,
       }}
     >
       <div
         style={{
-          fontSize: "0.78rem",
+          fontSize: "0.68rem",
           textTransform: "uppercase",
-          letterSpacing: "0.6px",
-          color: "#9a948c",
+          letterSpacing: "1px",
+          color: "#78716c",
           fontWeight: 800,
         }}
       >
         {label}
       </div>
-      <div style={{ fontSize: "1.8rem", fontWeight: 800, color: accent, marginTop: "0.15rem" }}>{value}</div>
+      <div style={{ fontSize: "1.65rem", fontWeight: 800, color: "#1e1b18", marginTop: "0.18rem", fontVariantNumeric: "tabular-nums" }}>
+        {value}
+      </div>
     </div>
   );
 }
@@ -1537,8 +1598,8 @@ function FilterPill({
 }) {
   const activeStyles: CSSProperties =
     tone === "orange"
-      ? { background: "#e58c2c", color: "#fff", border: "1px solid #c9791f" }
-      : { background: "#1e3a2f", color: "#f5efe6", border: "1px solid #1e3a2f" };
+      ? { background: "#c2410c", color: "#ffffff", border: "1px solid #c2410c" }
+      : { background: "#1e1b18", color: "#ffffff", border: "1px solid #1e1b18" };
 
   return (
     <button
@@ -1547,18 +1608,20 @@ function FilterPill({
       aria-pressed={active}
       style={{
         cursor: "pointer",
-        minHeight: "46px",
-        padding: "0.55rem 1.1rem",
+        minHeight: "36px",
+        padding: "0.36rem 0.78rem",
         borderRadius: "999px",
-        border: "1px solid #e0ddd9",
-        background: active ? activeStyles.background : "#fff",
-        color: active ? activeStyles.color : "#514d48",
-        fontWeight: 800,
-        fontSize: "0.92rem",
+        border: active ? activeStyles.border : "1px solid #e2dbd0",
+        background: active ? activeStyles.background : "#faf8f5",
+        color: active ? activeStyles.color : "#44403c",
+        fontWeight: 700,
+        fontSize: "0.8rem",
         fontFamily: "inherit",
         display: "inline-flex",
         alignItems: "center",
-        gap: "0.4rem",
+        gap: "0.35rem",
+        whiteSpace: "nowrap",
+        transition: "all 0.14s ease",
       }}
     >
       {children}
@@ -2028,6 +2091,7 @@ function AppuntamentoCard({
   appointment: a,
   todayIso,
   tomorrowIso,
+  dayAfterTomorrowIso,
   pending,
   onStatus,
   onOpenPreferences,
@@ -2037,6 +2101,7 @@ function AppuntamentoCard({
   appointment: Appointment;
   todayIso: string;
   tomorrowIso: string;
+  dayAfterTomorrowIso: string;
   pending: boolean;
   onStatus: (id: string, stato: Appointment["stato"]) => void;
   onOpenPreferences: () => void;
@@ -2048,6 +2113,7 @@ function AppuntamentoCard({
   const wa = whatsappNumber(a.telefono);
   const isToday = a.dataAppuntamento === todayIso;
   const isTomorrow = a.dataAppuntamento === tomorrowIso;
+  const isDayAfter = a.dataAppuntamento === dayAfterTomorrowIso;
   const isPast = Boolean(a.dataAppuntamento && a.dataAppuntamento < todayIso);
   const saved = hasPreferences(a);
   const [mobExpanded, setMobExpanded] = useState(false);
@@ -2059,68 +2125,97 @@ function AppuntamentoCard({
   );
 
   const dateBadge: CSSProperties = isToday
-    ? { background: "linear-gradient(135deg, #e58c2c 0%, #c9791f 100%)", color: "#fff", border: "1px solid #c9791f" }
-    : isTomorrow
-      ? { background: "#fff7ed", color: "#c2410c", border: "1px solid #fed7aa" }
-      : { background: isPast ? "#f0eee9" : "#fff", color: "#514d48", border: "1px solid #e0ddd9" };
+    ? { background: "#fff7ed", color: "#c2410c", border: "1px solid #fdba74" }
+    : isTomorrow || isDayAfter
+      ? { background: "#f5f2eb", color: "#44403c", border: "1px solid #dcd4c6" }
+      : { background: isPast ? "#f5f5f4" : "#faf8f5", color: "#57534e", border: "1px solid #e7e2d9" };
 
   return (
     <div
       className="tda-segreteria-card"
       style={{
-        ...cardStyle,
-        padding: "1.2rem 1.4rem",
-        borderLeft: isToday ? "6px solid #e58c2c" : "1px solid #efe7db",
-        opacity: a.stato === "annullato" ? 0.65 : 1,
+        background: "#ffffff",
+        border: "1px solid #e7e2d9",
+        borderLeft: isToday ? "4px solid #c2410c" : "4px solid #e7e2d9",
+        borderRadius: "14px",
+        padding: "1rem 1.15rem",
+        boxShadow: "0 2px 8px rgba(30,27,24,0.03)",
+        opacity: a.stato === "annullato" ? 0.62 : 1,
       }}
     >
-      {/* Data e orario */}
-      <div style={{ display: "grid", gap: "0.45rem", justifyItems: "start" }}>
+      {/* Colonna 1: Orario, Data & Tipologia */}
+      <div style={{ display: "grid", gap: "0.35rem", justifyItems: "start" }}>
+        <div
+          style={{
+            fontWeight: 800,
+            fontSize: "1.22rem",
+            color: isToday ? "#c2410c" : "#1e1b18",
+            fontVariantNumeric: "tabular-nums",
+            lineHeight: 1.15,
+          }}
+        >
+          {a.orarioAppuntamento || "--:--"}
+        </div>
         <span
           style={{
             ...dateBadge,
-            borderRadius: "10px",
-            padding: "0.5rem 0.85rem",
-            fontWeight: 800,
-            fontSize: "0.92rem",
+            borderRadius: "999px",
+            padding: "0.18rem 0.6rem",
+            fontWeight: 700,
+            fontSize: "0.72rem",
             whiteSpace: "nowrap",
           }}
         >
-          {(isToday ? "☀️ OGGI · " : isTomorrow ? "🌅 DOMANI · " : "") + formatDataBreve(a.dataAppuntamento)}
-        </span>
-        <span style={{ fontWeight: 800, fontSize: "1.4rem", color: isToday ? "#c2410c" : "#1e1b18" }}>
-          🕐 {a.orarioAppuntamento || "--:--"}
+          {isToday
+            ? `Oggi · ${formatDataBreve(a.dataAppuntamento)}`
+            : isTomorrow
+              ? `Domani · ${formatDataBreve(a.dataAppuntamento)}`
+              : isDayAfter
+                ? `Dopodomani · ${formatDataBreve(a.dataAppuntamento)}`
+                : formatDataBreve(a.dataAppuntamento)}
         </span>
         <span
           style={{
-            background: isWedding ? "#fce7f3" : "#ede9fe",
-            color: isWedding ? "#9d174d" : "#5b21b6",
-            padding: "0.25rem 0.75rem",
+            background: isWedding ? "#fff1f2" : "#eff6ff",
+            color: isWedding ? "#be123c" : "#1d4ed8",
+            border: `1px solid ${isWedding ? "#fecdd3" : "#bfdbfe"}`,
+            padding: "0.16rem 0.56rem",
             borderRadius: "999px",
-            fontSize: "0.78rem",
-            fontWeight: 800,
+            fontSize: "0.7rem",
+            fontWeight: 700,
             whiteSpace: "nowrap",
           }}
         >
-          {isWedding ? "💍 Wedding" : "🎉 Evento Privato"}
+          {isWedding ? "💍 Matrimonio" : "🎉 Evento Privato"}
         </span>
       </div>
 
-      {/* Identità + contatti + dettagli */}
-      <div style={{ minWidth: 0 }}>
-        <div style={{ fontWeight: 800, fontSize: "1.2rem", color: "#1e1b18" }}>{displayName(a)}</div>
-        {isWedding && partner && (
-          <div style={{ fontSize: "0.9rem", color: "#6a6764", marginTop: "0.1rem" }}>
-            💞 {fullName(a)} &amp; {partner}
-          </div>
-        )}
+      {/* Colonna 2: Identità, Contatti, Periodo Evento & Note */}
+      <div style={{ minWidth: 0, display: "grid", gap: "0.4rem" }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", flexWrap: "wrap" }}>
+          <span
+            style={{
+              fontWeight: 600,
+              fontSize: "1.08rem",
+              color: "#1e1b18",
+              fontFamily: "Georgia, 'Playfair Display', serif",
+            }}
+          >
+            {displayName(a)}
+          </span>
+          {isWedding && partner && (
+            <span style={{ fontSize: "0.82rem", color: "#78716c" }}>
+              ({fullName(a)} &amp; {partner})
+            </span>
+          )}
+        </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.55rem", alignItems: "center", marginTop: "0.6rem", fontSize: "0.9rem" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", alignItems: "center", fontSize: "0.82rem" }}>
           {a.telefono ? (
             <>
               <a
                 href={`tel:${a.telefono.replace(/[^\d+]/g, "")}`}
-                style={{ color: "#2c2a27", fontWeight: 700, textDecoration: "none" }}
+                style={{ color: "#1e1b18", fontWeight: 700, textDecoration: "none" }}
               >
                 📞 {a.telefono}
               </a>
@@ -2130,16 +2225,17 @@ function AppuntamentoCard({
                   target="_blank"
                   rel="noopener noreferrer"
                   style={{
-                    background: "#25d366",
-                    color: "#fff",
-                    padding: "0.35rem 0.85rem",
+                    background: "#ecfdf5",
+                    color: "#15803d",
+                    border: "1px solid #bbf7d0",
+                    padding: "0.18rem 0.6rem",
                     borderRadius: "999px",
-                    fontWeight: 800,
-                    fontSize: "0.82rem",
+                    fontWeight: 700,
+                    fontSize: "0.74rem",
                     textDecoration: "none",
                     display: "inline-flex",
                     alignItems: "center",
-                    gap: "0.3rem",
+                    gap: "0.25rem",
                   }}
                 >
                   💬 WhatsApp
@@ -2147,65 +2243,80 @@ function AppuntamentoCard({
               )}
             </>
           ) : (
-            <span style={{ color: "#b5b0a8" }}>📞 Telefono n.d.</span>
+            <span style={{ color: "#a8a29e" }}>Telefono n.d.</span>
           )}
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", marginTop: "0.6rem", fontSize: "0.82rem" }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", fontSize: "0.74rem", alignItems: "center" }}>
           <span
             style={{
-              background: "#faf7f2",
-              border: "1px solid #efe7db",
+              background: "#faf8f5",
+              border: "1px solid #e7e2d9",
               borderRadius: "999px",
-              padding: "0.2rem 0.7rem",
+              padding: "0.14rem 0.56rem",
               fontWeight: 700,
-              color: "#7c3f08",
+              color: "#57534e",
             }}
           >
-            🎯 {INTERESSE_LABEL[a.interesse]}
+            {INTERESSE_LABEL[a.interesse]}
           </span>
           {a.ospitiPrevisti ? (
             <span
               style={{
-                background: "#faf7f2",
-                border: "1px solid #efe7db",
+                background: "#faf8f5",
+                border: "1px solid #e7e2d9",
                 borderRadius: "999px",
-                padding: "0.2rem 0.7rem",
-                color: "#514d48",
+                padding: "0.14rem 0.56rem",
+                color: "#57534e",
+                fontWeight: 600,
               }}
             >
               👥 {a.ospitiPrevisti} ospiti
             </span>
           ) : null}
-        </div>
-      </div>
-
-      {/* Periodo evento + note */}
-      <div className={mobExpanded ? undefined : "tda-desktop-only"}>
-        <div style={{ display: "grid", gap: "0.35rem", fontSize: "0.92rem", minWidth: 0 }}>
-          <div>
-            <span style={{ color: "#9a948c", fontSize: "0.75rem", textTransform: "uppercase", fontWeight: 800 }}>
-              Periodo evento
+          {a.dataEventoPresunta && (
+            <span
+              style={{
+                background: "#faf8f5",
+                border: "1px solid #e7e2d9",
+                borderRadius: "999px",
+                padding: "0.14rem 0.56rem",
+                color: "#57534e",
+                fontWeight: 600,
+              }}
+            >
+              📆 Periodo: {a.dataEventoPresunta}
             </span>
-            <div style={{ fontWeight: 700 }}>📆 {a.dataEventoPresunta || "Da definire"}</div>
-          </div>
-          {a.note && <NoteBlock note={a.note} />}
+          )}
           {saved && (
-            <div style={{ color: "#166534", fontWeight: 800, fontSize: "0.82rem" }}>
-              ✅ Preferenze già registrate
-            </div>
+            <span
+              style={{
+                background: "#f0fdf4",
+                border: "1px solid #bbf7d0",
+                borderRadius: "999px",
+                padding: "0.14rem 0.56rem",
+                color: "#15803d",
+                fontWeight: 700,
+              }}
+            >
+              ✓ Preferenze salvate
+            </span>
           )}
         </div>
+
+        <div className={mobExpanded ? undefined : "tda-desktop-only"}>
+          {a.note && <NoteBlock note={a.note} />}
+        </div>
       </div>
 
-      {/* Stato + azioni */}
-      <div className="tda-seg-actions-wrap" style={{ display: "grid", gap: "0.55rem", justifyItems: "stretch", minWidth: "220px" }}>
+      {/* Colonna 3: Stato + Gerarchia Azioni Lineare */}
+      <div className="tda-seg-actions-wrap" style={{ display: "grid", gap: "0.45rem", justifyItems: "stretch" }}>
         <span
           style={{
             ...STATO_STYLE[a.stato],
             borderRadius: "999px",
-            padding: "0.35rem 0.8rem",
-            fontSize: "0.82rem",
+            padding: "0.24rem 0.7rem",
+            fontSize: "0.74rem",
             fontWeight: 800,
             textAlign: "center",
           }}
@@ -2213,26 +2324,24 @@ function AppuntamentoCard({
           {STATO_LABEL[a.stato]}
         </span>
 
-        {/* AZIONE CHIAVE: nessun "Crea Preventivo", solo Preferenze Visita. */}
+        {/* Azione Primaria */}
         <button
           type="button"
           onClick={onOpenPreferences}
           style={{
-            minHeight: "54px",
-            borderRadius: "12px",
+            minHeight: "40px",
+            padding: "0.45rem 0.85rem",
+            borderRadius: "10px",
             border: "none",
-            background: saved
-              ? "linear-gradient(135deg, #1e3a2f 0%, #2f5a48 100%)"
-              : "linear-gradient(135deg, #e58c2c 0%, #c9791f 100%)",
-            color: "#fff",
-            fontWeight: 800,
-            fontSize: "0.98rem",
+            background: saved ? "#1e3a2f" : "#1e1b18",
+            color: "#ffffff",
+            fontWeight: 700,
+            fontSize: "0.84rem",
             cursor: "pointer",
-            boxShadow: saved ? "0 5px 16px rgba(30,58,47,0.28)" : "0 5px 16px rgba(229,140,44,0.32)",
             fontFamily: "inherit",
           }}
         >
-          {saved ? "✏️ Modifica Preferenze ✨" : "📝 Inserisci Preferenze Visita"}
+          {saved ? "✏️ Modifica Preferenze" : "📝 Inserisci Preferenze"}
         </button>
 
         <button
@@ -2241,51 +2350,75 @@ function AppuntamentoCard({
           onClick={() => setMobExpanded((v) => !v)}
           aria-expanded={mobExpanded}
           style={{
-            minHeight: "42px",
-            borderRadius: "10px",
+            minHeight: "36px",
+            borderRadius: "9px",
             border: "1px solid #d6cebf",
-            background: "#faf7f2",
-            color: "#1e1b18",
+            background: "#faf8f5",
+            color: "#44403c",
             fontWeight: 700,
-            fontSize: "0.86rem",
+            fontSize: "0.78rem",
             cursor: "pointer",
             fontFamily: "inherit",
           }}
         >
-          {mobExpanded ? "Nascondi dettagli e azioni ▲" : "Mostra dettagli e azioni ▾"}
+          {mobExpanded ? "Nascondi azioni ▲" : "Altre azioni e note ▾"}
         </button>
 
         <div className={mobExpanded ? undefined : "tda-desktop-only"}>
-          <div style={{ display: "grid", gap: "0.55rem" }}>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={onEditDetails}
-              style={{
-                minHeight: "46px",
-                borderRadius: "12px",
-                border: "1px solid #c9791f",
-                background: "linear-gradient(135deg, #e58c2c 0%, #c9791f 100%)",
-                color: "#fff",
-                fontWeight: 800,
-                fontSize: "0.92rem",
-                cursor: pending ? "wait" : "pointer",
-                fontFamily: "inherit",
-                boxShadow: "0 5px 16px rgba(229,140,44,0.28)",
-              }}
-            >
-              ✏️ Modifica / Sposta
-            </button>
+          <div style={{ display: "grid", gap: "0.4rem" }}>
+            {/* Azioni Secondarie 2-up pulite */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.35rem" }}>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={onEditDetails}
+                style={{
+                  minHeight: "36px",
+                  padding: "0.32rem 0.55rem",
+                  borderRadius: "9px",
+                  border: "1px solid #d6cebf",
+                  background: "#ffffff",
+                  color: "#1e1b18",
+                  fontWeight: 700,
+                  fontSize: "0.76rem",
+                  cursor: pending ? "wait" : "pointer",
+                  fontFamily: "inherit",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                ✏️ Modifica / Sposta
+              </button>
+              <button
+                type="button"
+                onClick={onStartTour}
+                style={{
+                  minHeight: "36px",
+                  padding: "0.32rem 0.55rem",
+                  borderRadius: "9px",
+                  border: "1px solid #d6cebf",
+                  background: "#f8faf9",
+                  color: "#1e3a2f",
+                  fontWeight: 700,
+                  fontSize: "0.76rem",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                🌿 Tour Foto
+              </button>
+            </div>
 
-            <div className="tda-sym-grid-2" style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+            {/* Cambio Stato rapido compatto */}
+            <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
               {a.stato !== "confermato" && (
                 <button
                   type="button"
                   disabled={pending}
                   onClick={() => onStatus(a.id, "confermato")}
-                  style={quickBtn("#166534")}
+                  style={{ ...quickBtn("#166534"), flex: "1 1 0", minHeight: "32px", fontSize: "0.74rem", padding: "0.26rem 0.5rem" }}
                 >
-                  ✅ Conferma
+                  ✓ Conferma
                 </button>
               )}
               {a.stato !== "effettuato" && (
@@ -2293,30 +2426,12 @@ function AppuntamentoCard({
                   type="button"
                   disabled={pending}
                   onClick={() => onStatus(a.id, "effettuato")}
-                  style={quickBtn("#5b21b6")}
+                  style={{ ...quickBtn("#5b21b6"), flex: "1 1 0", minHeight: "32px", fontSize: "0.74rem", padding: "0.26rem 0.5rem" }}
                 >
-                  🟣 Effettuato
+                  Effettuato
                 </button>
               )}
             </div>
-
-            <button
-              type="button"
-              onClick={onStartTour}
-              style={{
-                minHeight: "48px",
-                borderRadius: "12px",
-                border: "1px solid #cde3d6",
-                background: "#f0fdf4",
-                color: "#166534",
-                fontWeight: 800,
-                fontSize: "0.9rem",
-                cursor: "pointer",
-                fontFamily: "inherit",
-              }}
-            >
-              🌿 Fai Tour Fotografico con questa Coppia
-            </button>
           </div>
         </div>
       </div>

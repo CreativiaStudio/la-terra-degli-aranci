@@ -13,6 +13,11 @@ import type { ServiceTicket } from "@/lib/localDb";
 import type { SeatingPlanState } from "@/lib/seatingPlan";
 import { getEventFreezeStatus } from "@/lib/eventWindow";
 import { isDemoEntity } from "@/lib/demoRolePlay";
+import {
+  CLIENT_PHASE_DEFINITIONS,
+  resolveClientPhase,
+  type ClientPhaseNumber,
+} from "@/lib/clientPhaseStandard";
 
 interface ClientPortalWrapperProps {
   quote: any;
@@ -95,6 +100,16 @@ export default function ClientPortalWrapper({
       setDaysLeft(diff > 0 ? diff : 0);
     }
   }, [eventDateStr]);
+
+  const isEventFrozen = getEventFreezeStatus(eventDateStr).isFrozen && !isHistorical;
+  const currentPhase = resolveClientPhase({
+    demoPhase: quote?.demo_phase,
+    status: quote?.status,
+    isHistorical,
+    isFrozen: isEventFrozen,
+    daysLeft,
+  });
+  const perms = currentPhase.permissions;
 
   // Avviso riutilizzabile per le sezioni operative bloccate in attesa di firma.
   const lockedSectionNotice = (
@@ -562,6 +577,66 @@ export default function ClientPortalWrapper({
           </div>
         )}
 
+        {/* Barra Standard Progressiva "Bibbia Fasi 1–5" */}
+        <div
+          aria-label="Percorso progressivo dell'evento"
+          style={{
+            background: "#ffffff",
+            border: "1px solid #ece3d5",
+            borderRadius: "16px",
+            padding: "0.85rem 1.05rem",
+            marginBottom: "1rem",
+            boxShadow: "0 2px 10px rgba(30,27,24,0.03)",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.6rem" }}>
+            <span style={{ fontSize: "0.78rem", fontWeight: 800, color: "#1e1b18" }}>
+              {isEng ? currentPhase.titleEn : currentPhase.titleIt}
+            </span>
+            <span
+              style={{
+                fontSize: "0.7rem",
+                fontWeight: 800,
+                padding: "0.14rem 0.55rem",
+                borderRadius: "999px",
+                background: currentPhase.badgeBg,
+                color: currentPhase.badgeColor,
+                border: `1px solid ${currentPhase.badgeBorder}`,
+              }}
+            >
+              {currentPhase.shortLabel}
+            </span>
+          </div>
+          <div className="tda-client-journey">
+            {([1, 2, 3, 4, 5] as ClientPhaseNumber[]).map((num) => {
+              const def = CLIENT_PHASE_DEFINITIONS[num];
+              const isCurrent = num === currentPhase.phase;
+              const isDone = num < currentPhase.phase;
+              return (
+                <div
+                  key={num}
+                  style={{
+                    padding: "0.35rem 0.6rem",
+                    borderRadius: "10px",
+                    fontSize: "0.72rem",
+                    fontWeight: isCurrent ? 800 : 700,
+                    textAlign: "center",
+                    background: isCurrent ? "#1e1b18" : isDone ? "#f0fdf4" : "#faf8f5",
+                    color: isCurrent ? "#ffffff" : isDone ? "#166534" : "#a8a29e",
+                    border: `1px solid ${isCurrent ? "#1e1b18" : isDone ? "#bbf7d0" : "#ece3d5"}`,
+                    whiteSpace: "nowrap",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                  }}
+                >
+                  {isDone ? "✓ " : isCurrent ? "● " : ""}
+                  {def.shortLabel}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Navigazione Unificata 1-Tap */}
         <div
           className="tab-nav tda-sym-tabs tda-client-nav"
@@ -593,11 +668,13 @@ export default function ClientPortalWrapper({
               transition: "all 0.2s",
             }}
           >
-            📋 {isHistorical ? (isEng ? "Historical Archive" : "Archivio Storico") : (isEng ? "Contract & Proposal" : "Preventivo & Contratto")}
+            {currentPhase.phase === 1
+              ? (isEng ? "📋 Welcome & Visit" : "📋 Riepilogo Visita")
+              : `📋 ${isHistorical ? (isEng ? "Historical Archive" : "Archivio Storico") : (isEng ? "Contract & Proposal" : "Preventivo & Contratto")}`}
           </button>
 
-          {/* Piano Acconti (solo firmato attivo) */}
-          {quote?.status === "firmato" && !isHistorical && (
+          {/* Piano Acconti (da Fase 2 in poi, non storico) */}
+          {perms.showEstrattoConto && quote?.status === "firmato" && !isHistorical && (
             <button
               type="button"
               onClick={() => setActiveTab("acconti")}
@@ -617,8 +694,8 @@ export default function ClientPortalWrapper({
             </button>
           )}
 
-          {/* Wedding Diary: ESCLUSIVO per chi si sposa */}
-          {isWedding && !isHistorical && (
+          {/* Wedding Diary: ESCLUSIVO per chi si sposa (visibile da Fase 2 in poi) */}
+          {isWedding && !isHistorical && perms.showDiary && (
             <button
               type="button"
               onClick={() => setActiveTab("diary")}
@@ -638,7 +715,7 @@ export default function ClientPortalWrapper({
                 gap: "0.45rem",
               }}
             >
-              <span>📖</span>
+              <span>{perms.diaryEditable ? "📖" : "🔒"}</span>
               <span>{isEng ? "Wedding Diary" : "Wedding Diary"}</span>
               {diaryProgress < 80 && (
                 <span style={{ fontSize: "0.7rem", padding: "0.1rem 0.5rem", borderRadius: "999px", background: activeTab === "diary" ? "rgba(255,255,255,0.25)" : "#fdeacd", color: activeTab === "diary" ? "#ffffff" : "#9a5a10", fontWeight: 700 }}>
@@ -648,8 +725,8 @@ export default function ClientPortalWrapper({
             </button>
           )}
 
-          {/* Invitati & Tavoli: ESCLUSIVO per chi si sposa */}
-          {isWedding && !isHistorical && (
+          {/* Invitati & Tavoli: ESCLUSIVO per chi si sposa (visibile da Fase 2 in poi) */}
+          {isWedding && !isHistorical && perms.showTavoli && (
             <button
               type="button"
               onClick={() => setActiveTab("tavoli")}
@@ -665,12 +742,12 @@ export default function ClientPortalWrapper({
                 transition: "all 0.2s",
               }}
             >
-              🪑 {isEng ? "Guests & Tables" : "Invitati & Tavoli"}
+              {perms.tavoliEditable ? "🪑" : "🔒"} {isEng ? "Guests & Tables" : "Invitati & Tavoli"}
             </button>
           )}
 
-          {/* Richieste & Ticket (tutti gli eventi attivi) */}
-          {!isHistorical && (
+          {/* Richieste & Ticket (da Fase 3 in poi per eventi attivi) */}
+          {!isHistorical && perms.showConciergeTickets && (
             <button
               type="button"
               onClick={() => setActiveTab("concierge")}

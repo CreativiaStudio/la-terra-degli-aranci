@@ -33,7 +33,7 @@ interface PageProps {
 }
 
 export default async function ClientPortalPage({ searchParams }: PageProps) {
-  await hydrateStoreFromCloud({ scopes: ["r2", "tickets"] });
+  await hydrateStoreFromCloud({ force: true, scopes: ["r2", "tickets"] });
   const params = await searchParams;
   const session = await getServerSession();
   const clientSession = await getClientSessionFromCookie();
@@ -248,6 +248,34 @@ export default async function ClientPortalPage({ searchParams }: PageProps) {
       },
     };
   } else if (!selectedQuote) {
+    if (searchId && isDemoRouteId) {
+      return (
+        <div style={{ maxWidth: "620px", margin: "5rem auto", textAlign: "center", fontFamily: "'Outfit', sans-serif", padding: "2rem" }}>
+          <div style={{ fontSize: "2.4rem", marginBottom: "0.75rem" }}>🎭</div>
+          <h1 style={{ fontFamily: "Georgia, serif", color: "#1e1b18", marginBottom: "0.5rem" }}>
+            Scenario demo non trovato
+          </h1>
+          <p style={{ color: "#57534e", lineHeight: 1.6, marginBottom: "1.4rem" }}>
+            Lo scenario richiesto (<code>{searchId}</code>) non è ancora stato inizializzato in questo ambiente.
+            Apri la console Percorsi Demo e premi <strong>Inizializza / Ripristina Tutti gli Scenari</strong>.
+          </p>
+          <a
+            href="/admin/demo-percorso"
+            style={{
+              display: "inline-block",
+              padding: "0.75rem 1.4rem",
+              borderRadius: "10px",
+              background: "#1e1b18",
+              color: "#ffffff",
+              fontWeight: 700,
+              textDecoration: "none",
+            }}
+          >
+            ← Torna a Demo Percorsi A · B · C
+          </a>
+        </div>
+      );
+    }
     selectedQuote = {
       id: searchId || "roberto-sola-preview",
       client_id: searchId || "client-roberto-sola",
