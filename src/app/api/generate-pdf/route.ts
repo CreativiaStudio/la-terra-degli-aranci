@@ -45,9 +45,15 @@ export async function POST(req: NextRequest) {
     await hydrateStoreFromCloud().catch(() => undefined);
     const preventivo = String(body.preventivo || "");
     const allQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
-    const matchingQuote = preventivo
+    let matchingQuote = preventivo
       ? findUniqueQuoteByIdOrPrefix(allQuotes, preventivo)
       : undefined;
+    if (preventivo && !matchingQuote) {
+      await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
+      invalidateDataCache("quotes");
+      const refreshedQuotes = await getQuotesFast().catch(() => getAllQuotesLocal());
+      matchingQuote = findUniqueQuoteByIdOrPrefix(refreshedQuotes, preventivo);
+    }
 
     // S1: un contratto definitivo (Fase 2) è già stato formalizzato per questo
     // preventivo. Rigenerare il PDF Fase 1 lo sovrascriverebbe: blocchiamo.

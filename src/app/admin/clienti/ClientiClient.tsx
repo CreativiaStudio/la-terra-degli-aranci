@@ -35,8 +35,9 @@ export interface ClienteRow {
   telefoniSecondari?: string[];
   emailSecondarie?: string[];
   tipoCliente?: "azienda" | "privato";
-  /** Tag assegnati: VIP Club TDA, Sposi, Privato, Nuovo. */
+  /** Tag assegnati: VIP Club TDA, Sposi, Privato, Preventivo, Nuovo. */
   tags: string[];
+  provenienza?: string;
   isClub: boolean;
   isOpenDay?: boolean;
   isDemo?: boolean;
@@ -45,6 +46,18 @@ export interface ClienteRow {
   eventi: ClienteEventoRow[];
   /** true se il cliente ha un evento confermato/in regia/svolto o una quote firmata. */
   hasSignedContract: boolean;
+  primaryPhase?: string;
+  phaseLabel?: string;
+  phaseBg?: string;
+  phaseColor?: string;
+  phaseBorder?: string;
+  hasContract?: boolean;
+  hasEventoAttivo?: boolean;
+  hasOpzione?: boolean;
+  isSoloPreventivo?: boolean;
+  isSoloAppuntamento?: boolean;
+  isStaleCleanupCandidate?: boolean;
+  daysInactive?: number | null;
 }
 
 interface ClientiClientProps {
@@ -239,7 +252,7 @@ function EventiCell({ eventi }: { eventi: ClienteEventoRow[] }) {
       : `/admin/eventi/${ev.id}`;
 
   return (
-    <div style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", flexWrap: "nowrap" }}>
+    <div style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", flexWrap: "wrap", maxWidth: "100%" }}>
       <a
         href={eventHref(primo)}
         title={`${primo.codice ? `[${primo.codice}] ` : ""}${primo.titolo} · ${formatDate(primo.data)} · ${primo.formula}`}
@@ -421,8 +434,13 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       if (selectedType === "privato" && !clienteHasPrivato(c)) return false;
 
       if (selectedStage === "firmato" && !c.hasSignedContract) return false;
-      if (selectedStage === "opzione" && !c.eventi?.some((ev) => ev.stage === "opzione")) return false;
-      if (selectedStage === "lead" && (c.hasSignedContract || c.eventi?.some((ev) => ev.stage === "opzione"))) return false;
+      if (selectedStage === "contratto" && !(c.hasContract || c.hasSignedContract)) return false;
+      if (selectedStage === "evento_attivo" && !c.hasEventoAttivo) return false;
+      if (selectedStage === "opzione" && !(c.hasOpzione || c.eventi?.some((ev) => ev.stage === "opzione"))) return false;
+      if (selectedStage === "solo_preventivo" && !c.isSoloPreventivo) return false;
+      if (selectedStage === "solo_appuntamento" && !c.isSoloAppuntamento) return false;
+      if (selectedStage === "da_pulire" && !c.isStaleCleanupCandidate) return false;
+      if (selectedStage === "lead" && (c.hasSignedContract || c.hasContract || c.hasOpzione || c.isSoloPreventivo || c.eventi?.some((ev) => ev.stage === "opzione"))) return false;
       if (selectedStage === "openday" && !c.isOpenDay && !c.tags?.some((t) => t.toLowerCase().includes("open"))) return false;
       if (selectedStage === "demo" && !c.isDemo) return false;
       if (selectedStage === "reali" && c.isDemo) return false;
@@ -461,6 +479,30 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
   const clubMembers = clienti.filter((c) => c.isClub).length;
   const repeatClients = clienti.filter((c) => c.eventiCount > 1).length;
   const loyaltyRate = totalClients > 0 ? Math.round((repeatClients / totalClients) * 100) : 0;
+
+  const phaseCounts = useMemo(
+    () => ({
+      solo_appuntamento: clienti.filter((c) => c.isSoloAppuntamento).length,
+      solo_preventivo: clienti.filter((c) => c.isSoloPreventivo).length,
+      opzione: clienti.filter((c) => c.hasOpzione || c.eventi?.some((ev) => ev.stage === "opzione")).length,
+      contratto: clienti.filter((c) => c.hasContract || c.hasSignedContract).length,
+      evento_attivo: clienti.filter((c) => c.hasEventoAttivo).length,
+      svolto: clienti.filter((c) => c.eventi?.some((ev) => ev.stage === "svolto")).length,
+      da_pulire: clienti.filter((c) => c.isStaleCleanupCandidate).length,
+    }),
+    [clienti]
+  );
+
+  const quickPhasePills: Array<{ key: string; label: string; count: number; accent: string; bg: string; border: string }> = [
+    { key: "all", label: "Tutti", count: totalClients, accent: "#1e1b18", bg: "#f5f5f4", border: "#d6d3d1" },
+    { key: "solo_appuntamento", label: "📅 Prenotato / Visita", count: phaseCounts.solo_appuntamento, accent: "#1d4ed8", bg: "#eff6ff", border: "#bfdbfe" },
+    { key: "solo_preventivo", label: "📋 Solo Preventivo", count: phaseCounts.solo_preventivo, accent: "#0e7490", bg: "#ecfeff", border: "#a5f3fc" },
+    { key: "opzione", label: "⏳ Con Opzione", count: phaseCounts.opzione, accent: "#5b21b6", bg: "#ede9fe", border: "#c4b5fd" },
+    { key: "contratto", label: "✍️ Con Contratto", count: phaseCounts.contratto, accent: "#15803d", bg: "#dcfce7", border: "#86efac" },
+    { key: "evento_attivo", label: "🎉 Evento Attivo", count: phaseCounts.evento_attivo, accent: "#6d28d9", bg: "#f3e8ff", border: "#d8b4fe" },
+    { key: "svolto", label: "🏛️ Svolti / Storico", count: phaseCounts.svolto, accent: "#0f766e", bg: "#f0fdfa", border: "#99f6e4" },
+    { key: "da_pulire", label: "🧹 Da Pulire >90gg", count: phaseCounts.da_pulire, accent: "#9a3412", bg: "#fff7ed", border: "#fdba74" },
+  ];
 
   const openModal = (clienteId?: string) => {
     setError("");
@@ -566,7 +608,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
   );
 
   return (
-    <div style={{ maxWidth: "1250px", margin: "0 auto", fontFamily: "'Outfit', sans-serif" }}>
+    <div style={{ width: "100%", maxWidth: "1250px", minWidth: 0, margin: "0 auto", boxSizing: "border-box", fontFamily: "'Outfit', sans-serif" }}>
       {/* Intestazione */}
       <div style={{ marginBottom: "1.5rem" }}>
         <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.85rem", color: "#e58c2c", fontWeight: "bold" }}>
@@ -681,10 +723,15 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 <option value="reali">🛡️ Solo Contatti REALI (No Demo)</option>
                 <option value="demo">🎭 Scenari DEMO (Roberto &amp; Rosaria)</option>
                 <option value="openday">💍 Registrati Open Day (Reali)</option>
+                <option value="solo_appuntamento">📅 Prenotato / Visita</option>
+                <option value="solo_preventivo">📋 Solo Preventivo</option>
+                <option value="opzione">⏳ Con Opzione</option>
+                <option value="contratto">✍️ Con Contratto</option>
                 <option value="firmato">🟢 Contratti Firmati</option>
-                <option value="opzione">⏳ Opzioni 7gg Attive</option>
+                <option value="evento_attivo">🎉 Evento Attivo</option>
                 <option value="lead">🌿 Nuovi Lead &amp; Visite</option>
                 <option value="svolto">🏛️ Eventi Svolti / Storico</option>
+                <option value="da_pulire">🧹 Da Pulire (&gt;90gg inattivi)</option>
               </select>
             </label>
             </div>
@@ -753,6 +800,63 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
               ⚡ Nuovo Evento per Cliente Esistente
             </button>
           </div>
+        </div>
+
+        {/* Barra filtri rapidi per fase del ciclo di vita (layout fluido su ogni schermo) */}
+        <div
+          role="group"
+          aria-label="Filtra clienti per fase nel CRM"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "0.45rem",
+            marginTop: "0.95rem",
+            paddingTop: "0.85rem",
+            borderTop: "1px solid #f0eee9",
+            alignItems: "center",
+          }}
+        >
+          {quickPhasePills.map((pill) => {
+            const active = selectedStage === pill.key;
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSelectedStage(active && pill.key !== "all" ? "all" : pill.key)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "0.35rem",
+                  padding: "0.38rem 0.72rem",
+                  borderRadius: "999px",
+                  border: `1px solid ${active ? pill.accent : pill.border}`,
+                  background: active ? pill.accent : pill.bg,
+                  color: active ? "#ffffff" : pill.accent,
+                  fontSize: "0.78rem",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  fontFamily: "inherit",
+                  transition: "all 0.14s ease",
+                }}
+              >
+                <span>{pill.label}</span>
+                <span
+                  style={{
+                    fontSize: "0.7rem",
+                    padding: "0.06rem 0.4rem",
+                    borderRadius: "999px",
+                    background: active ? "rgba(255,255,255,0.22)" : "#ffffff",
+                    color: active ? "#ffffff" : pill.accent,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {pill.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -890,12 +994,29 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                         )}
                       </div>
                     </div>
-                    <div style={{ display: "inline-flex", gap: "0.35rem", flexWrap: "nowrap", marginTop: "0.35rem", alignItems: "center" }}>
+                    <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", marginTop: "0.35rem", alignItems: "center" }}>
+                      {c.phaseLabel && (
+                        <span
+                          title="Fase attuale del contatto nel percorso cliente"
+                          style={{
+                            fontSize: "0.66rem",
+                            fontWeight: 800,
+                            padding: "0.14rem 0.5rem",
+                            borderRadius: "999px",
+                            background: c.phaseBg || "#f5f5f4",
+                            color: c.phaseColor || "#57534e",
+                            border: `1px solid ${c.phaseBorder || "#e7e5e4"}`,
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {c.phaseLabel}
+                        </span>
+                      )}
                       {c.tags.length === 0 ? (
                         <span style={{ fontSize: "0.72rem", color: "#a8a29e" }}>—</span>
                       ) : (
                         <>
-                          {(c.tags.length > 2 ? c.tags.slice(0, 2) : c.tags).map((tag) => {
+                          {(c.tags.length > 3 ? c.tags.slice(0, 3) : c.tags).map((tag) => {
                             const s = TAG_STYLES[tag] || { bg: "#f5f5f4", color: "#57534e", border: "#e7e5e4" };
                             return (
                               <span
@@ -915,12 +1036,12 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                               </span>
                             );
                           })}
-                          {c.tags.length > 2 && (
+                          {c.tags.length > 3 && (
                             <button
                               type="button"
                               onClick={() => setTagsCliente(c)}
-                              title={`Altre etichette: ${c.tags.slice(2).join(", ")}`}
-                              aria-label={`Mostra le altre ${c.tags.length - 2} etichette di ${c.nome} ${c.cognome}`}
+                              title={`Altre etichette: ${c.tags.slice(3).join(", ")}`}
+                              aria-label={`Mostra le altre ${c.tags.length - 3} etichette di ${c.nome} ${c.cognome}`}
                               style={{
                                 fontSize: "0.68rem",
                                 fontWeight: 700,
@@ -933,7 +1054,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                                 whiteSpace: "nowrap",
                               }}
                             >
-                              +{c.tags.length - 2} altri
+                              +{c.tags.length - 3} altri
                             </button>
                           )}
                         </>
@@ -962,6 +1083,16 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                         🏷️
                       </button>
                     </div>
+                    {(c.provenienza || c.isStaleCleanupCandidate) && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", marginTop: "0.28rem", fontSize: "0.7rem", color: "#78716c", alignItems: "center" }}>
+                        {c.provenienza && <span>📍 {c.provenienza}</span>}
+                        {c.isStaleCleanupCandidate && typeof c.daysInactive === "number" && (
+                          <span style={{ color: "#9a3412", fontWeight: 700, background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: "999px", padding: "0.06rem 0.42rem" }}>
+                            🧹 Inattivo da {c.daysInactive}gg
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </td>
 
                   <td style={{ padding: "0.9rem 0.7rem" }}>
@@ -1194,7 +1325,32 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                               💍 OPEN DAY
                             </span>
                           )}
+                          {c.phaseLabel && (
+                            <span
+                              style={{
+                                fontSize: "0.64rem",
+                                fontWeight: 800,
+                                padding: "0.1rem 0.45rem",
+                                borderRadius: "999px",
+                                background: c.phaseBg || "#f5f5f4",
+                                color: c.phaseColor || "#57534e",
+                                border: `1px solid ${c.phaseBorder || "#e7e5e4"}`,
+                              }}
+                            >
+                              {c.phaseLabel}
+                            </span>
+                          )}
                         </div>
+                        {(c.provenienza || c.isStaleCleanupCandidate) && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.26rem", fontSize: "0.68rem", color: "#78716c", alignItems: "center" }}>
+                            {c.provenienza && <span>📍 {c.provenienza}</span>}
+                            {c.isStaleCleanupCandidate && typeof c.daysInactive === "number" && (
+                              <span style={{ color: "#9a3412", fontWeight: 700, background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: "999px", padding: "0.05rem 0.38rem" }}>
+                                🧹 Inattivo {c.daysInactive}gg
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <button

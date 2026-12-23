@@ -1,6 +1,7 @@
 import { getServiceSupabase } from "@/lib/supabase";
-import { getQuoteLocal, updateQuoteStatusLocal } from "@/lib/localDb";
+import { getQuoteLocal, getStore, saveStore, updateQuoteStatusLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { invalidateDataCache } from "@/lib/dataHelper";
 import { getSafeQuoteUrlRef, isDemoEntity } from "@/lib/demoRolePlay";
 import { generateSecureToken } from "@/app/actions";
 import { notFound } from "next/navigation";
@@ -39,11 +40,25 @@ export default async function ConvertiPreventivoPage({ searchParams }: { searchP
   }
 
   if (!quote) {
-    await hydrateStoreFromCloud({ scopes: ["r2"] });
+    await hydrateStoreFromCloud({ force: true, scopes: ["r2"] });
+    invalidateDataCache("quotes");
     quote = getQuoteLocal(quote_id);
     if (quote) {
       updateQuoteStatusLocal(quote.id, 'convertito');
+      const targetClientId = String(quote.client_id || quote.clients?.id || "").trim();
+      if (targetClientId) {
+        const st = getStore();
+        const cIdx = (st.clients || []).findIndex((c: any) => String(c?.id || "") === targetClientId);
+        if (cIdx >= 0 && Array.isArray(st.clients[cIdx].tags)) {
+          st.clients[cIdx].tags = st.clients[cIdx].tags.filter(
+            (t: unknown) => !/^preventivo(\s*2026)?$/i.test(String(t ?? "").trim())
+          );
+          saveStore(st);
+        }
+      }
       await persistStoreToCloud(undefined, { skipSupabase: isDemoEntity(quote) });
+      invalidateDataCache("quotes");
+      invalidateDataCache("clients");
     }
   }
 

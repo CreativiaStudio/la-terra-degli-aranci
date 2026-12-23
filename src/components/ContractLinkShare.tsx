@@ -8,9 +8,20 @@ interface ContractLinkShareProps {
   qrCodeDataUrl?: string;
   preventivo: string;
   whatsappText?: string;
+  telefono?: string;
   intestatari: string;
   prezzo: number;
   onClose?: () => void;
+}
+
+function normalizeWhatsappDigits(raw?: string): string {
+  let digits = String(raw || "").replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (digits.length >= 9 && digits.length <= 10 && (digits.startsWith("3") || digits.startsWith("0"))) {
+    digits = `39${digits}`;
+  }
+  return digits;
 }
 
 const ANTHRACITE = "#1e1b18";
@@ -41,6 +52,7 @@ export default function ContractLinkShare({
   qrCodeDataUrl,
   preventivo,
   whatsappText,
+  telefono,
   intestatari,
   prezzo,
   onClose,
@@ -59,7 +71,10 @@ export default function ContractLinkShare({
     whatsappText ||
     `Gentili ${intestatari}, ecco il link per firmare il contratto presso La Terra degli Aranci (preventivo ${preventivo}):\n${url}`;
 
-  const whatsappHref = `https://wa.me/?text=${encodeURIComponent(messageText)}`;
+  const waDigits = normalizeWhatsappDigits(telefono);
+  const whatsappHref = waDigits
+    ? `https://wa.me/${waDigits}?text=${encodeURIComponent(messageText)}`
+    : `https://wa.me/?text=${encodeURIComponent(messageText)}`;
   const mailSubject = `Il tuo contratto - La Terra degli Aranci (Preventivo ${preventivo})`;
   const mailHref = `mailto:?subject=${encodeURIComponent(mailSubject)}&body=${encodeURIComponent(messageText)}`;
 

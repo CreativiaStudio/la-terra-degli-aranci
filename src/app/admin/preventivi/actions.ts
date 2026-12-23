@@ -4,7 +4,7 @@ import crypto from "crypto";
 import { revalidatePath } from "next/cache";
 import { saveQuoteLocal, getStore, saveStore } from "@/lib/localDb";
 import { saveEncryptedDocumentToVault } from "@/lib/documentVault";
-import { persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 import {
   getClientByIdFromSupabase,
@@ -52,6 +52,8 @@ export async function createQuote(formData: any) {
     formData?.note_proposta ? String(formData.note_proposta).trim() : "",
   ].filter(Boolean);
 
+  await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
+
   const existingClient =
     existingClientId && !isDemoClient
       ? await getClientByIdFromSupabase(existingClientId).catch(() => null)
@@ -78,9 +80,11 @@ export async function createQuote(formData: any) {
     provenienza: existingClient?.provenienza || "Preventivatore 2026",
     tags: Array.from(
       new Set([
+        "Preventivo",
         ...(Array.isArray(existingClient?.tags) ? existingClient.tags : []),
         tipoEvento === "wedding" ? "Sposi" : "Privato",
-        "Preventivo 2026",
+        ...(formData?.cliente?.tipo_cliente === "azienda" ? ["Aziendale"] : []),
+        ...(isDemoQuote ? ["DEMO"] : []),
       ])
     ),
     created_at: existingClient?.created_at || nowIso,
@@ -161,6 +165,10 @@ export async function createQuote(formData: any) {
     }
   } else {
     const store = getStore();
+    if (!Array.isArray(store.clients)) store.clients = [];
+    const existingClientIdx = store.clients.findIndex((c: any) => String(c?.id || "") === clientId);
+    if (existingClientIdx >= 0) store.clients[existingClientIdx] = { ...store.clients[existingClientIdx], ...clientPayload };
+    else store.clients.push(clientPayload);
     if (!Array.isArray(store.quotes)) store.quotes = [];
     store.quotes.push({ ...quotePayload, clients: clientPayload });
     saveStore(store);
@@ -170,6 +178,10 @@ export async function createQuote(formData: any) {
   try {
     if (savedToSupabase) {
       const store = getStore();
+      if (!Array.isArray(store.clients)) store.clients = [];
+      const existingClientIdx = store.clients.findIndex((c: any) => String(c?.id || "") === clientId);
+      if (existingClientIdx >= 0) store.clients[existingClientIdx] = { ...store.clients[existingClientIdx], ...clientPayload };
+      else store.clients.push(clientPayload);
       if (!Array.isArray(store.quotes)) store.quotes = [];
       store.quotes.push({ ...quotePayload, clients: clientPayload });
       saveStore(store);

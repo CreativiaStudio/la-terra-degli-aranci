@@ -1,5 +1,5 @@
 import { getStore } from "@/lib/localDb";
-import { getQuotesFast, getClientsFast } from "@/lib/dataHelper";
+import { getQuotesFast, getClientsFast, invalidateDataCache } from "@/lib/dataHelper";
 import { getOpenDayAdminData } from "@/lib/openDayCloudSync";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { getGCalClientsMap } from "@/lib/gcalProjection";
@@ -20,6 +20,7 @@ import {
   isOptionDeadlineRecord,
 } from "@/lib/clientJourneyHelper";
 import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
+import { classifyClientLifecycle, normalizeClientLifecycleTags } from "@/lib/crmLifecycle";
 import ClientiClient, { type ClienteRow, type ClienteEventoRow } from "./ClientiClient";
 
 export const dynamic = "force-dynamic";
@@ -93,6 +94,9 @@ function matchesSignedContract(record: any, quote: any): boolean {
 
 export default async function ClientiPage() {
   await hydrateStoreFromCloud();
+  await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
+  invalidateDataCache("quotes");
+  invalidateDataCache("clients");
   const [store, quotes, openDayData, supabaseClients, gcalClientsData, sbPayments] = await Promise.all([
     Promise.resolve(getStore()),
     getQuotesFast(),
@@ -209,6 +213,16 @@ export default async function ClientiPage() {
     const list = gcalEventsByClient.get(cid);
     if (list) list.push(g);
     else gcalEventsByClient.set(cid, [g]);
+  }
+
+  /* Indicizza eventuali appuntamenti locali (`store.appointments`) per cliente. */
+  const localApptsByClient = new Map<string, any[]>();
+  for (const appt of ((store as any).appointments || [])) {
+    const cid = String(appt?.client_id || "").trim();
+    if (!cid) continue;
+    const list = localApptsByClient.get(cid);
+    if (list) list.push(appt);
+    else localApptsByClient.set(cid, [appt]);
   }
 
   const signedContracts = (store.signed_contracts || []).filter(Boolean);
@@ -422,6 +436,24 @@ export default async function ClientiPage() {
       });
     }
 
+    const localAppts = localApptsByClient.get(cid) || [];
+    for (const appt of localAppts) {
+      const data = onlyDate(appt?.data_appuntamento || appt?.data || appt?.start);
+      if (!data) continue;
+      const alreadySameDate = eventi.some((e) => e.isAppointment && e.data === data);
+      if (alreadySameDate) continue;
+      eventi.push({
+        id: String(appt?.id || `appt-${cid}-${data}`),
+        isAppointment: true,
+        titolo: String(appt?.tipo || appt?.titolo || "Visita / Appuntamento"),
+        data,
+        formula: "Appuntamento",
+        stage: data < today ? "svolto" : "visita",
+        stageLabel: data < today ? "Visita effettuata" : "Appuntamento",
+        badgeColor: "#2563eb",
+      });
+    }
+
     eventi.sort((a, b) => String(b.data || "").localeCompare(String(a.data || "")));
 
     const hasSignedContract =
@@ -467,6 +499,30 @@ export default async function ClientiPage() {
       String(cid).toLowerCase().startsWith("demo-") ||
       tags.some((t) => t.toUpperCase() === "DEMO");
 
+    const lifecycle = classifyClientLifecycle({
+      today,
+      createdAt: client?.created_at,
+      updatedAt: client?.updated_at,
+      tags,
+      hasSignedContract,
+      eventi,
+      quotes: cQuotes,
+      appointmentsCount: localAppts.length,
+    });
+    tags = normalizeClientLifecycleTags(tags, lifecycle);
+
+    const provenienza =
+      String(client?.provenienza || "").trim() ||
+      (isOpenDay
+        ? "Open Day"
+        : cQuotes.some((q) => q?.source === "preventivatore_2026")
+          ? "Preventivatore 2026"
+          : cQuotes.some((q) => q?.source === "tablet_segreteria")
+            ? "Tablet Segreteria"
+            : (gcalEventsByClient.get(cid) || []).length > 0
+              ? "Google Calendar"
+              : "");
+
     const telefoniSecondari = Array.isArray(client?.telefoni_secondari)
       ? client.telefoni_secondari.map(String).filter((p: string) => p && p !== telefono)
       : [];
@@ -488,6 +544,7 @@ export default async function ClientiPage() {
       emailSecondarie,
       tipoCliente,
       tags,
+      provenienza: provenienza || undefined,
       isClub,
       isOpenDay,
       isDemo,
@@ -495,6 +552,18 @@ export default async function ClientiPage() {
       ltvCents,
       eventi,
       hasSignedContract,
+      primaryPhase: lifecycle.primaryPhase,
+      phaseLabel: lifecycle.phaseLabel,
+      phaseBg: lifecycle.phaseBg,
+      phaseColor: lifecycle.phaseColor,
+      phaseBorder: lifecycle.phaseBorder,
+      hasContract: lifecycle.hasContract,
+      hasEventoAttivo: lifecycle.hasEventoAttivo,
+      hasOpzione: lifecycle.hasOpzione,
+      isSoloPreventivo: lifecycle.isSoloPreventivo,
+      isSoloAppuntamento: lifecycle.isSoloAppuntamento,
+      isStaleCleanupCandidate: lifecycle.isStaleCleanupCandidate,
+      daysInactive: lifecycle.daysInactive,
     });
   }
 

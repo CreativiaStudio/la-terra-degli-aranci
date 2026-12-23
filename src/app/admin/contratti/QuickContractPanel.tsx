@@ -148,6 +148,7 @@ interface GeneratedContract {
   qrCodeDataUrl: string;
   preventivo: string;
   whatsappText: string;
+  telefono?: string;
   intestatari: string;
   prezzo: number;
 }
@@ -316,7 +317,9 @@ export default function QuickContractPanel({
   const [tipoEvento, setTipoEvento] = useState<TipoEvento>(() =>
     searchParams.get("tipo_evento") === "eventi" ? "eventi" : "wedding"
   );
-  const [sottoTipoEvento, setSottoTipoEvento] = useState<string>("Comunione");
+  const [sottoTipoEvento, setSottoTipoEvento] = useState<string>(
+    () => searchParams.get("sotto_tipo_evento") || "Comunione"
+  );
   const [orarioInizio, setOrarioInizio] = useState<string>("13:00");
   const [orarioFine, setOrarioFine] = useState<string>("19:00");
   const [elasticPricingMode, setElasticPricingMode] = useState<"corpo" | "persona">("corpo");
@@ -324,7 +327,9 @@ export default function QuickContractPanel({
   const [clausolePersonalizzate, setClausolePersonalizzate] = useState<string>("");
   const [includeAllergyClause, setIncludeAllergyClause] = useState<boolean>(true);
   const [clausolaAllergie, setClausolaAllergie] = useState<string>(DEFAULT_SEVERE_ALLERGY_CLAUSE_IT);
-  const [tipoCliente, setTipoCliente] = useState<TipoCliente>("privato");
+  const [tipoCliente, setTipoCliente] = useState<TipoCliente>(() =>
+    searchParams.get("tipo_cliente") === "azienda" ? "azienda" : "privato"
+  );
   const [nome, setNome] = useState(() => parsedSposi.nome);
   const [cognome, setCognome] = useState(() => searchParams.get("cognome") ?? parsedSposi.cognome);
   const [telefono, setTelefono] = useState(() => searchParams.get("telefono") ?? "");
@@ -333,8 +338,10 @@ export default function QuickContractPanel({
   const [partnerCognome, setPartnerCognome] = useState(
     () => searchParams.get("partner_cognome") ?? parsedSposi.partnerCognome
   );
-  const [ragioneSociale, setRagioneSociale] = useState("");
-  const [partitaIva, setPartitaIva] = useState("");
+  const [ragioneSociale, setRagioneSociale] = useState(
+    () => searchParams.get("ragione_sociale") ?? ""
+  );
+  const [partitaIva, setPartitaIva] = useState(() => searchParams.get("partita_iva") ?? "");
   const [codiceFiscale, setCodiceFiscale] = useState("");
   const [sdi, setSdi] = useState("");
   const [pec, setPec] = useState("");
@@ -356,7 +363,10 @@ export default function QuickContractPanel({
     return f === "sala_bianca" || f === "sala_tufo" ? String(SEMI_ESCLUSIVA_PREZZO) : "";
   });
   // null = valore di default (non toccato da Roberto)
-  const [caparraInput, setCaparraInput] = useState<string | null>(null);
+  const [caparraInput, setCaparraInput] = useState<string | null>(() => {
+    const c = searchParams.get("caparra");
+    return c !== null && c !== "" && Number.isFinite(Number(c)) && Number(c) >= 0 ? c : null;
+  });
   const [secondoInput, setSecondoInput] = useState<string | null>(null);
   const [opzioneId] = useState(() => searchParams.get("opzione") ?? "");
 
@@ -497,7 +507,8 @@ export default function QuickContractPanel({
   const spazi = semiFormula ? SEMI_ESCLUSIVA_FORMULE[semiFormula].spazi : [];
 
   const cashflow = useMemo(() => {
-    const caparra = caparraInput === null ? CAPARRA_STANDARD : parseAmount(caparraInput);
+    const defaultCaparra = isWedding ? CAPARRA_STANDARD : prezzo > 0 ? Math.min(1000, prezzo) : 1000;
+    const caparra = caparraInput === null ? defaultCaparra : parseAmount(caparraInput);
     const secondoAcconto =
       secondoInput === null ? (isWedding ? SECONDO_ACCONTO_STANDARD : 0) : parseAmount(secondoInput);
     const saldo = Math.max(0, prezzo - caparra - secondoAcconto);
@@ -775,6 +786,7 @@ export default function QuickContractPanel({
         qrCodeDataUrl: res.qrCodeDataUrl,
         preventivo: res.preventivo,
         whatsappText: res.whatsappText,
+        telefono: telefono.trim(),
         intestatari,
         prezzo,
       });
@@ -795,6 +807,7 @@ export default function QuickContractPanel({
           qrCodeDataUrl={result.qrCodeDataUrl}
           preventivo={result.preventivo}
           whatsappText={result.whatsappText}
+          telefono={result.telefono}
           intestatari={result.intestatari}
           prezzo={result.prezzo}
           onClose={closePanel}

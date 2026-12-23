@@ -35,7 +35,7 @@ export default async function PreventivoPublicPage({
   let quote: any = null;
 
   if (isDemoId) {
-    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+    await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
   } else {
     try {
       const supabase = getServiceSupabase();
@@ -68,8 +68,8 @@ export default async function PreventivoPublicPage({
       ? readMetaPayloadFromSupabase<{ meta_preventivo?: any; sconto_fisso?: number; sotto_tipo_evento?: string }>(`quote_meta:${id}`).catch(() => null)
       : Promise.resolve(null),
   ]);
-  if (!quote && !localCopy && !isDemoId) {
-    await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+  if (!quote && !localCopy) {
+    await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
     localCopy = id ? getQuoteLocal(id) : null;
   }
   if (!quote && localCopy) {
@@ -124,6 +124,21 @@ export default async function PreventivoPublicPage({
   if (totaleNetto > 0) contractParams.set("prezzo", String(totaleNetto));
   if (quote.tipo_esclusiva) contractParams.set("tipo_esclusiva", String(quote.tipo_esclusiva));
   if (quote.formula_opzione) contractParams.set("formula", String(quote.formula_opzione));
+  if (quote.clients?.tipo_cliente === "azienda" || quote.tipo_cliente === "azienda") {
+    contractParams.set("tipo_cliente", "azienda");
+  }
+  if (quote.clients?.ragione_sociale || quote.ragione_sociale) {
+    contractParams.set("ragione_sociale", String(quote.clients?.ragione_sociale || quote.ragione_sociale));
+  }
+  if (quote.clients?.partita_iva || quote.partita_iva) {
+    contractParams.set("partita_iva", String(quote.clients?.partita_iva || quote.partita_iva));
+  }
+  if (quote.sotto_tipo_evento) {
+    contractParams.set("sotto_tipo_evento", String(quote.sotto_tipo_evento));
+  }
+  if (Number(quote.importo_caparra) > 0) {
+    contractParams.set("caparra", String(quote.importo_caparra));
+  }
   const contractUrl = `/admin/contratti?${contractParams.toString()}`;
 
   const predispostoDa =

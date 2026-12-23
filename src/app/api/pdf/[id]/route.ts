@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import React from "react";
 import { renderToStream } from "@react-pdf/renderer";
 import { ContractPdfTemplate } from "@/lib/pdf/ContractPdfTemplate";
-import { getQuotesFast } from "@/lib/dataHelper";
+import { getQuotesFast, invalidateDataCache } from "@/lib/dataHelper";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { listPdfsInR2 } from "@/lib/r2";
 import { readEncryptedDocumentFromVault, readRawR2ObjectBuffer } from "@/lib/documentVault";
 import { getSignedContractLocal } from "@/lib/localDb";
@@ -60,9 +61,18 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     const quotes = await getQuotesFast();
 
     // Cerca il preventivo corrispondente (match esatto prioritario, evita collisioni prefisso 'quote-de')
-    const matchingQuote =
+    let matchingQuote =
       findUniqueQuoteByIdOrPrefix(quotes, id) ||
       quotes.find((q) => String(q?.client_id || "").toLowerCase() === id.toLowerCase());
+
+    if (!matchingQuote) {
+      await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
+      invalidateDataCache("quotes");
+      const refreshedQuotes = await getQuotesFast();
+      matchingQuote =
+        findUniqueQuoteByIdOrPrefix(refreshedQuotes, id) ||
+        refreshedQuotes.find((q) => String(q?.client_id || "").toLowerCase() === id.toLowerCase());
+    }
 
     if (!matchingQuote) {
       return NextResponse.json({ error: "Preventivo non trovato" }, { status: 404 });

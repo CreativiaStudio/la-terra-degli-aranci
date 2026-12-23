@@ -1,7 +1,8 @@
 import { Suspense } from "react";
 import WeddingForm from "./WeddingForm";
 import { generateSignature } from "@/lib/crypto";
-import { getQuotesFast } from "@/lib/dataHelper";
+import { getQuotesFast, invalidateDataCache } from "@/lib/dataHelper";
+import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { findUniqueQuoteByIdOrPrefix } from "@/lib/demoRolePlay";
 import { readMetaPayloadFromSupabase } from "@/lib/supabaseDb";
 import {
@@ -42,8 +43,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ [
   }
 
   // Cerca il preventivo e il cliente collegato per precompilare automaticamente i dati
-  const quotes = await getQuotesFast();
-  const matchingQuote = findUniqueQuoteByIdOrPrefix(quotes, preventivo);
+  let quotes = await getQuotesFast();
+  let matchingQuote = findUniqueQuoteByIdOrPrefix(quotes, preventivo);
+  if (!matchingQuote) {
+    await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
+    invalidateDataCache("quotes");
+    quotes = await getQuotesFast();
+    matchingQuote = findUniqueQuoteByIdOrPrefix(quotes, preventivo);
+  }
   const quoteMeta = matchingQuote?.id
     ? await readMetaPayloadFromSupabase<{ clausola_allergie?: string }>(`quote_meta:${matchingQuote.id}`).catch(() => null)
     : null;

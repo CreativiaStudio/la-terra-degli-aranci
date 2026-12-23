@@ -20,7 +20,7 @@ import {
   upsertQuotesToSupabase,
   writeMetaPayloadToSupabase,
 } from "@/lib/supabaseDb";
-import { persistStoreToCloud } from "@/lib/cloudStoreSync";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 import { getSafeQuoteUrlRef, isDemoEntity } from "@/lib/demoRolePlay";
 
@@ -246,6 +246,7 @@ export async function createQuickContract(data: QuickContractInput) {
       .join("\n");
 
     // 2. Cliente + preventivo formale (collega il profilo CRM esistente quando selezionato)
+    await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
     const explicitClientId = String(data.clientId || "").trim() || undefined;
     const isDemoClientSelection = isDemoEntity({ id: explicitClientId });
     const existingClient =
@@ -319,6 +320,12 @@ export async function createQuickContract(data: QuickContractInput) {
       note_visita_segreteria: noteComposte,
     });
 
+    if (Array.isArray((client as any).tags)) {
+      (client as any).tags = (client as any).tags.filter(
+        (t: unknown) => !/^preventivo(\s*2026)?$/i.test(String(t ?? "").trim())
+      );
+    }
+
     // Salva lo store locale aggiornato con i campi elastici prima del backup cloud
     try {
       const st = getStore();
@@ -328,9 +335,9 @@ export async function createQuickContract(data: QuickContractInput) {
       if (idx >= 0) {
         st.quotes[idx] = { ...st.quotes[idx], ...(quote as any), id: quoteId };
       }
-      if (isDemoQuick) {
-        const cIdx = (st.clients || []).findIndex((c: any) => c?.id === client.id);
-        if (cIdx >= 0) st.clients[cIdx] = { ...st.clients[cIdx], ...(client as any) };
+      const cIdx = (st.clients || []).findIndex((c: any) => c?.id === client.id);
+      if (cIdx >= 0 && (isDemoQuick || Array.isArray((client as any).tags))) {
+        st.clients[cIdx] = { ...st.clients[cIdx], ...(client as any) };
       }
       saveStore(st);
     } catch {

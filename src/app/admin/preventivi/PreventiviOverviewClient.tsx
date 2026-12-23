@@ -292,7 +292,7 @@ export default function PreventiviOverviewClient({
       )}
 
       {/* SEZIONE 2: TUTTI I PREVENTIVI E CONTRATTI */}
-      <div className="premium-card" style={{ padding: "2rem" }}>
+      <div className="premium-card" style={{ padding: "1.4rem", maxWidth: "100%", boxSizing: "border-box" }}>
         {/* Controlli & Filtri */}
         <div
           style={{
@@ -348,7 +348,7 @@ export default function PreventiviOverviewClient({
           </div>
         ) : (
           <>
-          <div className="tda-desktop-only-sm" style={{ overflowX: "auto" }}>
+          <div className="tda-desktop-only-sm" style={{ overflowX: "auto", paddingBottom: "3.5rem" }}>
             <table style={{ width: "100%", borderCollapse: "collapse" }}>
               <thead>
                 <tr
@@ -356,15 +356,15 @@ export default function PreventiviOverviewClient({
                     borderBottom: "2px solid #e2e8f0",
                     textAlign: "left",
                     color: "#64748b",
-                    fontSize: "0.85rem",
+                    fontSize: "0.82rem",
                     textTransform: "uppercase",
                   }}
                 >
-                  <th style={{ padding: "0.8rem" }}>Cliente</th>
-                  <th style={{ padding: "0.8rem" }}>Evento & Data</th>
-                  <th style={{ padding: "0.8rem" }}>Totale Proposta</th>
-                  <th style={{ padding: "0.8rem" }}>Stato Workflow</th>
-                  <th style={{ padding: "0.8rem", textAlign: "right" }}>Azioni Riservate Roberto</th>
+                  <th style={{ padding: "0.65rem 0.55rem" }}>Cliente</th>
+                  <th style={{ padding: "0.65rem 0.55rem" }}>Evento & Data</th>
+                  <th style={{ padding: "0.65rem 0.55rem" }}>Totale Proposta</th>
+                  <th style={{ padding: "0.65rem 0.55rem" }}>Stato Workflow</th>
+                  <th style={{ padding: "0.65rem 0.55rem", textAlign: "right" }}>Azioni</th>
                 </tr>
               </thead>
               <tbody>
@@ -385,7 +385,7 @@ export default function PreventiviOverviewClient({
 
                   return (
                     <tr key={quote.id} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "1rem 0.8rem" }}>
+                      <td style={{ padding: "0.8rem 0.55rem" }}>
                         <Link
                           href={`/admin/clienti/${quote.client_id || quote.clients?.id || quote.id}`}
                           style={{ textDecoration: "none", color: "inherit" }}
@@ -410,7 +410,7 @@ export default function PreventiviOverviewClient({
                         )}
                       </td>
 
-                      <td style={{ padding: "1rem 0.8rem" }}>
+                      <td style={{ padding: "0.8rem 0.55rem" }}>
                         <span style={{ textTransform: "capitalize", fontWeight: 600, color: "#1e1b18" }}>
                           {quote.tipo_evento === "wedding" ? "💍 Matrimonio" : "🎉 Evento Privato"}
                         </span>
@@ -421,8 +421,8 @@ export default function PreventiviOverviewClient({
                         </small>
                       </td>
 
-                      <td style={{ padding: "1rem 0.8rem" }}>
-                        <strong style={{ fontSize: "1.1rem", color: "#ea580c" }}>
+                      <td style={{ padding: "0.8rem 0.55rem" }}>
+                        <strong style={{ fontSize: "1.05rem", color: "#ea580c", whiteSpace: "nowrap" }}>
                           € {Number(quote.totale_calcolato ?? quote.prezzo ?? 0).toLocaleString("it-IT")}
                         </strong>
                         {Number(quote.sconto_fisso) > 0 && (
@@ -432,7 +432,7 @@ export default function PreventiviOverviewClient({
                         )}
                       </td>
 
-                      <td style={{ padding: "1rem 0.8rem" }}>
+                      <td style={{ padding: "0.8rem 0.55rem" }}>
                         <span
                           style={{
                             padding: "0.35rem 0.8rem",
@@ -479,7 +479,7 @@ export default function PreventiviOverviewClient({
                         </span>
                       </td>
 
-                      <td style={{ padding: "1rem 0.8rem", textAlign: "right" }}>
+                      <td style={{ padding: "0.8rem 0.55rem", textAlign: "right", whiteSpace: "nowrap" }}>
                         <div style={{ position: "relative", display: "inline-block" }} data-actions-menu>
                           <button
                             type="button"
@@ -489,17 +489,18 @@ export default function PreventiviOverviewClient({
                             }}
                             title="Azioni Riservate Roberto"
                             style={{
-                              padding: "0.45rem 0.85rem",
+                              padding: "0.42rem 0.72rem",
                               borderRadius: "8px",
                               border: "1px solid #dcd7cf",
                               background: openMenuId === quote.id ? "#1e1b18" : "#fff",
                               color: openMenuId === quote.id ? "#fff" : "#1e1b18",
-                              fontSize: "0.85rem",
+                              fontSize: "0.82rem",
                               fontWeight: 700,
                               cursor: "pointer",
                               display: "inline-flex",
                               alignItems: "center",
-                              gap: "0.35rem",
+                              gap: "0.3rem",
+                              whiteSpace: "nowrap",
                               boxShadow: "0 1px 3px rgba(0,0,0,0.06)",
                             }}
                           >

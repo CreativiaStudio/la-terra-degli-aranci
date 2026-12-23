@@ -1,7 +1,7 @@
 import { listPdfsInR2 } from "@/lib/r2";
 import { getPendingContractsLocal, getStore, type PendingContractLocal } from "@/lib/localDb";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
-import { getClientsFast, getQuotesFast } from "@/lib/dataHelper";
+import { getClientsFast, getQuotesFast, invalidateDataCache } from "@/lib/dataHelper";
 import { generateSignature } from "@/lib/crypto";
 import { formatEventCode } from "@/lib/gcalSmartParser";
 import { isContractVaultEmpty, syncSignedContractsToVault } from "@/lib/contractVault";
@@ -88,6 +88,8 @@ function formatFirmaLabel(value: string): string {
 export default async function ContrattiDashboard() {
   // Idratazione cloud (Supabase EU + backup R2) e auto-svuotamento eventuale outbox temporanea
   await hydrateStoreFromCloud();
+  await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
+  invalidateDataCache("quotes");
   await drainPendingR2Outbox().catch(() => null);
   const store = getStore();
   const localPendingContracts = getPendingContractsLocal();

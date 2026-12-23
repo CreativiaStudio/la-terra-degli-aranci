@@ -1,5 +1,5 @@
 import React from "react";
-import { getQuotesFast } from "@/lib/dataHelper";
+import { getQuotesFast, invalidateDataCache } from "@/lib/dataHelper";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
 import { isVisibleInPreventiviOverview } from "@/lib/preventiviFilter";
 import { listPdfsInR2 } from "@/lib/r2";
@@ -8,7 +8,8 @@ import PreventiviOverviewClient from "./PreventiviOverviewClient";
 export const revalidate = 0;
 
 export default async function PreventiviPage() {
-  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+  await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
+  invalidateDataCache("quotes");
 
   const [rawQuotes, signedPdfs] = await Promise.all([
     getQuotesFast(),
