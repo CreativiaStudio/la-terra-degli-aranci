@@ -582,16 +582,38 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
   return (
     <div style={{ width: "100%", maxWidth: "1250px", minWidth: 0, margin: "0 auto", boxSizing: "border-box", fontFamily: "'Outfit', sans-serif" }}>
       {/* Intestazione */}
-      <div style={{ marginBottom: "1.5rem" }}>
-        <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.85rem", color: "#e58c2c", fontWeight: "bold" }}>
-          PILASTRO CLIENTI & CLUB TDA
-        </span>
-        <h1 style={{ margin: "0.3rem 0 0 0", color: "#514d48", fontSize: "2.2rem", fontFamily: "serif" }}>
-          👥 Rubrica Clienti & Club TDA
-        </h1>
-        <p style={{ margin: 0, color: "#777" }}>
-          Anagrafica unificata e fidelizzazione degli ospiti che hanno scelto La Terra degli Aranci. Gli importi e il valore storico (LTV) sono disponibili nella scheda CRM di ogni cliente.
-        </p>
+      <div style={{ marginBottom: "1.5rem", display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: "1rem", flexWrap: "wrap" }}>
+        <div>
+          <span style={{ textTransform: "uppercase", letterSpacing: "2px", fontSize: "0.85rem", color: "#e58c2c", fontWeight: "bold" }}>
+            PILASTRO CLIENTI & CLUB TDA
+          </span>
+          <h1 style={{ margin: "0.3rem 0 0 0", color: "#514d48", fontSize: "2.2rem", fontFamily: "serif" }}>
+            👥 Rubrica Clienti & Club TDA
+          </h1>
+          <p style={{ margin: 0, color: "#777" }}>
+            Anagrafica unificata e fidelizzazione degli ospiti che hanno scelto La Terra degli Aranci. Gli importi e il valore storico (LTV) sono disponibili nella scheda CRM di ogni cliente.
+          </p>
+        </div>
+        <Link
+          href="/admin/campagne"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "0.5rem",
+            padding: "0.68rem 1.15rem",
+            borderRadius: "12px",
+            background: "linear-gradient(90deg, #1e1b18 0%, #332c25 100%)",
+            color: "#f5c278",
+            border: "1px solid rgba(229,140,44,0.45)",
+            fontWeight: 800,
+            fontSize: "0.85rem",
+            textDecoration: "none",
+            boxShadow: "0 4px 14px rgba(30,27,24,0.12)",
+            whiteSpace: "nowrap",
+          }}
+        >
+          📨 Campagne Email &amp; Tracking
+        </Link>
       </div>
 
       {/* KPI */}

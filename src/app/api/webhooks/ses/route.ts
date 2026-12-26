@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { logActivity, logError } from "@/lib/blackbox";
 import { applySesTrackingEvent, verifyAndParseSnsEnvelope } from "@/lib/emailSes";
+import { applyCampaignSesWebhookEvent } from "@/lib/emailCampaigns";
 
 export const dynamic = "force-dynamic";
 
@@ -78,6 +79,24 @@ export async function POST(req: NextRequest) {
       parsedMessage = JSON.parse(verified.messageRaw);
     } catch {
       return NextResponse.json({ ok: true, ignored: "non_json_message" });
+    }
+    const campaignRes = await applyCampaignSesWebhookEvent(parsedMessage).catch(() => ({
+      matched: false,
+      eventType: "",
+    }));
+    const rawEvType = String(
+      parsedMessage?.eventType || parsedMessage?.notificationType || ""
+    ).trim();
+    if (campaignRes.matched) {
+      // Su Bounce o Complaint aggiorna anche la suppression list globale usata dalle email 1-a-1
+      if (rawEvType === "Bounce" || rawEvType === "Complaint") {
+        await applySesTrackingEvent(parsedMessage).catch(() => undefined);
+      }
+      return NextResponse.json({
+        ok: true,
+        campaignMatched: true,
+        eventType: campaignRes.eventType,
+      });
     }
     const result = await applySesTrackingEvent(parsedMessage);
     return NextResponse.json({ ok: true, ...result });

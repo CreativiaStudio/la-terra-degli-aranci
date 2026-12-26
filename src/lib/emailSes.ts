@@ -100,7 +100,7 @@ export interface VerifiedSnsEnvelope {
   messageRaw?: string;
 }
 
-function getSesCredentialsConfig(): SesCredentialsConfig {
+export function getSesCredentialsConfig(): SesCredentialsConfig {
   const accessKeyId = String(
     process.env.AWS_SES_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID || ""
   ).trim();

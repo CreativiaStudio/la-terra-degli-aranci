@@ -20,6 +20,7 @@ const PILLARS: NavItem[] = [
   { href: "/admin/clienti", label: "Clienti & Eventi (CRM)", icon: "👥" },
   { href: "/admin/calendario", label: "Disponibilità & Calendario", icon: "📅" },
   { href: "/admin/cassa", label: "Cassa & Scadenziario", icon: "💶" },
+  { href: "/admin/campagne", label: "Campagne Email", icon: "📨" },
 ];
 
 const SETTINGS: NavItem[] = [
