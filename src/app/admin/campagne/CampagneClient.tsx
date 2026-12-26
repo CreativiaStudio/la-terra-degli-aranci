@@ -1133,7 +1133,7 @@ export default function CampagneClient({
                     cursor: "pointer",
                   }}
                 >
-                  ☀️ Editoriale Chiaro
+                  ☀️ Crema Caldo Chiaro
                 </button>
               </div>
             </div>

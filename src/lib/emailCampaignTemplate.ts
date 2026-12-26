@@ -63,15 +63,14 @@ export const CONCERTO_FINE_ANNO_2026_PRESET: EventCampaignContent = {
   name: "Gran Concerto di Fine Anno 2026",
   subject: "Gran Concerto di Fine Anno 2026 — 30 dicembre a La Terra degli Aranci",
   previewText:
-    "30 dicembre ore 19:00 · Quartetto d'archi Orchestra Quattroequaranta, aperitivo e brindisi di fine anno.",
+    "30 dicembre – Ore 19:00 · Quartetto d'archi Orchestra Quattroequaranta, aperitivo e brindisi.",
   heroImageUrl: CONCERTO_FINE_ANNO_2026_HERO_URL,
-  eventDateLabel: "Mercoledì 30 Dicembre 2026 · Ore 19:00",
-  eventLocationLabel: "La Terra degli Aranci · Piazzetta S. Stefano 7, Napoli (Vomero)",
-  eventHighlightLabel:
-    "Quartetto d'archi Orchestra Quattroequaranta · A seguire aperitivo e brindisi",
-  ctaLabel: "Prenota il tuo posto su Eventbrite",
+  eventDateLabel: "30 dicembre – Ore 19:00",
+  eventLocationLabel: "La Terra degli Aranci – Napoli, Vomero",
+  eventHighlightLabel: "",
+  ctaLabel: "Prenota il tuo posto",
   ctaUrl: CONCERTO_FINE_ANNO_2026_EVENTBRITE_URL,
-  templateStyle: "gala_dark_gold",
+  templateStyle: "editorial_light",
   bodyText: [
     "Come da tradizione, La Terra degli Aranci saluta l’anno che si conclude con una serata dedicata alla musica, alla bellezza e alla convivialità.",
     "Nella magica atmosfera natalizia della nostra struttura, il quartetto d’archi dell’Orchestra Quattroequaranta ci accompagnerà dal vivo attraverso le più belle melodie del mondo.",
@@ -152,6 +151,33 @@ function formatEditorialParagraphs(
     .join("");
 }
 
+/** Spezza una label tipo "30 dicembre – Ore 19:00" o multiriga in 2 righe simmetriche (titolo + sottotitolo). */
+function splitTwoLineDetail(
+  raw: string | undefined,
+  fallbackPrimary: string,
+  fallbackSecondary: string
+): { primary: string; secondary: string } {
+  const clean = String(raw || "").trim();
+  if (!clean) {
+    return { primary: fallbackPrimary, secondary: fallbackSecondary };
+  }
+  const byNewline = clean
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (byNewline.length >= 2) {
+    return { primary: byNewline[0], secondary: byNewline.slice(1).join(" · ") };
+  }
+  const bySep = clean
+    .split(/\s*(?:–|—|·|\|)\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (bySep.length >= 2) {
+    return { primary: bySep[0], secondary: bySep.slice(1).join(" · ") };
+  }
+  return { primary: clean, secondary: "" };
+}
+
 /**
  * Genera l'HTML completo responsive dell'email evento (tabella 600px, inline CSS,
  * Outlook VML button fallback, preheader invisibile, foto hero full-width,
@@ -168,7 +194,7 @@ export function renderEventCampaignEmailHtml(
   const safeSubject = escapeHtml(params.subject || params.name || "La Terra degli Aranci");
   const safePreheader = escapeHtml(
     params.previewText ||
-      `${params.eventDateLabel || "30 Dicembre"} · ${params.name || "La Terra degli Aranci"}`
+      `${params.eventDateLabel || "30 dicembre – Ore 19:00"} · ${params.name || "La Terra degli Aranci"}`
   );
   const safeHeroUrl =
     params.heroImageUrl && /^https?:\/\//i.test(params.heroImageUrl.trim())
@@ -177,6 +203,12 @@ export function renderEventCampaignEmailHtml(
   const safeDate = escapeHtml(params.eventDateLabel || "");
   const safeLocation = escapeHtml(params.eventLocationLabel || "");
   const safeHighlight = escapeHtml(params.eventHighlightLabel || "");
+  const dateParts = splitTwoLineDetail(params.eventDateLabel, "30 dicembre", "Ore 19:00");
+  const locationParts = splitTwoLineDetail(
+    params.eventLocationLabel,
+    "La Terra degli Aranci",
+    "Napoli, Vomero"
+  );
   const safeCtaLabel = escapeHtml(params.ctaLabel || "Prenota il tuo posto");
 
   const finalCtaHref =
@@ -211,20 +243,33 @@ export function renderEventCampaignEmailHtml(
     ctaNoTrackAttr
   );
 
-  const outerBg = isDarkGala ? "#141210" : "#f3ede3";
-  const cardBorder = isDarkGala ? "#352e27" : "#e5d9c6";
-  const headerBg = isDarkGala ? "#1e1b18" : "#faf7f1";
-  const headerWordmarkColor = isDarkGala ? "#f5c278" : "#b86716";
-  const headerSubtitleColor = isDarkGala ? "#b8aea2" : "#6f675e";
-  const headerTitleColor = isDarkGala ? "#ffffff" : "#1e1b18";
-  const badgeBg = isDarkGala ? "#2e2720" : "#f4e6d2";
-  const badgeBorder = isDarkGala ? "#7c5528" : "#e2c39a";
-  const badgeColor = isDarkGala ? "#f6c983" : "#8c4a0d";
+  const outerBg = isDarkGala ? "#141210" : "#f7f3eb";
+  const cardBg = isDarkGala ? "#ffffff" : "#fffdfa";
+  const cardBorder = isDarkGala ? "#352e27" : "#e6d9c5";
+  const headerBg = isDarkGala ? "#1e1b18" : "#fcf8f1";
+  const headerWordmarkColor = isDarkGala ? "#f5c278" : "#9b5a17";
+  const headerSubtitleColor = isDarkGala ? "#b8aea2" : "#7a6d60";
+  const headerTitleColor = isDarkGala ? "#ffffff" : "#2a231d";
+  const badgeBg = isDarkGala ? "#2e2720" : "#f5ebd9";
+  const badgeBorder = isDarkGala ? "#7c5528" : "#dfc79f";
+  const badgeColor = isDarkGala ? "#f6c983" : "#8a4c10";
 
-  const ctaBoxBg = isDarkGala ? "#1e1b18" : "#faf5ec";
-  const ctaBoxBorder = isDarkGala ? "#4a3c2d" : "#e6d5bc";
-  const ctaBoxTitleColor = isDarkGala ? "#ffffff" : "#1e1b18";
-  const ctaBoxSubColor = isDarkGala ? "#c8bfb4" : "#625a51";
+  const detailsBg = isDarkGala ? "#faf5ec" : "#f8f2e7";
+  const detailsBorder = isDarkGala ? "#eadcc7" : "#e8dac4";
+  const footerBg = isDarkGala ? "#f8f4ec" : "#f5eee2";
+  const footerBorder = isDarkGala ? "#e8dfd2" : "#e5d7c1";
+
+  const ctaBoxBg = isDarkGala ? "#1e1b18" : "#f9f3e8";
+  const ctaBoxBorder = isDarkGala ? "#4a3c2d" : "#e2cca8";
+  const ctaBoxSubColor = isDarkGala ? "#c8bfb4" : "#5e5348";
+  const ctaEyebrowColor = isDarkGala ? "#f5c278" : "#9a5614";
+  const ctaLinkColor = isDarkGala ? "#f5c278" : "#9b5a17";
+  const heroCellStyle = isDarkGala
+    ? "padding:0;background-color:#1e1b18;border-top:1px solid #3a3128;border-bottom:3px solid #e58c2c;line-height:0;"
+    : "padding:0 26px 22px 26px;background-color:#fcf8f1;line-height:0;";
+  const heroImgStyle = isDarkGala
+    ? "display:block;width:100%;max-width:600px;height:auto;border:0;"
+    : "display:block;width:100%;max-width:548px;height:auto;border:1px solid #e2d1b6;border-radius:12px;";
 
   const pixelHtml =
     !params.isPreview && params.openPixelUrl
@@ -260,7 +305,8 @@ export function renderEventCampaignEmailHtml(
       .tda-pad-head { padding: 26px 20px 22px 20px !important; }
       .tda-title { font-size: 24px !important; line-height: 1.25 !important; }
       .tda-cta-btn { display: block !important; width: auto !important; text-align: center !important; padding: 15px 22px !important; }
-      .tda-stack { display: block !important; width: 100% !important; padding-left: 0 !important; padding-right: 0 !important; padding-bottom: 12px !important; }
+      .tda-stack { display: block !important; width: 100% !important; padding-left: 0 !important; padding-right: 0 !important; padding-bottom: 12px !important; border-right: none !important; text-align: left !important; }
+      .tda-stack-divider { border-bottom: 1px solid #e2d1b6 !important; margin-bottom: 12px !important; }
     }
   </style>
 </head>
@@ -273,7 +319,7 @@ export function renderEventCampaignEmailHtml(
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:${outerBg};padding:26px 12px 32px 12px;">
     <tr>
       <td align="center">
-        <table role="presentation" class="tda-container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;background-color:#ffffff;border:1px solid ${cardBorder};border-radius:18px;overflow:hidden;box-shadow:0 18px 48px rgba(0,0,0,0.22);">
+        <table role="presentation" class="tda-container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;background-color:${cardBg};border:1px solid ${cardBorder};border-radius:18px;overflow:hidden;box-shadow:0 16px 42px rgba(42,35,29,0.12);">
 
           <!-- Filetto superiore oro -->
           <tr>
@@ -293,7 +339,7 @@ export function renderEventCampaignEmailHtml(
 
               <div style="margin:18px auto 14px auto;">
                 <span style="display:inline-block;padding:5px 14px;border-radius:999px;background-color:${badgeBg};border:1px solid ${badgeBorder};font-size:11px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:${badgeColor};">
-                  Invito Speciale &middot; Fine Anno 2026
+                  ${safeDate || "30 Dicembre 2026 &middot; Ore 19:00"}
                 </span>
               </div>
 
@@ -308,43 +354,53 @@ export function renderEventCampaignEmailHtml(
             safeHeroUrl
               ? `<!-- Foto Ufficiale Evento Full-Width (cliccabile verso CTA Eventbrite) -->
           <tr>
-            <td align="center" style="padding:0;background-color:#1e1b18;border-top:1px solid #3a3128;border-bottom:3px solid #e58c2c;line-height:0;">
+            <td align="center" style="${heroCellStyle}">
               <a href="${safeCtaHref}"${ctaNoTrackAttr} target="_blank" rel="noopener noreferrer" style="display:block;text-decoration:none;">
-                <img src="${safeHeroUrl}" alt="${safeTitle} — Quartetto d'archi dell'Orchestra Quattroequaranta a La Terra degli Aranci" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;" />
+                <img src="${safeHeroUrl}" alt="${safeTitle} — Quartetto d'archi dell'Orchestra Quattroequaranta a La Terra degli Aranci" width="${isDarkGala ? 600 : 544}" style="${heroImgStyle}" />
               </a>
             </td>
           </tr>`
               : ""
           }
 
-          <!-- Barra Dettagli Evento (Data, Location, Musica & Brindisi) -->
+          <!-- Barra Dettagli Evento (Quando / Dove simmetrici su 2 righe) -->
           ${
             safeDate || safeLocation || safeHighlight
               ? `<tr>
-            <td style="background-color:#faf5ec;padding:20px 28px;border-bottom:1px solid #eadcc7;">
+            <td style="background-color:${detailsBg};padding:22px 28px;border-top:1px solid ${detailsBorder};border-bottom:1px solid ${detailsBorder};">
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                 <tr>
-                  <td class="tda-stack" width="50%" valign="top" style="padding-right:10px;">
-                    <div style="font-size:10px;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:#b86716;margin-bottom:4px;">
+                  <td class="tda-stack tda-stack-divider" width="50%" valign="top" align="center" style="padding:0 16px;border-right:1px solid ${detailsBorder};text-align:center;">
+                    <div style="font-size:10px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase;color:#9b5a17;margin-bottom:6px;">
                       Quando
                     </div>
-                    <div style="font-family:Georgia,'Times New Roman',serif;font-size:15px;font-weight:700;color:#1e1b18;line-height:1.4;">
-                      ${safeDate || "30 Dicembre 2026 &middot; Ore 19:00"}
+                    <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;font-weight:700;color:#2a231d;line-height:1.35;">
+                      ${escapeHtml(dateParts.primary)}
                     </div>
+                    ${
+                      dateParts.secondary
+                        ? `<div style="font-family:Georgia,'Times New Roman',serif;font-size:14.5px;font-weight:400;color:#5e5348;line-height:1.4;margin-top:2px;">${escapeHtml(dateParts.secondary)}</div>`
+                        : ""
+                    }
                   </td>
-                  <td class="tda-stack" width="50%" valign="top" style="padding-left:10px;">
-                    <div style="font-size:10px;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:#b86716;margin-bottom:4px;">
+                  <td class="tda-stack" width="50%" valign="top" align="center" style="padding:0 16px;text-align:center;">
+                    <div style="font-size:10px;font-weight:800;letter-spacing:1.6px;text-transform:uppercase;color:#9b5a17;margin-bottom:6px;">
                       Dove
                     </div>
-                    <div style="font-family:Georgia,'Times New Roman',serif;font-size:15px;font-weight:700;color:#1e1b18;line-height:1.4;">
-                      ${safeLocation || "La Terra degli Aranci &middot; Napoli, Vomero"}
+                    <div style="font-family:Georgia,'Times New Roman',serif;font-size:16px;font-weight:700;color:#2a231d;line-height:1.35;">
+                      ${escapeHtml(locationParts.primary)}
                     </div>
+                    ${
+                      locationParts.secondary
+                        ? `<div style="font-family:Georgia,'Times New Roman',serif;font-size:14.5px;font-weight:400;color:#5e5348;line-height:1.4;margin-top:2px;">${escapeHtml(locationParts.secondary)}</div>`
+                        : ""
+                    }
                   </td>
                 </tr>
                 ${
                   safeHighlight
                     ? `<tr>
-                  <td colspan="2" style="padding-top:14px;border-top:1px solid #eadcc7;">
+                  <td colspan="2" align="center" style="padding-top:14px;border-top:1px solid ${detailsBorder};text-align:center;">
                     <div style="font-size:10px;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;color:#2d5a27;margin-bottom:3px;">
                       La Serata
                     </div>
@@ -363,7 +419,7 @@ export function renderEventCampaignEmailHtml(
 
           <!-- Corpo del Messaggio Editoriale -->
           <tr>
-            <td class="tda-pad-body" style="padding:32px 34px 28px 34px;background-color:#ffffff;">
+            <td class="tda-pad-body" style="padding:32px 34px 28px 34px;background-color:${cardBg};">
               ${greetingBlock}
               ${bodyHtml}
 
@@ -371,18 +427,12 @@ export function renderEventCampaignEmailHtml(
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin-top:28px;background-color:${ctaBoxBg};border:1px solid ${ctaBoxBorder};border-radius:14px;overflow:hidden;">
                 <tr>
                   <td align="center" style="padding:26px 24px;">
-                    <div style="font-size:10px;font-weight:800;letter-spacing:2px;text-transform:uppercase;color:#f5c278;margin-bottom:6px;">
-                      Biglietti Ufficiali Eventbrite
-                    </div>
-                    <div style="font-family:Georgia,'Times New Roman',serif;font-size:18px;color:${ctaBoxTitleColor};line-height:1.35;margin-bottom:6px;">
-                      Riserva ora il tuo posto per il 30 dicembre
-                    </div>
-                    <div style="font-size:13px;color:${ctaBoxSubColor};line-height:1.5;margin-bottom:20px;">
-                      Posti limitati per la serata di musica dal vivo, aperitivo e brindisi di fine anno.
+                    <div style="font-size:10px;font-weight:800;letter-spacing:2px;text-transform:uppercase;color:${ctaEyebrowColor};margin-bottom:14px;">
+                      ${safeDate || "30 dicembre &ndash; Ore 19:00"}
                     </div>
 
                     <!--[if mso]>
-                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${safeCtaHref}" style="height:48px;v-text-anchor:middle;width:290px;" arcsize="50%" strokecolor="#e58c2c" fillcolor="#e58c2c">
+                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${safeCtaHref}" style="height:48px;v-text-anchor:middle;width:270px;" arcsize="50%" strokecolor="#df801e" fillcolor="#df801e">
                       <w:anchorlock/>
                       <center style="color:#ffffff;font-family:Helvetica,Arial,sans-serif;font-size:13px;font-weight:bold;letter-spacing:1px;text-transform:uppercase;">${safeCtaLabel}</center>
                     </v:roundrect>
@@ -390,8 +440,8 @@ export function renderEventCampaignEmailHtml(
                     <!--[if !mso]><!-->
                     <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 auto;">
                       <tr>
-                        <td align="center" style="border-radius:999px;background-color:#e58c2c;box-shadow:0 6px 18px rgba(229,140,44,0.35);">
-                          <a class="tda-cta-btn" href="${safeCtaHref}"${ctaNoTrackAttr} target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#e58c2c;color:#ffffff;text-decoration:none;font-weight:800;font-size:13px;letter-spacing:1px;text-transform:uppercase;padding:15px 34px;border-radius:999px;">
+                        <td align="center" style="border-radius:999px;background-color:#df801e;box-shadow:0 6px 18px rgba(223,128,30,0.32);">
+                          <a class="tda-cta-btn" href="${safeCtaHref}"${ctaNoTrackAttr} target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#df801e;color:#ffffff;text-decoration:none;font-weight:800;font-size:13px;letter-spacing:1px;text-transform:uppercase;padding:15px 36px;border-radius:999px;">
                             ${safeCtaLabel} &rarr;
                           </a>
                         </td>
@@ -400,7 +450,7 @@ export function renderEventCampaignEmailHtml(
                     <!--<![endif]-->
 
                     <div style="margin-top:14px;font-size:11.5px;color:${ctaBoxSubColor};line-height:1.45;">
-                      Se il pulsante non si apre, <a href="${safeCtaHref}"${ctaNoTrackAttr} target="_blank" rel="noopener noreferrer" style="color:#f5c278;font-weight:700;text-decoration:underline;">clicca qui per accedere ad Eventbrite</a>.
+                      Biglietti su Eventbrite &middot; <a href="${safeCtaHref}"${ctaNoTrackAttr} target="_blank" rel="noopener noreferrer" style="color:${ctaLinkColor};font-weight:700;text-decoration:underline;">Apri il link diretto</a>
                     </div>
                   </td>
                 </tr>
@@ -410,14 +460,14 @@ export function renderEventCampaignEmailHtml(
 
           <!-- Footer Istituzionale + Disiscrizione GDPR 1-Click -->
           <tr>
-            <td align="center" style="background-color:#f8f4ec;padding:22px 28px 26px 28px;border-top:1px solid #e8dfd2;font-size:12px;line-height:1.7;color:#6a645d;">
-              <strong style="color:#1e1b18;font-family:Georgia,'Times New Roman',serif;font-size:14px;letter-spacing:0.4px;">La Terra degli Aranci</strong><br/>
-              Piazzetta S. Stefano 7, 80127 Napoli (Vomero) &middot; <a href="https://www.laterradegliaranci.it"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="color:#b86716;text-decoration:none;font-weight:700;">www.laterradegliaranci.it</a><br/>
-              Per informazioni puoi rispondere direttamente a questa email (<span style="color:#1e1b18;font-weight:600;">info@laterradegliaranci.it</span>).
+            <td align="center" style="background-color:${footerBg};padding:22px 28px 26px 28px;border-top:1px solid ${footerBorder};font-size:12px;line-height:1.7;color:#5f554b;">
+              <strong style="color:#2a231d;font-family:Georgia,'Times New Roman',serif;font-size:14px;letter-spacing:0.4px;">La Terra degli Aranci</strong><br/>
+              Piazzetta S. Stefano 7, 80127 Napoli (Vomero) &middot; <a href="https://www.laterradegliaranci.it"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="color:#9b5a17;text-decoration:none;font-weight:700;">www.laterradegliaranci.it</a><br/>
+              Per informazioni puoi rispondere direttamente a questa email (<span style="color:#2a231d;font-weight:600;">info@laterradegliaranci.it</span>).
 
-              <div style="width:100%;height:1px;background-color:#e6dccd;margin:16px 0 14px 0;"></div>
+              <div style="width:100%;height:1px;background-color:${footerBorder};margin:16px 0 14px 0;"></div>
 
-              <div style="font-size:11px;line-height:1.6;color:#847c73;">
+              <div style="font-size:11px;line-height:1.6;color:#736659;">
                 Ricevi questa comunicazione perché il tuo contatto è registrato tra gli ospiti e gli amici de La Terra degli Aranci.<br/>
                 Se non desideri più ricevere inviti agli eventi e comunicazioni promozionali, puoi
                 <a href="${safeUnsubUrl}"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="color:#6a645d;font-weight:700;text-decoration:underline;">disiscriverti in un clic qui</a>.
