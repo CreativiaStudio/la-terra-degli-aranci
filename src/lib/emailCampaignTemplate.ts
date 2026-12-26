@@ -52,6 +52,9 @@ export interface RenderEventCampaignParams extends EventCampaignContent {
 export const TDA_LOGO_URL =
   "https://ecosistema.laterradegliaranci.it/logo-simbolo.png";
 
+export const TDA_FULL_LOGO_URL =
+  "https://ecosistema.laterradegliaranci.it/logo-completo.png";
+
 export const CONCERTO_FINE_ANNO_2026_HERO_URL =
   "https://pub-ace85c0d97114c1a980199bf8afb379b.r2.dev/campagne/concerto-fine-anno-2026-hero.jpg";
 
@@ -243,33 +246,43 @@ export function renderEventCampaignEmailHtml(
     ctaNoTrackAttr
   );
 
-  const outerBg = isDarkGala ? "#141210" : "#f7f3eb";
-  const cardBg = isDarkGala ? "#ffffff" : "#fffdfa";
-  const cardBorder = isDarkGala ? "#352e27" : "#e6d9c5";
-  const headerBg = isDarkGala ? "#1e1b18" : "#fcf8f1";
+  const outerBg = isDarkGala ? "#141210" : "#f8f7f4";
+  const cardBg = "#ffffff";
+  const cardBorder = isDarkGala ? "#352e27" : "#ece8e1";
+  const headerBg = isDarkGala ? "#1e1b18" : "#ffffff";
   const headerWordmarkColor = isDarkGala ? "#f5c278" : "#9b5a17";
   const headerSubtitleColor = isDarkGala ? "#b8aea2" : "#7a6d60";
   const headerTitleColor = isDarkGala ? "#ffffff" : "#2a231d";
-  const badgeBg = isDarkGala ? "#2e2720" : "#f5ebd9";
-  const badgeBorder = isDarkGala ? "#7c5528" : "#dfc79f";
-  const badgeColor = isDarkGala ? "#f6c983" : "#8a4c10";
+  const badgeBg = isDarkGala ? "#2e2720" : "#faf8f4";
+  const badgeBorder = isDarkGala ? "#7c5528" : "#e8dcc8";
+  const badgeColor = isDarkGala ? "#f6c983" : "#9b5a17";
 
-  const detailsBg = isDarkGala ? "#faf5ec" : "#f8f2e7";
-  const detailsBorder = isDarkGala ? "#eadcc7" : "#e8dac4";
-  const footerBg = isDarkGala ? "#f8f4ec" : "#f5eee2";
-  const footerBorder = isDarkGala ? "#e8dfd2" : "#e5d7c1";
+  const detailsBg = isDarkGala ? "#faf5ec" : "#fbfaf7";
+  const detailsBorder = isDarkGala ? "#eadcc7" : "#efeae2";
+  const footerBg = isDarkGala ? "#f8f4ec" : "#faf9f6";
+  const footerBorder = isDarkGala ? "#e8dfd2" : "#efeae2";
 
-  const ctaBoxBg = isDarkGala ? "#1e1b18" : "#f9f3e8";
-  const ctaBoxBorder = isDarkGala ? "#4a3c2d" : "#e2cca8";
+  const ctaBoxBg = isDarkGala ? "#1e1b18" : "#fbfaf7";
+  const ctaBoxBorder = isDarkGala ? "#4a3c2d" : "#e9dfd0";
   const ctaBoxSubColor = isDarkGala ? "#c8bfb4" : "#5e5348";
   const ctaEyebrowColor = isDarkGala ? "#f5c278" : "#9a5614";
   const ctaLinkColor = isDarkGala ? "#f5c278" : "#9b5a17";
   const heroCellStyle = isDarkGala
     ? "padding:0;background-color:#1e1b18;border-top:1px solid #3a3128;border-bottom:3px solid #e58c2c;line-height:0;"
-    : "padding:0 26px 22px 26px;background-color:#fcf8f1;line-height:0;";
+    : "padding:0 26px 22px 26px;background-color:#ffffff;line-height:0;";
   const heroImgStyle = isDarkGala
     ? "display:block;width:100%;max-width:600px;height:auto;border:0;"
-    : "display:block;width:100%;max-width:548px;height:auto;border:1px solid #e2d1b6;border-radius:12px;";
+    : "display:block;width:100%;max-width:548px;height:auto;border:1px solid #ebe6dd;border-radius:12px;";
+
+  const headerBrandHtml = isDarkGala
+    ? `<img src="${TDA_LOGO_URL}" alt="La Terra degli Aranci" width="56" style="display:block;width:56px;height:auto;margin:0 auto 12px auto;border:0;" />
+              <div style="font-family:Georgia,'Times New Roman',serif;font-size:13px;letter-spacing:3px;text-transform:uppercase;color:${headerWordmarkColor};font-weight:700;line-height:1.3;">
+                La Terra degli Aranci
+              </div>
+              <div style="font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:${headerSubtitleColor};margin-top:4px;line-height:1.3;">
+                Napoli &middot; Vomero &middot; Un giardino di emozioni
+              </div>`
+    : `<img src="${TDA_FULL_LOGO_URL}" alt="La Terra degli Aranci — Un giardino di emozioni" width="228" style="display:block;width:228px;max-width:78%;height:auto;margin:0 auto 2px auto;border:0;" />`;
 
   const pixelHtml =
     !params.isPreview && params.openPixelUrl
@@ -319,23 +332,17 @@ export function renderEventCampaignEmailHtml(
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:${outerBg};padding:26px 12px 32px 12px;">
     <tr>
       <td align="center">
-        <table role="presentation" class="tda-container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;background-color:${cardBg};border:1px solid ${cardBorder};border-radius:18px;overflow:hidden;box-shadow:0 16px 42px rgba(42,35,29,0.12);">
+        <table role="presentation" class="tda-container" width="600" cellspacing="0" cellpadding="0" border="0" style="width:100%;max-width:600px;background-color:${cardBg};border:1px solid ${cardBorder};border-radius:18px;overflow:hidden;box-shadow:0 12px 32px rgba(42,35,29,0.07);">
 
           <!-- Filetto superiore oro -->
           <tr>
             <td style="height:4px;background:linear-gradient(90deg,#b86716 0%,#e58c2c 50%,#f5c278 100%);background-color:#e58c2c;font-size:0;line-height:0;">&nbsp;</td>
           </tr>
 
-          <!-- Testata Sera di Gala / Brand TDA -->
+          <!-- Testata Brand TDA -->
           <tr>
-            <td align="center" class="tda-pad-head" style="background-color:${headerBg};padding:30px 34px 26px 34px;">
-              <img src="${TDA_LOGO_URL}" alt="La Terra degli Aranci" width="56" style="display:block;width:56px;height:auto;margin:0 auto 12px auto;" />
-              <div style="font-family:Georgia,'Times New Roman',serif;font-size:13px;letter-spacing:3px;text-transform:uppercase;color:${headerWordmarkColor};font-weight:700;line-height:1.3;">
-                La Terra degli Aranci
-              </div>
-              <div style="font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:${headerSubtitleColor};margin-top:4px;line-height:1.3;">
-                Napoli &middot; Vomero &middot; Un giardino di emozioni
-              </div>
+            <td align="center" class="tda-pad-head" style="background-color:${headerBg};padding:30px 34px 24px 34px;">
+              ${headerBrandHtml}
 
               <div style="margin:18px auto 14px auto;">
                 <span style="display:inline-block;padding:5px 14px;border-radius:999px;background-color:${badgeBg};border:1px solid ${badgeBorder};font-size:11px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:${badgeColor};">
@@ -458,10 +465,12 @@ export function renderEventCampaignEmailHtml(
             </td>
           </tr>
 
-          <!-- Footer Istituzionale + Disiscrizione GDPR 1-Click -->
+          <!-- Footer Istituzionale con Logo Completo + Disiscrizione GDPR 1-Click -->
           <tr>
-            <td align="center" style="background-color:${footerBg};padding:22px 28px 26px 28px;border-top:1px solid ${footerBorder};font-size:12px;line-height:1.7;color:#5f554b;">
-              <strong style="color:#2a231d;font-family:Georgia,'Times New Roman',serif;font-size:14px;letter-spacing:0.4px;">La Terra degli Aranci</strong><br/>
+            <td align="center" style="background-color:${footerBg};padding:26px 28px 26px 28px;border-top:1px solid ${footerBorder};font-size:12px;line-height:1.7;color:#5f554b;">
+              <a href="https://www.laterradegliaranci.it"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="display:inline-block;text-decoration:none;margin-bottom:12px;">
+                <img src="${TDA_FULL_LOGO_URL}" alt="La Terra degli Aranci — Un giardino di emozioni" width="152" style="display:block;width:152px;max-width:52%;height:auto;margin:0 auto;border:0;" />
+              </a><br/>
               Piazzetta S. Stefano 7, 80127 Napoli (Vomero) &middot; <a href="https://www.laterradegliaranci.it"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="color:#9b5a17;text-decoration:none;font-weight:700;">www.laterradegliaranci.it</a><br/>
               Per informazioni puoi rispondere direttamente a questa email (<span style="color:#2a231d;font-weight:600;">info@laterradegliaranci.it</span>).
 
