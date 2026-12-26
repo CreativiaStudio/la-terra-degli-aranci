@@ -465,12 +465,13 @@ export function renderEventCampaignEmailHtml(
             </td>
           </tr>
 
-          <!-- Footer Istituzionale con Logo Completo + Disiscrizione GDPR 1-Click -->
+          <!-- Footer Istituzionale con Monogramma TA + Disiscrizione GDPR 1-Click -->
           <tr>
             <td align="center" style="background-color:${footerBg};padding:26px 28px 26px 28px;border-top:1px solid ${footerBorder};font-size:12px;line-height:1.7;color:#5f554b;">
-              <a href="https://www.laterradegliaranci.it"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="display:inline-block;text-decoration:none;margin-bottom:12px;">
-                <img src="${TDA_FULL_LOGO_URL}" alt="La Terra degli Aranci — Un giardino di emozioni" width="152" style="display:block;width:152px;max-width:52%;height:auto;margin:0 auto;border:0;" />
+              <a href="https://www.laterradegliaranci.it"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="display:inline-block;text-decoration:none;margin-bottom:10px;">
+                <img src="${TDA_LOGO_URL}" alt="La Terra degli Aranci" width="76" style="display:block;width:76px;height:auto;margin:0 auto;border:0;" />
               </a><br/>
+              <strong style="color:#2a231d;font-family:Georgia,'Times New Roman',serif;font-size:14px;letter-spacing:0.4px;">La Terra degli Aranci</strong><br/>
               Piazzetta S. Stefano 7, 80127 Napoli (Vomero) &middot; <a href="https://www.laterradegliaranci.it"${utilityNoTrackAttr} target="_blank" rel="noopener noreferrer" style="color:#9b5a17;text-decoration:none;font-weight:700;">www.laterradegliaranci.it</a><br/>
               Per informazioni puoi rispondere direttamente a questa email (<span style="color:#2a231d;font-weight:600;">info@laterradegliaranci.it</span>).
 
