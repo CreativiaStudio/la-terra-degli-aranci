@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type {
   CampaignFunnelMetrics,
@@ -72,9 +72,33 @@ function getRecipientBadge(rec: EmailCampaignRecipientRow): {
       border: "#d6d3d1",
     };
   }
-  if ((rec.cta_click_count || 0) > 0 || rec.status === "clicked") {
+  if (rec.status === "complained" || rec.complained_at) {
     return {
-      label: `🖱️ Clic CTA (${rec.cta_click_count || rec.click_count || 1}×)`,
+      label: "🚫 Reclamo Spam",
+      bg: "#fee2e2",
+      color: "#991b1b",
+      border: "#fca5a5",
+    };
+  }
+  if (rec.status === "bounced" || rec.bounced_at) {
+    return {
+      label: "⚠️ Rimbalzata",
+      bg: "#fee2e2",
+      color: "#991b1b",
+      border: "#fca5a5",
+    };
+  }
+  if ((rec.cta_click_count || 0) > 0) {
+    return {
+      label: `🎯 Click biglietto (${rec.cta_click_count}×)`,
+      bg: "#f3e8ff",
+      color: "#6b21a8",
+      border: "#d8b4fe",
+    };
+  }
+  if (rec.status === "clicked" || (rec.click_count || 0) > 0) {
+    return {
+      label: `🔗 Click link (${rec.click_count || 1}×)`,
       bg: "#f3e8ff",
       color: "#6b21a8",
       border: "#d8b4fe",
@@ -104,22 +128,6 @@ function getRecipientBadge(rec: EmailCampaignRecipientRow): {
       border: "#fde047",
     };
   }
-  if (rec.status === "bounced") {
-    return {
-      label: "⚠️ Rimbalzata",
-      bg: "#fee2e2",
-      color: "#991b1b",
-      border: "#fca5a5",
-    };
-  }
-  if (rec.status === "complained") {
-    return {
-      label: "🚫 Reclamo Spam",
-      bg: "#fee2e2",
-      color: "#991b1b",
-      border: "#fca5a5",
-    };
-  }
   return {
     label: "❌ Errore invio",
     bg: "#fee2e2",
@@ -128,32 +136,155 @@ function getRecipientBadge(rec: EmailCampaignRecipientRow): {
   };
 }
 
-function getEventBadge(ev: EmailCampaignEventRow): { label: string; color: string; bg: string } {
+function isRecipientIssue(r: EmailCampaignRecipientRow): boolean {
+  return (
+    r.status === "bounced" ||
+    r.status === "complained" ||
+    r.status === "failed" ||
+    r.status === "rejected" ||
+    r.status === "suppressed" ||
+    Boolean(r.bounced_at) ||
+    Boolean(r.complained_at)
+  );
+}
+
+function isRecipientFailedSend(r: EmailCampaignRecipientRow): boolean {
+  return r.status === "failed" || r.status === "rejected" || r.status === "suppressed";
+}
+
+function isRecipientCtaClicked(r: EmailCampaignRecipientRow): boolean {
+  return Number(r.cta_click_count || 0) > 0;
+}
+
+function isRecipientOpened(r: EmailCampaignRecipientRow): boolean {
+  return (
+    Boolean(r.first_opened_at) ||
+    Number(r.open_count || 0) > 0 ||
+    r.status === "opened" ||
+    r.status === "clicked"
+  );
+}
+
+function isRecipientDelivered(r: EmailCampaignRecipientRow): boolean {
+  return (
+    Boolean(r.delivered_at) ||
+    r.status === "delivered" ||
+    r.status === "opened" ||
+    r.status === "clicked"
+  );
+}
+
+function isRecipientUnsubscribed(r: EmailCampaignRecipientRow): boolean {
+  return Boolean(r.unsubscribed_at) || r.status === "unsubscribed";
+}
+
+function formatTimeShortIt(iso?: string | null): string {
+  if (!iso) return "—";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return String(iso).slice(11, 16);
+  try {
+    return new Intl.DateTimeFormat("it-IT", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Europe/Rome",
+    }).format(dt);
+  } catch {
+    return dt.toISOString().slice(11, 16);
+  }
+}
+
+function formatRelativeIt(iso?: string | null, nowMs?: number | null): string {
+  if (!iso || !nowMs) return "";
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 45) return "adesso";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} min fa`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} h fa`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays} g fa`;
+}
+
+function getHumanEventSentence(ev: EmailCampaignEventRow, ctaLabel?: string): {
+  icon: string;
+  actionText: string;
+  color: string;
+  bg: string;
+  border: string;
+} {
   switch (ev.event_type) {
     case "click":
       return {
-        label: ev.is_cta ? "🖱️ Click CTA Eventbrite" : "🔗 Click link",
+        icon: "🎯",
+        actionText: ev.is_cta
+          ? `ha cliccato "${ctaLabel || "Prenota il tuo posto"}" (Eventbrite)`
+          : "ha cliccato un link nell'email",
         color: "#6b21a8",
-        bg: "#f3e8ff",
+        bg: "#f5f3ff",
+        border: "#d8b4fe",
       };
     case "open":
       return {
-        label: ev.is_proxy_prefetch ? "👁️ Apertura (Privacy Proxy)" : "👁️ Email Aperta / Letta",
+        icon: "👁️",
+        actionText: ev.is_proxy_prefetch
+          ? "ha aperto l'email (via Apple Mail Privacy)"
+          : "ha aperto e letto l'email",
         color: "#1e40af",
-        bg: "#dbeafe",
+        bg: "#eff6ff",
+        border: "#93c5fd",
       };
     case "delivery":
-      return { label: "✅ Consegnata in casella", color: "#166534", bg: "#dcfce7" };
+      return {
+        icon: "✅",
+        actionText: "ha ricevuto l'email in casella",
+        color: "#166534",
+        bg: "#f0fdf4",
+        border: "#86efac",
+      };
     case "send":
-      return { label: "📤 Spedita", color: "#854d0e", bg: "#fef9c3" };
+      return {
+        icon: "📤",
+        actionText: "email spedita dai server Amazon SES",
+        color: "#854d0e",
+        bg: "#fefce8",
+        border: "#fde047",
+      };
     case "unsubscribe":
-      return { label: "🔕 Disiscrizione GDPR", color: "#57534e", bg: "#f5f5f4" };
+      return {
+        icon: "🔕",
+        actionText: "ha richiesto la disiscrizione 1-click",
+        color: "#57534e",
+        bg: "#f5f5f4",
+        border: "#d6d3d1",
+      };
     case "bounce":
-      return { label: "⚠️ Bounce", color: "#991b1b", bg: "#fee2e2" };
+      return {
+        icon: "⚠️",
+        actionText: "email non consegnata (indirizzo inesistente o casella piena)",
+        color: "#991b1b",
+        bg: "#fef2f2",
+        border: "#fca5a5",
+      };
     case "complaint":
-      return { label: "🚫 Reclamo Spam", color: "#991b1b", bg: "#fee2e2" };
+      return {
+        icon: "🚫",
+        actionText: "ha segnalato l'email come spam",
+        color: "#991b1b",
+        bg: "#fef2f2",
+        border: "#fca5a5",
+      };
     default:
-      return { label: ev.event_type, color: "#57534e", bg: "#f5f5f4" };
+      return {
+        icon: "•",
+        actionText: ev.event_type,
+        color: "#57534e",
+        bg: "#f5f5f4",
+        border: "#d6d3d1",
+      };
   }
 }
 
@@ -168,13 +299,24 @@ export default function CampagneClient({
   const [detail, setDetail] = useState<CampaignFullDetailData | null>(initialDetail);
   const [audience, setAudience] = useState<EcosystemAudienceSummary>(initialAudience);
 
-  const [activeTab, setActiveTab] = useState<"compose" | "dispatch" | "tracking">("compose");
+  const hasAnySent =
+    (initialDetail?.liveMetrics.totalRecipients || 0) > 0 ||
+    (initialDetail?.testMetrics.totalRecipients || 0) > 0;
+
+  const [activeTab, setActiveTab] = useState<"tracking" | "dispatch" | "compose">(() =>
+    hasAnySent ? "tracking" : "compose"
+  );
   const [metricsScope, setMetricsScope] = useState<"live" | "test">(() =>
     (initialDetail?.liveMetrics.totalRecipients || 0) > 0 ? "live" : "test"
   );
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
-  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number | null>(null);
+  const [showLegend, setShowLegend] = useState(false);
+  const [latestOnlyPerEmail, setLatestOnlyPerEmail] = useState(true);
+  const requestSeqRef = useRef(0);
 
   // Stato editor campagna attiva
   const activeCampaign = detail?.campaign || null;
@@ -230,7 +372,7 @@ export default function CampagneClient({
 
   // Stato filtri registro tracking
   const [trackingFilter, setTrackingFilter] = useState<
-    "all" | "clicked" | "opened" | "delivered" | "sent" | "issues" | "unsubscribed"
+    "all" | "clicked" | "opened_only" | "opened" | "unopened" | "issues" | "unsubscribed"
   >("all");
   const [trackingQuery, setTrackingQuery] = useState("");
 
@@ -255,14 +397,17 @@ export default function CampagneClient({
     async (campaignId?: string, syncForm = false) => {
       const targetId = campaignId || activeCampaign?.id;
       if (!targetId) return;
+      const seq = ++requestSeqRef.current;
       setRefreshing(true);
       try {
         const [detailRes, listRes] = await Promise.all([
           fetch(`/api/admin/campagne/${encodeURIComponent(targetId)}`, { cache: "no-store" }),
           fetch("/api/admin/campagne", { cache: "no-store" }),
         ]);
+        if (seq !== requestSeqRef.current) return;
         if (detailRes.ok) {
           const data = await detailRes.json();
+          if (seq !== requestSeqRef.current) return;
           setDetail({
             campaign: data.campaign,
             liveRecipients: data.liveRecipients || [],
@@ -276,20 +421,51 @@ export default function CampagneClient({
         }
         if (listRes.ok) {
           const listData = await listRes.json();
+          if (seq !== requestSeqRef.current) return;
           if (Array.isArray(listData.campaigns)) setCampaigns(listData.campaigns);
         }
+        const now = new Date();
+        setNowMs(now.getTime());
+        setLastRefreshedAt(
+          new Intl.DateTimeFormat("it-IT", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            timeZone: "Europe/Rome",
+          }).format(now)
+        );
+      } catch {
+        // Rete momentaneamente non disponibile: il prossimo tick live ritenterà senza errori non gestiti
       } finally {
-        setRefreshing(false);
+        if (seq === requestSeqRef.current) {
+          setRefreshing(false);
+        }
       }
     },
     [activeCampaign?.id, syncEditorFromCampaign]
   );
 
   useEffect(() => {
+    const now = new Date();
+    setNowMs(now.getTime());
+    setLastRefreshedAt(
+      new Intl.DateTimeFormat("it-IT", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        timeZone: "Europe/Rome",
+      }).format(now)
+    );
+    const clock = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(clock);
+  }, []);
+
+  useEffect(() => {
     if (!autoRefresh || !activeCampaign?.id) return;
     const timer = setInterval(() => {
-      refreshCampaignDetail(activeCampaign.id, false);
-    }, 15_000);
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refreshCampaignDetail(activeCampaign.id, false);
+    }, 10_000);
     return () => clearInterval(timer);
   }, [autoRefresh, activeCampaign?.id, refreshCampaignDetail]);
 
@@ -376,34 +552,201 @@ export default function CampagneClient({
     [metricsScope, detail]
   );
 
+  // In modalità Test può capitare di mandare più prove alla stessa email: raggruppa per ultimo invio di default per massima chiarezza
+  const hasDuplicateEmailsInScope = useMemo(() => {
+    const seen = new Set<string>();
+    for (const r of scopedRecipients) {
+      const k = (r.email || "").trim().toLowerCase();
+      if (seen.has(k)) return true;
+      seen.add(k);
+    }
+    return false;
+  }, [scopedRecipients]);
+
+  const displayBaseRecipients = useMemo(() => {
+    const sorted = [...scopedRecipients].sort((a, b) => {
+      const ta = new Date(a.sent_at || a.created_at || 0).getTime();
+      const tb = new Date(b.sent_at || b.created_at || 0).getTime();
+      return tb - ta;
+    });
+    if (metricsScope !== "test" || !latestOnlyPerEmail || !hasDuplicateEmailsInScope) {
+      return sorted;
+    }
+    const seen = new Set<string>();
+    const deduped: EmailCampaignRecipientRow[] = [];
+    for (const r of sorted) {
+      const key = (r.email || "").trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        deduped.push(r);
+      }
+    }
+    return deduped;
+  }, [scopedRecipients, metricsScope, latestOnlyPerEmail, hasDuplicateEmailsInScope]);
+
+  const trackingCounts = useMemo(() => {
+    let clicked = 0;
+    let openedOnly = 0;
+    let opened = 0;
+    let unopened = 0;
+    let issues = 0;
+    let unsubscribed = 0;
+    for (const r of displayBaseRecipients) {
+      const isIssue = isRecipientIssue(r);
+      const isUnsub = isRecipientUnsubscribed(r);
+      const isClicked = isRecipientCtaClicked(r);
+      const isOpened = isRecipientOpened(r);
+      const isDelivered = isRecipientDelivered(r);
+
+      if (isClicked) clicked += 1;
+      if (isOpened) opened += 1;
+      if (isOpened && !isClicked) openedOnly += 1;
+      if (isDelivered && !isOpened && !isIssue) unopened += 1;
+      if (isIssue) issues += 1;
+      if (isUnsub) unsubscribed += 1;
+    }
+    return {
+      all: displayBaseRecipients.length,
+      clicked,
+      openedOnly,
+      opened,
+      unopened,
+      issues,
+      unsubscribed,
+    };
+  }, [displayBaseRecipients]);
+
   const filteredRecipients = useMemo(() => {
     const q = trackingQuery.trim().toLowerCase();
-    return scopedRecipients.filter((r) => {
+    return displayBaseRecipients.filter((r) => {
       if (q) {
         const hay = `${r.recipient_name || ""} ${r.email || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
-      if (trackingFilter === "clicked") {
-        return (r.cta_click_count || 0) > 0 || (r.click_count || 0) > 0 || r.status === "clicked";
-      }
-      if (trackingFilter === "opened") {
-        return Boolean(r.first_opened_at) || (r.open_count || 0) > 0 || r.status === "opened" || r.status === "clicked";
-      }
-      if (trackingFilter === "delivered") {
-        return Boolean(r.delivered_at) || r.status === "delivered" || r.status === "opened" || r.status === "clicked";
-      }
-      if (trackingFilter === "sent") {
-        return r.status === "sent";
-      }
-      if (trackingFilter === "issues") {
-        return r.status === "bounced" || r.status === "complained" || r.status === "failed" || r.status === "rejected";
-      }
-      if (trackingFilter === "unsubscribed") {
-        return Boolean(r.unsubscribed_at) || r.status === "unsubscribed";
-      }
+      const isIssue = isRecipientIssue(r);
+      const isUnsub = isRecipientUnsubscribed(r);
+      const isClicked = isRecipientCtaClicked(r);
+      const isOpened = isRecipientOpened(r);
+      const isDelivered = isRecipientDelivered(r);
+
+      if (trackingFilter === "clicked") return isClicked;
+      if (trackingFilter === "opened_only") return isOpened && !isClicked;
+      if (trackingFilter === "opened") return isOpened;
+      if (trackingFilter === "unopened") return isDelivered && !isOpened && !isIssue;
+      if (trackingFilter === "issues") return isIssue;
+      if (trackingFilter === "unsubscribed") return isUnsub;
       return true;
     });
-  }, [scopedRecipients, trackingFilter, trackingQuery]);
+  }, [displayBaseRecipients, trackingFilter, trackingQuery]);
+
+  const displayMetrics: CampaignFunnelMetrics = useMemo(() => {
+    if (metricsScope !== "test" || !latestOnlyPerEmail || !hasDuplicateEmailsInScope) {
+      return activeMetrics;
+    }
+    const list = displayBaseRecipients;
+    const totalRecipients = list.length;
+    let sent = 0;
+    let delivered = 0;
+    let uniqueOpened = 0;
+    let totalOpens = 0;
+    let proxyOnlyOpens = 0;
+    let uniqueClicked = 0;
+    let uniqueCtaClicked = 0;
+    let totalClicks = 0;
+    let totalCtaClicks = 0;
+    let bounced = 0;
+    let complained = 0;
+    let failed = 0;
+    let unsubscribed = 0;
+    for (const r of list) {
+      const isFailed = isRecipientFailedSend(r);
+      if (!isFailed && (Boolean(r.sent_at) || r.status !== "queued")) sent += 1;
+      if (isRecipientDelivered(r)) delivered += 1;
+      if (isRecipientOpened(r)) {
+        uniqueOpened += 1;
+        totalOpens += Math.max(1, Number(r.open_count || 0));
+        if (r.proxy_open_only && Number(r.click_count || 0) === 0) proxyOnlyOpens += 1;
+      }
+      const anyClicked =
+        Boolean(r.first_clicked_at) || Number(r.click_count || 0) > 0 || r.status === "clicked";
+      if (anyClicked) {
+        uniqueClicked += 1;
+        totalClicks += Math.max(1, Number(r.click_count || 0));
+      }
+      if (isRecipientCtaClicked(r)) {
+        uniqueCtaClicked += 1;
+        totalCtaClicks += Number(r.cta_click_count || 0);
+      }
+      if (r.status === "bounced" || Boolean(r.bounced_at)) bounced += 1;
+      if (r.status === "complained" || Boolean(r.complained_at)) complained += 1;
+      if (isFailed) failed += 1;
+      if (isRecipientUnsubscribed(r)) unsubscribed += 1;
+    }
+    const pct = (num: number, den: number) =>
+      den > 0 ? Math.round((num / den) * 1000) / 10 : 0;
+    const baseForEngagement = delivered > 0 ? delivered : sent;
+    return {
+      totalRecipients,
+      sent,
+      delivered,
+      deliveryRatePct: pct(delivered, sent),
+      uniqueOpened,
+      openRatePct: pct(uniqueOpened, baseForEngagement),
+      totalOpens,
+      proxyOnlyOpens,
+      uniqueClicked,
+      uniqueCtaClicked,
+      ctaClickRatePct: pct(uniqueCtaClicked, baseForEngagement),
+      ctaClickToOpenRatePct: pct(uniqueCtaClicked, uniqueOpened),
+      totalClicks,
+      totalCtaClicks,
+      bounced,
+      complained,
+      failed,
+      unsubscribed,
+    };
+  }, [activeMetrics, displayBaseRecipients, metricsScope, latestOnlyPerEmail, hasDuplicateEmailsInScope]);
+
+  // Eventi in diretta filtrati per lo scope attivo (Live vs Test) e deduplicati solo su aperture/consegne entro 90s
+  const scopedCleanEvents = useMemo(() => {
+    const allowedIds = new Set(displayBaseRecipients.map((r) => r.id));
+    const events = (detail?.recentEvents || []).filter((ev) =>
+      ev.recipient_id ? allowedIds.has(ev.recipient_id) : metricsScope === "live"
+    );
+    const out: EmailCampaignEventRow[] = [];
+    for (const ev of events) {
+      if (ev.event_type === "send") continue;
+      if (ev.event_type === "open" || ev.event_type === "delivery") {
+        const evMs = new Date(ev.occurred_at).getTime();
+        const evEmail = (ev.email || "").trim().toLowerCase();
+        const existingIdx = out.findIndex((prev) => {
+          if (prev.event_type !== ev.event_type) return false;
+          const sameTarget = ev.recipient_id
+            ? prev.recipient_id === ev.recipient_id
+            : !prev.recipient_id && (prev.email || "").trim().toLowerCase() === evEmail;
+          if (!sameTarget) return false;
+          return Math.abs(new Date(prev.occurred_at).getTime() - evMs) < 90_000;
+        });
+        if (existingIdx !== -1) {
+          // Preferisce sempre l'apertura diretta rispetto a una pre-fetch Apple Privacy Proxy
+          if (ev.event_type === "open" && out[existingIdx].is_proxy_prefetch && !ev.is_proxy_prefetch) {
+            out[existingIdx] = ev;
+          }
+          continue;
+        }
+      }
+      out.push(ev);
+    }
+    return out;
+  }, [detail?.recentEvents, displayBaseRecipients, metricsScope]);
+
+  const jumpToTrackingFilter = useCallback(
+    (filter: "all" | "clicked" | "opened_only" | "opened" | "unopened" | "issues" | "unsubscribed") => {
+      setTrackingFilter(filter);
+      setActiveTab("tracking");
+    },
+    []
+  );
 
   // Contatti del segmento selezionato (usato per il conteggio esatto e per l'invio LIVE)
   const segmentAudienceContacts = useMemo(() => {
@@ -774,7 +1117,9 @@ export default function CampagneClient({
               fontFamily: "inherit",
             }}
           >
-            {autoRefresh ? "📡 Auto-aggiornamento 15s ON" : "📡 Auto-aggiornamento OFF"}
+            {autoRefresh
+              ? `🟢 Live ogni 10s${lastRefreshedAt ? ` · ${lastRefreshedAt}` : ""}`
+              : "⏸️ Live in pausa"}
           </button>
           <button
             type="button"
@@ -875,15 +1220,15 @@ export default function CampagneClient({
         })}
       </div>
 
-      {/* KPI Funnel Tracciamento Live */}
+      {/* Funnel Visivo Interattivo Passo-Dopo-Passo */}
       <div
         style={{
           background: "#ffffff",
           border: "1px solid #e6dfd4",
-          borderRadius: 16,
-          padding: "1.15rem",
+          borderRadius: 18,
+          padding: "1.25rem",
           marginBottom: "1.25rem",
-          boxShadow: "0 4px 18px rgba(30,27,24,0.04)",
+          boxShadow: "0 6px 24px rgba(30,27,24,0.05)",
         }}
       >
         <div
@@ -893,15 +1238,15 @@ export default function CampagneClient({
             alignItems: "center",
             gap: "0.75rem",
             flexWrap: "wrap",
-            marginBottom: "0.9rem",
+            marginBottom: "1rem",
           }}
         >
           <div>
-            <div style={{ fontSize: "0.95rem", fontWeight: 800, color: "#1e1b18" }}>
-              📊 Funnel Tracciamento in Tempo Reale — {activeCampaign?.name}
+            <div style={{ fontSize: "1.02rem", fontWeight: 800, color: "#1e1b18" }}>
+              📊 Come sta andando l&apos;email — {activeCampaign?.name}
             </div>
-            <div style={{ fontSize: "0.76rem", color: "#6a645d", marginTop: "0.15rem" }}>
-              Mittente: <strong>{sesConfig.from}</strong> · Disiscrizione 1-click attiva · Tracking consegne, aperture e click Eventbrite
+            <div style={{ fontSize: "0.78rem", color: "#6a645d", marginTop: "0.18rem" }}>
+              Clicca su qualsiasi riquadro qui sotto per vedere subito <strong>nomi, email e orari esatti</strong> di chi ha aperto o cliccato.
             </div>
           </div>
 
@@ -919,7 +1264,7 @@ export default function CampagneClient({
               type="button"
               onClick={() => setMetricsScope("live")}
               style={{
-                padding: "0.35rem 0.75rem",
+                padding: "0.38rem 0.8rem",
                 borderRadius: 7,
                 border: "none",
                 background: metricsScope === "live" ? "#1e1b18" : "transparent",
@@ -936,7 +1281,7 @@ export default function CampagneClient({
               type="button"
               onClick={() => setMetricsScope("test")}
               style={{
-                padding: "0.35rem 0.75rem",
+                padding: "0.38rem 0.8rem",
                 borderRadius: 7,
                 border: "none",
                 background: metricsScope === "test" ? "#1e1b18" : "transparent",
@@ -952,105 +1297,262 @@ export default function CampagneClient({
           </div>
         </div>
 
+        {/* 4 Step Visuali Cliccabili: Inviate → Arrivate → Lette → Click Eventbrite */}
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))",
-            gap: "0.75rem",
+            gridTemplateColumns: "repeat(auto-fit, minmax(215px, 1fr))",
+            gap: "0.85rem",
           }}
         >
-          <div style={{ padding: "0.9rem 1rem", borderRadius: 12, background: "#fefce8", border: "1px solid #fde047" }}>
-            <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#854d0e", textTransform: "uppercase" }}>
-              📤 Inviate
-            </div>
-            <div style={{ fontSize: "1.75rem", fontWeight: 900, color: "#1e1b18", marginTop: "0.2rem" }}>
-              {activeMetrics.sent}
-            </div>
-            <div style={{ fontSize: "0.74rem", color: "#713f12" }}>
-              su {activeMetrics.totalRecipients} destinatari
-            </div>
-          </div>
+          {[
+            {
+              step: "PASSO 1",
+              icon: "📤",
+              title: "Email inviate",
+              value: displayMetrics.sent,
+              pct: displayMetrics.totalRecipients > 0 ? Math.round((displayMetrics.sent / displayMetrics.totalRecipients) * 100) : 0,
+              barPct: displayMetrics.totalRecipients > 0 ? Math.min(100, Math.round((displayMetrics.sent / displayMetrics.totalRecipients) * 100)) : 0,
+              sub: `su ${displayMetrics.totalRecipients} ${metricsScope === "test" && latestOnlyPerEmail ? "destinatari prova" : "destinatari"}`,
+              ctaHint: "Vedi tutti ↓",
+              filter: "all" as const,
+              bg: "#fffdf5",
+              border: "#f3d88b",
+              activeBorder: "#d97706",
+              barBg: "#fef3c7",
+              barFill: "#d97706",
+              titleColor: "#92400e",
+              valueColor: "#1e1b18",
+            },
+            {
+              step: "PASSO 2",
+              icon: "✅",
+              title: "Arrivate in casella",
+              value: displayMetrics.delivered,
+              pct: displayMetrics.deliveryRatePct,
+              barPct: Math.min(100, displayMetrics.deliveryRatePct),
+              sub: "Confermate dal server email",
+              ctaHint: "Chi non ha ancora aperto ↓",
+              filter: "unopened" as const,
+              bg: "#f4fdf7",
+              border: "#9be5b6",
+              activeBorder: "#15803d",
+              barBg: "#dcfce7",
+              barFill: "#16a34a",
+              titleColor: "#166534",
+              valueColor: "#14532d",
+            },
+            {
+              step: "PASSO 3",
+              icon: "👁️",
+              title: "Aperte e lette",
+              value: displayMetrics.uniqueOpened,
+              pct: displayMetrics.openRatePct,
+              barPct: Math.min(100, displayMetrics.openRatePct),
+              sub: `${displayMetrics.totalOpens} letture totali${displayMetrics.proxyOnlyOpens > 0 ? ` · ${displayMetrics.proxyOnlyOpens} Apple Privacy` : ""}`,
+              ctaHint: "Vedi chi l'ha letta ↓",
+              filter: "opened" as const,
+              bg: "#f2f7ff",
+              border: "#9cc3fb",
+              activeBorder: "#1d4ed8",
+              barBg: "#dbeafe",
+              barFill: "#2563eb",
+              titleColor: "#1e40af",
+              valueColor: "#1e3a8a",
+            },
+            {
+              step: "PASSO 4 · OBIETTIVO",
+              icon: "🎯",
+              title: "Click biglietto Eventbrite",
+              value: displayMetrics.uniqueCtaClicked,
+              pct: displayMetrics.ctaClickRatePct,
+              barPct: Math.min(100, displayMetrics.ctaClickRatePct),
+              sub: `${displayMetrics.totalCtaClicks} click totali · ${displayMetrics.ctaClickToOpenRatePct}% di chi l'ha letta`,
+              ctaHint: "Vedi chi ha cliccato ↓",
+              filter: "clicked" as const,
+              bg: "#fbf5ff",
+              border: "#c896fb",
+              activeBorder: "#7e22ce",
+              barBg: "#f3e8ff",
+              barFill: "#7e22ce",
+              titleColor: "#6b21a8",
+              valueColor: "#581c87",
+            },
+          ].map((card) => {
+            const isSelected = activeTab === "tracking" && trackingFilter === card.filter;
+            return (
+              <button
+                key={card.step}
+                type="button"
+                onClick={() => jumpToTrackingFilter(card.filter)}
+                style={{
+                  textAlign: "left",
+                  padding: "1rem 1.05rem",
+                  borderRadius: 14,
+                  background: card.bg,
+                  border: isSelected ? `2px solid ${card.activeBorder}` : `1.5px solid ${card.border}`,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.42rem",
+                  transition: "transform 120ms ease, box-shadow 120ms ease",
+                  boxShadow: isSelected ? "0 6px 18px rgba(30,27,24,0.08)" : "none",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+                  <span style={{ fontSize: "0.68rem", fontWeight: 800, letterSpacing: "0.08em", color: card.titleColor }}>
+                    {card.step}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: "0.75rem",
+                      fontWeight: 800,
+                      padding: "0.12rem 0.5rem",
+                      borderRadius: 999,
+                      background: card.barBg,
+                      color: card.titleColor,
+                    }}
+                  >
+                    {card.pct}%
+                  </span>
+                </div>
 
-          <div style={{ padding: "0.9rem 1rem", borderRadius: 12, background: "#f0fdf4", border: "1px solid #86efac" }}>
-            <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#166534", textTransform: "uppercase" }}>
-              ✅ Ricevute / Consegnate
-            </div>
-            <div style={{ fontSize: "1.75rem", fontWeight: 900, color: "#14532d", marginTop: "0.2rem" }}>
-              {activeMetrics.delivered}{" "}
-              <span style={{ fontSize: "0.9rem", fontWeight: 700 }}>
-                ({activeMetrics.deliveryRatePct}%)
-              </span>
-            </div>
-            <div style={{ fontSize: "0.74rem", color: "#166534" }}>
-              Conferma server destinatario
-            </div>
-          </div>
+                <div style={{ fontSize: "0.84rem", fontWeight: 800, color: card.titleColor }}>
+                  {card.icon} {card.title}
+                </div>
 
-          <div style={{ padding: "0.9rem 1rem", borderRadius: 12, background: "#eff6ff", border: "1px solid #93c5fd" }}>
-            <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#1e40af", textTransform: "uppercase" }}>
-              👁️ Aperte / Lette
-            </div>
-            <div style={{ fontSize: "1.75rem", fontWeight: 900, color: "#1e3a8a", marginTop: "0.2rem" }}>
-              {activeMetrics.uniqueOpened}{" "}
-              <span style={{ fontSize: "0.9rem", fontWeight: 700 }}>
-                ({activeMetrics.openRatePct}%)
-              </span>
-            </div>
-            <div style={{ fontSize: "0.74rem", color: "#1d4ed8" }}>
-              {activeMetrics.totalOpens} aperture totali
-              {activeMetrics.proxyOnlyOpens > 0
-                ? ` · ${activeMetrics.proxyOnlyOpens} proxy Apple`
-                : ""}
-            </div>
-          </div>
+                <div style={{ fontSize: "2rem", fontWeight: 900, color: card.valueColor, lineHeight: 1.05 }}>
+                  {card.value}
+                </div>
 
-          <div style={{ padding: "0.9rem 1rem", borderRadius: 12, background: "#faf5ff", border: "1.5px solid #c084fc" }}>
-            <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#6b21a8", textTransform: "uppercase" }}>
-              🖱️ Click CTA Eventbrite
-            </div>
-            <div style={{ fontSize: "1.75rem", fontWeight: 900, color: "#581c87", marginTop: "0.2rem" }}>
-              {activeMetrics.uniqueCtaClicked}{" "}
-              <span style={{ fontSize: "0.9rem", fontWeight: 700 }}>
-                ({activeMetrics.ctaClickRatePct}%)
-              </span>
-            </div>
-            <div style={{ fontSize: "0.74rem", color: "#7e22ce" }}>
-              {activeMetrics.totalCtaClicks} click totali · CTOR {activeMetrics.ctaClickToOpenRatePct}%
-            </div>
-          </div>
+                {/* Barra progresso visiva */}
+                <div style={{ width: "100%", height: 7, borderRadius: 999, background: card.barBg, overflow: "hidden" }}>
+                  <div
+                    style={{
+                      width: `${card.barPct}%`,
+                      height: "100%",
+                      borderRadius: 999,
+                      background: card.barFill,
+                      transition: "width 300ms ease",
+                    }}
+                  />
+                </div>
 
-          <div style={{ padding: "0.9rem 1rem", borderRadius: 12, background: "#fef2f2", border: "1px solid #fca5a5" }}>
-            <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#991b1b", textTransform: "uppercase" }}>
-              ⚠️ Bounce / Errori
-            </div>
-            <div style={{ fontSize: "1.75rem", fontWeight: 900, color: "#7f1d1d", marginTop: "0.2rem" }}>
-              {activeMetrics.bounced + activeMetrics.failed + activeMetrics.complained}
-            </div>
-            <div style={{ fontSize: "0.74rem", color: "#991b1b" }}>
-              {activeMetrics.bounced} bounce · {activeMetrics.complained} spam
-            </div>
-          </div>
-
-          <div style={{ padding: "0.9rem 1rem", borderRadius: 12, background: "#f5f5f4", border: "1px solid #d6d3d1" }}>
-            <div style={{ fontSize: "0.72rem", fontWeight: 800, color: "#57534e", textTransform: "uppercase" }}>
-              🔕 Disiscritti
-            </div>
-            <div style={{ fontSize: "1.75rem", fontWeight: 900, color: "#292524", marginTop: "0.2rem" }}>
-              {activeMetrics.unsubscribed}
-            </div>
-            <div style={{ fontSize: "0.74rem", color: "#57534e" }}>
-              Esclusi automaticamente
-            </div>
-          </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem", marginTop: "0.1rem" }}>
+                  <span style={{ fontSize: "0.73rem", color: "#514d48" }}>{card.sub}</span>
+                </div>
+                <div style={{ fontSize: "0.72rem", fontWeight: 800, color: card.titleColor }}>
+                  {card.ctaHint}
+                </div>
+              </button>
+            );
+          })}
         </div>
+
+        {/* Fascia compatta Salute Lista + Legenda chiara */}
+        <div
+          style={{
+            marginTop: "0.9rem",
+            paddingTop: "0.8rem",
+            borderTop: "1px solid #efeae2",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "0.6rem",
+            fontSize: "0.78rem",
+          }}
+        >
+          <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", alignItems: "center" }}>
+              <button
+              type="button"
+              onClick={() => jumpToTrackingFilter("issues")}
+              style={{
+                padding: "0.28rem 0.68rem",
+                borderRadius: 999,
+                border: "1px solid #fecaca",
+                background: displayMetrics.bounced + displayMetrics.failed + displayMetrics.complained > 0 ? "#fef2f2" : "#faf8f5",
+                color: displayMetrics.bounced + displayMetrics.failed + displayMetrics.complained > 0 ? "#991b1b" : "#57534e",
+                fontWeight: 700,
+                fontSize: "0.75rem",
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              ⚠️ Non consegnate / Errori: {displayMetrics.bounced + displayMetrics.failed + displayMetrics.complained}
+            </button>
+            <button
+              type="button"
+              onClick={() => jumpToTrackingFilter("unsubscribed")}
+              style={{
+                padding: "0.28rem 0.68rem",
+                borderRadius: 999,
+                border: "1px solid #d6d3d1",
+                background: "#faf8f5",
+                color: "#57534e",
+                fontWeight: 700,
+                fontSize: "0.75rem",
+                cursor: "pointer",
+                fontFamily: "inherit",
+              }}
+            >
+              🔕 Disiscritti (esclusi in automatico): {displayMetrics.unsubscribed}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowLegend((v) => !v)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#9b5a17",
+              fontWeight: 700,
+              fontSize: "0.76rem",
+              cursor: "pointer",
+              textDecoration: "underline",
+              fontFamily: "inherit",
+            }}
+          >
+            {showLegend ? "Nascondi guida rapida" : "❓ Come leggere questi dati"}
+          </button>
+        </div>
+
+        {showLegend && (
+          <div
+            style={{
+              marginTop: "0.75rem",
+              padding: "0.85rem 1rem",
+              borderRadius: 12,
+              background: "#faf8f5",
+              border: "1px solid #e8dfd2",
+              fontSize: "0.78rem",
+              color: "#4a433c",
+              lineHeight: 1.6,
+              display: "grid",
+              gap: "0.35rem",
+            }}
+          >
+            <div>
+              <strong>✅ Arrivate in casella:</strong> il server di posta del destinatario (Gmail, Libero, iCloud, ecc.) ha confermato la ricezione senza rimbalzi.
+            </div>
+            <div>
+              <strong>👁️ Aperte e lette:</strong> il destinatario ha aperto l&apos;email e caricato le immagini. Se compare la nota <em>Apple Mail Privacy</em>, significa che Apple ha pre-caricato le immagini in background.
+            </div>
+            <div>
+              <strong>🎯 Click biglietto Eventbrite:</strong> dato certo al 100% — indica chi ha cliccato davvero sul pulsante <em>&ldquo;{ctaLabel || "Prenota il tuo posto"}&rdquo;</em> o sulla foto dell&apos;evento per andare su Eventbrite.
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Tab Navigazione Interna */}
+      {/* Tab Navigazione Interna (Monitoraggio in primo piano) */}
       <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginBottom: "1.1rem" }}>
         {[
-          { key: "compose", label: "🎨 1. Grafica, Testo & Anteprima" },
-          { key: "dispatch", label: `🚀 2. Test & Invio Clienti Ecosistema (${audience.eligibleCount} pronti)` },
-          { key: "tracking", label: `📡 3. Registro Nominativo & Eventi Live (${scopedRecipients.length})` },
+          { key: "tracking", label: `📊 1. Monitoraggio Aperture & Click (${displayBaseRecipients.length})` },
+          { key: "dispatch", label: `🚀 2. Test & Invio Clienti (${audience.eligibleCount} pronti)` },
+          { key: "compose", label: "🎨 3. Grafica, Testo & Anteprima" },
         ].map((t) => {
           const active = activeTab === t.key;
           return (
@@ -1706,7 +2208,7 @@ export default function CampagneClient({
         </div>
       )}
 
-      {/* TAB 3: REGISTRO NOMINATIVO & TIMELINE LIVE */}
+      {/* TAB 1: MONITORAGGIO NOMINATIVO SUPER-INTUITIVO & TIMELINE LIVE */}
       {activeTab === "tracking" && (
         <div style={{ display: "grid", gap: "1.25rem" }}>
           <div
@@ -1714,7 +2216,7 @@ export default function CampagneClient({
               background: "#ffffff",
               border: "1px solid #e6dfd4",
               borderRadius: 16,
-              padding: "1.15rem",
+              padding: "1.2rem",
             }}
           >
             <div
@@ -1724,42 +2226,40 @@ export default function CampagneClient({
                 alignItems: "center",
                 gap: "0.75rem",
                 flexWrap: "wrap",
-                marginBottom: "0.9rem",
+                marginBottom: "0.85rem",
               }}
             >
-              <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                {[
-                  { id: "all", label: `Tutti (${scopedRecipients.length})` },
-                  { id: "clicked", label: `🖱️ Cliccati CTA (${activeMetrics.uniqueCtaClicked})` },
-                  { id: "opened", label: `👁️ Aperti (${activeMetrics.uniqueOpened})` },
-                  { id: "delivered", label: `✅ Consegnati (${activeMetrics.delivered})` },
-                  { id: "issues", label: `⚠️ Bounce/Errori (${activeMetrics.bounced + activeMetrics.failed})` },
-                  { id: "unsubscribed", label: `🔕 Disiscritti (${activeMetrics.unsubscribed})` },
-                ].map((f) => {
-                  const active = trackingFilter === f.id;
-                  return (
+              <div>
+                <h2 style={{ margin: 0, fontSize: "1.02rem", color: "#1e1b18" }}>
+                  👥 Chi ha ricevuto, aperto e cliccato ({metricsScope === "live" ? "Clienti Ecosistema" : "Invii di Prova"})
+                </h2>
+                {metricsScope === "test" && hasDuplicateEmailsInScope && (
+                  <div style={{ fontSize: "0.75rem", color: "#6a645d", marginTop: "0.2rem" }}>
+                    {latestOnlyPerEmail
+                      ? `Mostrando solo l'ultimo test per indirizzo (${displayBaseRecipients.length} persone). `
+                      : `Mostrando tutto lo storico dei test (${scopedRecipients.length} invii). `}
                     <button
-                      key={f.id}
                       type="button"
-                      onClick={() => setTrackingFilter(f.id as any)}
+                      onClick={() => setLatestOnlyPerEmail((v) => !v)}
                       style={{
-                        padding: "0.38rem 0.72rem",
-                        borderRadius: 999,
-                        border: active ? "1.5px solid #e58c2c" : "1px solid #e2d9cb",
-                        background: active ? "#fff7ed" : "#faf8f5",
-                        color: active ? "#9a3412" : "#514d48",
+                        background: "transparent",
+                        border: "none",
+                        color: "#9b5a17",
                         fontWeight: 700,
-                        fontSize: "0.76rem",
                         cursor: "pointer",
+                        padding: 0,
+                        textDecoration: "underline",
+                        fontSize: "0.75rem",
+                        fontFamily: "inherit",
                       }}
                     >
-                      {f.label}
+                      {latestOnlyPerEmail ? `Mostra tutti i ${scopedRecipients.length} invii` : "Raggruppa all'ultimo invio"}
                     </button>
-                  );
-                })}
+                  </div>
+                )}
               </div>
 
-              <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+              <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
                 <input
                   type="text"
                   value={trackingQuery}
@@ -1780,17 +2280,53 @@ export default function CampagneClient({
                     fontWeight: 700,
                     fontSize: "0.78rem",
                     cursor: filteredRecipients.length === 0 ? "not-allowed" : "pointer",
+                    fontFamily: "inherit",
                   }}
                 >
-                  ⬇️ Esporta CSV
+                  ⬇️ Esporta Excel/CSV
                 </button>
               </div>
+            </div>
+
+            {/* Filtri rapidi in italiano semplice */}
+            <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", marginBottom: "1rem" }}>
+              {[
+                { id: "all", label: `Tutti (${trackingCounts.all})` },
+                { id: "clicked", label: `🎯 Hanno cliccato Eventbrite (${trackingCounts.clicked})` },
+                { id: "opened_only", label: `👁️ Letta ma non cliccata (${trackingCounts.openedOnly})` },
+                { id: "unopened", label: `📬 Ricevuta, non ancora aperta (${trackingCounts.unopened})` },
+                { id: "opened", label: `✅ Tutte le aperte (${trackingCounts.opened})` },
+                { id: "issues", label: `⚠️ Errori / Bounce (${trackingCounts.issues})` },
+                { id: "unsubscribed", label: `🔕 Disiscritti (${trackingCounts.unsubscribed})` },
+              ].map((f) => {
+                const active = trackingFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setTrackingFilter(f.id as any)}
+                    style={{
+                      padding: "0.42rem 0.78rem",
+                      borderRadius: 999,
+                      border: active ? "1.5px solid #e58c2c" : "1px solid #e2d9cb",
+                      background: active ? "#fff7ed" : "#faf8f5",
+                      color: active ? "#9a3412" : "#4a433c",
+                      fontWeight: active ? 800 : 700,
+                      fontSize: "0.77rem",
+                      cursor: "pointer",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                );
+              })}
             </div>
 
             {filteredRecipients.length === 0 ? (
               <div
                 style={{
-                  padding: "1.6rem",
+                  padding: "1.8rem",
                   textAlign: "center",
                   color: "#6a645d",
                   background: "#faf8f5",
@@ -1798,132 +2334,191 @@ export default function CampagneClient({
                   fontSize: "0.86rem",
                 }}
               >
-                Nessun invio registrato in questa vista ({metricsScope === "live" ? "Clienti Ecosistema" : "Test"}).
+                Nessun destinatario corrisponde a questo filtro ({metricsScope === "live" ? "Clienti Ecosistema" : "Invii di Prova"}).
               </div>
             ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.82rem" }}>
-                  <thead>
-                    <tr style={{ borderBottom: "2px solid #ece5da", textAlign: "left", color: "#6a645d", fontSize: "0.74rem", textTransform: "uppercase" }}>
-                      <th style={{ padding: "0.6rem 0.5rem" }}>Destinatario</th>
-                      <th style={{ padding: "0.6rem 0.5rem" }}>Stato</th>
-                      <th style={{ padding: "0.6rem 0.5rem" }}>Invio</th>
-                      <th style={{ padding: "0.6rem 0.5rem" }}>Consegna</th>
-                      <th style={{ padding: "0.6rem 0.5rem" }}>Aperture / Letture</th>
-                      <th style={{ padding: "0.6rem 0.5rem" }}>Click CTA Eventbrite</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredRecipients.map((r) => {
-                      const badge = getRecipientBadge(r);
-                      return (
-                        <tr key={r.id} style={{ borderBottom: "1px solid #f1ece4" }}>
-                          <td style={{ padding: "0.68rem 0.5rem" }}>
-                            <div style={{ fontWeight: 700, color: "#1e1b18" }}>
-                              {r.client_id ? (
-                                <Link
-                                  href={`/admin/clienti/${r.client_id}`}
-                                  style={{ color: "#1e1b18", textDecoration: "underline" }}
-                                >
-                                  {r.recipient_name || "Cliente CRM"}
-                                </Link>
-                              ) : (
-                                r.recipient_name || (r.is_test ? "Destinatario Test" : "Ospite TDA")
-                              )}
-                            </div>
-                            <div style={{ fontSize: "0.76rem", color: "#6a645d" }}>{r.email}</div>
-                          </td>
-                          <td style={{ padding: "0.68rem 0.5rem" }}>
-                            <span
-                              style={{
-                                display: "inline-block",
-                                padding: "0.2rem 0.58rem",
-                                borderRadius: 999,
-                                background: badge.bg,
-                                color: badge.color,
-                                border: `1px solid ${badge.border}`,
-                                fontWeight: 800,
-                                fontSize: "0.72rem",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {badge.label}
-                            </span>
-                            {r.bounce_reason && (
-                              <div style={{ fontSize: "0.7rem", color: "#991b1b", marginTop: 2 }}>
-                                {r.bounce_reason}
-                              </div>
-                            )}
-                          </td>
-                          <td style={{ padding: "0.68rem 0.5rem", whiteSpace: "nowrap", color: "#514d48" }}>
-                            {formatDateTimeIt(r.sent_at)}
-                          </td>
-                          <td style={{ padding: "0.68rem 0.5rem", whiteSpace: "nowrap", color: "#166534", fontWeight: 600 }}>
-                            {formatDateTimeIt(r.delivered_at)}
-                          </td>
-                          <td style={{ padding: "0.68rem 0.5rem" }}>
-                            {r.open_count > 0 || r.first_opened_at ? (
-                              <div>
-                                <strong style={{ color: "#1e40af" }}>
-                                  {Math.max(1, r.open_count)}× letture
-                                </strong>
-                                <div style={{ fontSize: "0.72rem", color: "#6a645d" }}>
-                                  {formatDateTimeIt(r.first_opened_at)}
-                                </div>
-                                {r.proxy_open_only && (
-                                  <span style={{ fontSize: "0.68rem", color: "#64748b" }}>
-                                    (Apple Mail Privacy)
-                                  </span>
-                                )}
-                              </div>
+              <div style={{ display: "grid", gap: "0.65rem" }}>
+                {filteredRecipients.map((r) => {
+                  const badge = getRecipientBadge(r);
+                  const isFailedSend = isRecipientFailedSend(r);
+                  const isFailed = isRecipientIssue(r);
+                  const isSent = !isFailedSend && (Boolean(r.sent_at) || r.status !== "queued");
+                  const isDelivered = isRecipientDelivered(r);
+                  const isOpened = isRecipientOpened(r);
+                  const isClicked = isRecipientCtaClicked(r);
+
+                  return (
+                    <div
+                      key={r.id}
+                      style={{
+                        padding: "0.85rem 1rem",
+                        borderRadius: 14,
+                        border: isClicked ? "1.5px solid #d8b4fe" : isOpened ? "1px solid #bfdbfe" : "1px solid #eae4da",
+                        background: isClicked ? "#fdfaff" : "#ffffff",
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 270px), 1fr))",
+                        gap: "0.85rem",
+                        alignItems: "center",
+                      }}
+                    >
+                      {/* Colonna Persona */}
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                          <span style={{ fontWeight: 800, fontSize: "0.9rem", color: "#1e1b18" }}>
+                            {r.client_id ? (
+                              <Link
+                                href={`/admin/clienti/${r.client_id}`}
+                                style={{ color: "#1e1b18", textDecoration: "underline" }}
+                              >
+                                {r.recipient_name || "Cliente CRM"}
+                              </Link>
                             ) : (
-                              <span style={{ color: "#9ca3af" }}>—</span>
+                              r.recipient_name || (r.is_test ? "Destinatario Prova" : "Ospite TDA")
                             )}
-                          </td>
-                          <td style={{ padding: "0.68rem 0.5rem" }}>
-                            {r.cta_click_count > 0 || r.first_clicked_at ? (
-                              <div>
-                                <strong style={{ color: "#6b21a8" }}>
-                                  {Math.max(1, r.cta_click_count || r.click_count)}× click CTA
-                                </strong>
-                                <div style={{ fontSize: "0.72rem", color: "#6a645d" }}>
-                                  {formatDateTimeIt(r.first_clicked_at)}
-                                </div>
-                              </div>
-                            ) : (
-                              <span style={{ color: "#9ca3af" }}>—</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                          </span>
+                          <span
+                            style={{
+                              padding: "0.14rem 0.5rem",
+                              borderRadius: 999,
+                              background: badge.bg,
+                              color: badge.color,
+                              border: `1px solid ${badge.border}`,
+                              fontWeight: 800,
+                              fontSize: "0.69rem",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: "0.78rem", color: "#5f554b", marginTop: "0.15rem", overflowWrap: "anywhere", wordBreak: "break-word" }}>
+                          {r.email}
+                        </div>
+                        {r.bounce_reason && (
+                          <div style={{ fontSize: "0.72rem", color: "#991b1b", marginTop: "0.2rem", fontWeight: 600 }}>
+                            ⚠️ {r.bounce_reason}
+                          </div>
+                        )}
+                        {r.proxy_open_only && isOpened && (
+                          <div style={{ fontSize: "0.7rem", color: "#57534e", marginTop: "0.2rem" }}>
+                            ℹ️ Apertura rilevata tramite Apple Mail Privacy
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Colonna Percorso Visivo 4 Step: Inviata → Ricevuta → Letta → Click Biglietto */}
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns: "repeat(auto-fit, minmax(112px, 1fr))",
+                          gap: "0.45rem",
+                        }}
+                      >
+                        <div
+                          style={{
+                            padding: "0.45rem 0.6rem",
+                            borderRadius: 10,
+                            background: isSent ? "#fefce8" : "#f5f5f4",
+                            border: isSent ? "1px solid #fde047" : "1px solid #e7e5e4",
+                          }}
+                        >
+                          <div style={{ fontSize: "0.71rem", fontWeight: 800, color: isSent ? "#854d0e" : "#57534e" }}>
+                            {isSent ? "✓ 1. Inviata" : "○ 1. Inviata"}
+                          </div>
+                          <div style={{ fontSize: "0.7rem", color: "#57534e", marginTop: 2 }}>
+                            {formatTimeShortIt(r.sent_at)}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            padding: "0.45rem 0.6rem",
+                            borderRadius: 10,
+                            background: isFailed ? "#fef2f2" : isDelivered ? "#f0fdf4" : "#f5f5f4",
+                            border: isFailed ? "1px solid #fca5a5" : isDelivered ? "1px solid #86efac" : "1px solid #e7e5e4",
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontSize: "0.71rem",
+                              fontWeight: 800,
+                              color: isFailed ? "#991b1b" : isDelivered ? "#166534" : "#57534e",
+                            }}
+                          >
+                            {isFailed ? "✕ 2. Errore" : isDelivered ? "✓ 2. Ricevuta" : "○ 2. Ricevuta"}
+                          </div>
+                          <div style={{ fontSize: "0.7rem", color: isFailed ? "#991b1b" : isDelivered ? "#166534" : "#57534e", marginTop: 2 }}>
+                            {isFailed ? r.status : isDelivered ? formatTimeShortIt(r.delivered_at) : "In attesa"}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            padding: "0.45rem 0.6rem",
+                            borderRadius: 10,
+                            background: isOpened ? "#eff6ff" : "#faf9f7",
+                            border: isOpened ? "1px solid #93c5fd" : "1px dashed #d6d3d1",
+                          }}
+                        >
+                          <div style={{ fontSize: "0.71rem", fontWeight: 800, color: isOpened ? "#1e40af" : "#57534e" }}>
+                            {isOpened ? `👁️ 3. Letta (${Math.max(1, r.open_count)}×)` : "○ 3. Non aperta"}
+                          </div>
+                          <div style={{ fontSize: "0.7rem", color: isOpened ? "#1e40af" : "#57534e", marginTop: 2 }}>
+                            {isOpened ? formatTimeShortIt(r.first_opened_at) : "Ancora da aprire"}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            padding: "0.45rem 0.6rem",
+                            borderRadius: 10,
+                            background: isClicked ? "#f5f3ff" : "#faf9f7",
+                            border: isClicked ? "1.5px solid #c084fc" : "1px dashed #d6d3d1",
+                          }}
+                        >
+                          <div style={{ fontSize: "0.71rem", fontWeight: 800, color: isClicked ? "#6b21a8" : "#57534e" }}>
+                            {isClicked
+                              ? `🎯 4. Cliccato (${Math.max(1, r.cta_click_count)}×)`
+                              : "○ 4. Biglietto"}
+                          </div>
+                          <div style={{ fontSize: "0.7rem", color: isClicked ? "#6b21a8" : "#57534e", marginTop: 2 }}>
+                            {isClicked ? formatTimeShortIt(r.first_clicked_at) : "Non cliccato"}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
 
-          {/* Feed Eventi Cronologici Live */}
+          {/* Feed Eventi Cronologici Umani in Tempo Reale (filtrato per scope Live/Test) */}
           <div
             style={{
               background: "#ffffff",
               border: "1px solid #e6dfd4",
               borderRadius: 16,
-              padding: "1.15rem",
+              padding: "1.2rem",
             }}
           >
-            <h3 style={{ margin: "0 0 0.75rem 0", fontSize: "0.95rem", color: "#1e1b18" }}>
-              ⚡ Feed Eventi Tracciati in Tempo Reale (ultimi {detail?.recentEvents.length || 0})
-            </h3>
-            {!detail?.recentEvents.length ? (
-              <div style={{ fontSize: "0.82rem", color: "#6a645d" }}>
-                Nessun evento ancora registrato. Appena parte un invio di prova o la campagna reale, vedrai qui ogni
-                consegna, apertura e click in diretta.
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem", marginBottom: "0.8rem" }}>
+              <h3 style={{ margin: 0, fontSize: "0.96rem", color: "#1e1b18" }}>
+                ⚡ Attività in diretta ({metricsScope === "live" ? "Clienti Ecosistema" : "Invii di Prova"})
+              </h3>
+              <span style={{ fontSize: "0.74rem", color: "#6a645d" }}>
+                {scopedCleanEvents.length} azioni recenti registrate
+              </span>
+            </div>
+            {scopedCleanEvents.length === 0 ? (
+              <div style={{ fontSize: "0.84rem", color: "#6a645d", padding: "0.9rem", background: "#faf8f5", borderRadius: 10 }}>
+                Nessuna azione registrata in questa vista. Appena qualcuno riceve, apre o clicca il biglietto Eventbrite, compare qui in diretta.
               </div>
             ) : (
-              <div style={{ display: "grid", gap: "0.45rem", maxHeight: 340, overflowY: "auto" }}>
-                {detail.recentEvents.map((ev) => {
-                  const meta = getEventBadge(ev);
+              <div style={{ display: "grid", gap: "0.48rem", maxHeight: 360, overflowY: "auto" }}>
+                {scopedCleanEvents.slice(0, 60).map((ev) => {
+                  const human = getHumanEventSentence(ev, ctaLabel);
+                  const rel = formatRelativeIt(ev.occurred_at, nowMs);
                   return (
                     <div
                       key={ev.id}
@@ -1933,29 +2528,20 @@ export default function CampagneClient({
                         alignItems: "center",
                         gap: "0.75rem",
                         flexWrap: "wrap",
-                        padding: "0.52rem 0.75rem",
-                        borderRadius: 10,
-                        background: "#faf8f5",
-                        border: "1px solid #eee8de",
-                        fontSize: "0.78rem",
+                        padding: "0.58rem 0.85rem",
+                        borderRadius: 11,
+                        background: human.bg,
+                        border: `1px solid ${human.border}`,
+                        fontSize: "0.8rem",
                       }}
                     >
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
-                        <span
-                          style={{
-                            padding: "0.14rem 0.5rem",
-                            borderRadius: 999,
-                            background: meta.bg,
-                            color: meta.color,
-                            fontWeight: 800,
-                            fontSize: "0.72rem",
-                          }}
-                        >
-                          {meta.label}
-                        </span>
-                        <strong>{ev.email}</strong>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", color: "#1e1b18", minWidth: 0 }}>
+                        <span style={{ fontSize: "0.95rem" }}>{human.icon}</span>
+                        <strong style={{ overflowWrap: "anywhere", wordBreak: "break-word" }}>{ev.email}</strong>
+                        <span style={{ color: human.color, fontWeight: 700 }}>{human.actionText}</span>
                       </div>
-                      <span style={{ color: "#6a645d", fontSize: "0.74rem", whiteSpace: "nowrap" }}>
+                      <span style={{ color: "#5f554b", fontSize: "0.74rem", whiteSpace: "nowrap", fontWeight: 600 }}>
+                        {rel ? `${rel} · ` : ""}
                         {formatDateTimeIt(ev.occurred_at)}
                       </span>
                     </div>
