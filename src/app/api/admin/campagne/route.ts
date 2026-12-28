@@ -94,7 +94,17 @@ export async function POST(req: NextRequest) {
       ctaLabel: String(body.ctaLabel || "Prenota il tuo posto"),
       ctaUrl,
       templateStyle:
-        body.templateStyle === "editorial_light" ? "editorial_light" : "gala_dark_gold",
+        body.templateStyle === "gala_dark_gold" ? "gala_dark_gold" : "editorial_light",
+      audienceFilter:
+        body.audience_filter &&
+        typeof body.audience_filter === "object" &&
+        !Array.isArray(body.audience_filter)
+          ? body.audience_filter
+          : body.audienceFilter &&
+              typeof body.audienceFilter === "object" &&
+              !Array.isArray(body.audienceFilter)
+            ? body.audienceFilter
+            : undefined,
       createdBy: "Direzione Admin",
     });
 

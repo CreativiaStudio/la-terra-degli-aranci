@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveStaffRoleFromRequest } from "@/lib/session";
+import { getServiceSupabase } from "@/lib/supabase";
 import {
   dispatchCampaignEmails,
   getEcosystemEmailAudience,
@@ -70,8 +71,32 @@ export async function POST(
     );
   }
 
+  const supabase = getServiceSupabase();
+  const { data: campRow, error: campErr } = await supabase
+    .from("email_campaigns")
+    .select("id,audience_filter")
+    .eq("id", id)
+    .maybeSingle();
+
+  if (campErr || !campRow) {
+    return NextResponse.json(
+      { success: false, error: "Campagna non trovata." },
+      { status: 404 }
+    );
+  }
+
+  const persistedTag =
+    campRow.audience_filter &&
+    typeof campRow.audience_filter === "object" &&
+    !Array.isArray(campRow.audience_filter)
+      ? String((campRow.audience_filter as Record<string, any>).selectedTag || "ALL")
+      : "ALL";
+
+  const selectedTag =
+    (body.selectedTag !== undefined ? String(body.selectedTag || "ALL") : persistedTag).trim() ||
+    "ALL";
+
   const audience = await getEcosystemEmailAudience({ campaignId: id });
-  const selectedTag = String(body.selectedTag || "ALL").trim();
   const explicitEmailsSet =
     Array.isArray(body.selectedEmails) && body.selectedEmails.length > 0
       ? new Set(
@@ -86,8 +111,11 @@ export async function POST(
   );
 
   if (selectedTag && selectedTag !== "ALL") {
+    const targetLower = selectedTag.toLowerCase();
     eligible = eligible.filter(
-      (c) => c.tags.includes(selectedTag) || c.segment === selectedTag
+      (c) =>
+        c.tags.some((t) => String(t || "").trim().toLowerCase() === targetLower) ||
+        String(c.segment || "").trim().toLowerCase() === targetLower
     );
   }
 

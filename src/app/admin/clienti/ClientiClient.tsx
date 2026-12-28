@@ -441,6 +441,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       if (selectedStage === "da_pulire" && !c.isStaleCleanupCandidate) return false;
       if (selectedStage === "lead" && (c.hasSignedContract || c.hasContract || c.hasOpzione || c.isSoloPreventivo || c.eventi?.some((ev) => ev.stage === "opzione"))) return false;
       if (selectedStage === "openday" && !c.isOpenDay && !c.tags?.some((t) => t.toLowerCase().includes("open"))) return false;
+      if (selectedStage === "eventi_imported" && !c.tags?.some((t) => String(t || "").trim().toLowerCase() === "eventi imported")) return false;
       if (selectedStage === "demo" && !c.isDemo) return false;
       if (selectedStage === "reali" && c.isDemo) return false;
       if (selectedStage === "svolto" && !c.eventi?.some((ev) => ev.stage === "svolto")) return false;
@@ -487,6 +488,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
       contratto: clienti.filter((c) => c.hasContract || c.hasSignedContract).length,
       evento_attivo: clienti.filter((c) => c.hasEventoAttivo).length,
       svolto: clienti.filter((c) => c.eventi?.some((ev) => ev.stage === "svolto")).length,
+      eventi_imported: clienti.filter((c) => c.tags?.some((t) => String(t || "").trim().toLowerCase() === "eventi imported")).length,
       da_pulire: clienti.filter((c) => c.isStaleCleanupCandidate).length,
     }),
     [clienti]
@@ -500,6 +502,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
     { key: "contratto", label: "✍️ Con Contratto", count: phaseCounts.contratto, accent: "#15803d", bg: "#dcfce7", border: "#86efac" },
     { key: "evento_attivo", label: "🎉 Evento Attivo", count: phaseCounts.evento_attivo, accent: "#6d28d9", bg: "#f3e8ff", border: "#d8b4fe" },
     { key: "svolto", label: "🏛️ Svolti / Storico", count: phaseCounts.svolto, accent: "#0f766e", bg: "#f0fdfa", border: "#99f6e4" },
+    { key: "eventi_imported", label: "🎟️ Eventi Imported", count: phaseCounts.eventi_imported, accent: "#92400e", bg: "#fef3c7", border: "#fcd34d" },
     { key: "da_pulire", label: "🧹 Da Pulire >90gg", count: phaseCounts.da_pulire, accent: "#9a3412", bg: "#fff7ed", border: "#fdba74" },
   ];
 
@@ -725,6 +728,7 @@ export default function ClientiClient({ clienti }: ClientiClientProps) {
                 <option value="evento_attivo">🎉 Evento Attivo</option>
                 <option value="lead">🌿 Nuovi Lead &amp; Visite</option>
                 <option value="svolto">🏛️ Eventi Svolti / Storico</option>
+                <option value="eventi_imported">🎟️ Eventi Imported</option>
                 <option value="da_pulire">🧹 Da Pulire (&gt;90gg inattivi)</option>
               </select>
             </label>

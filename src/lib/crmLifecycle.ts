@@ -206,11 +206,16 @@ export function classifyClientLifecycle(input: CrmLifecycleInput): CrmLifecycleS
   const daysInactive =
     lastActivityMs !== null ? Math.max(0, Math.floor((todayMs - lastActivityMs) / 86_400_000)) : null;
 
+  const isEventiImported = tags.some(
+    (t) => String(t || "").trim().toLowerCase() === "eventi imported"
+  );
+
   const isStaleCleanupCandidate =
     !hasContract &&
     !hasOpzione &&
     !hasEventoAttivo &&
     !hasFutureDate &&
+    !isEventiImported &&
     daysInactive !== null &&
     daysInactive >= 90;
 

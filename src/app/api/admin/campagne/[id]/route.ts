@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveStaffRoleFromRequest } from "@/lib/session";
 import {
+  deleteDraftEmailCampaign,
   getCampaignFullDetail,
   getEcosystemEmailAudience,
   updateEmailCampaign,
@@ -57,7 +58,7 @@ export async function PATCH(
 
   const { id } = await context.params;
   const body = await req.json().catch(() => null);
-  if (!body || typeof body !== "object") {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
     return NextResponse.json({ error: "Payload non valido." }, { status: 400 });
   }
 
@@ -77,6 +78,28 @@ export async function PATCH(
     }
   }
 
+  if (body.template_style !== undefined) {
+    if (body.template_style !== "editorial_light" && body.template_style !== "gala_dark_gold") {
+      return NextResponse.json(
+        { error: "Stile layout non valido: usa 'editorial_light' o 'gala_dark_gold'." },
+        { status: 400 }
+      );
+    }
+  }
+
+  if (body.audience_filter !== undefined) {
+    if (
+      body.audience_filter === null ||
+      typeof body.audience_filter !== "object" ||
+      Array.isArray(body.audience_filter)
+    ) {
+      return NextResponse.json(
+        { error: "Filtro pubblico non valido." },
+        { status: 400 }
+      );
+    }
+  }
+
   try {
     const updated = await updateEmailCampaign(id, {
       name: body.name,
@@ -90,6 +113,7 @@ export async function PATCH(
       cta_label: body.cta_label,
       cta_url: body.cta_url,
       template_style: body.template_style,
+      audience_filter: body.audience_filter,
     });
 
     return NextResponse.json({ ok: true, campaign: updated });
@@ -98,5 +122,28 @@ export async function PATCH(
       { error: err?.message || "Errore salvataggio modifiche campagna" },
       { status: 500 }
     );
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const role = await resolveStaffRoleFromRequest(req);
+  if (role !== "admin") {
+    return NextResponse.json(
+      { error: "Accesso negato: solo Direzione" },
+      { status: 401 }
+    );
+  }
+
+  const { id } = await context.params;
+  try {
+    await deleteDraftEmailCampaign(id);
+    return NextResponse.json({ ok: true });
+  } catch (err: any) {
+    const msg = err?.message || "Errore eliminazione bozza campagna";
+    const status = /non trovata/i.test(msg) ? 404 : 400;
+    return NextResponse.json({ error: msg }, { status });
   }
 }

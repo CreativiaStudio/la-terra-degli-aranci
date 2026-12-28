@@ -487,7 +487,7 @@ export async function getEcosystemEmailAudience(options?: {
     (a.name || a.email).localeCompare(b.name || b.email, "it")
   );
 
-  const tagCounts = new Map<string, number>();
+  const tagCounts = new Map<string, { tag: string; count: number }>();
   let eligibleCount = 0;
   let unsubscribedCount = 0;
   let suppressedCount = 0;
@@ -499,14 +499,20 @@ export async function getEcosystemEmailAudience(options?: {
     else if (c.alreadySentInCampaign) alreadySentCount += 1;
     else eligibleCount += 1;
 
-    for (const t of c.tags) {
-      tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
+    const seenInContact = new Set<string>();
+    for (const rawT of c.tags) {
+      const cleanT = String(rawT || "").trim();
+      if (!cleanT) continue;
+      const key = cleanT.toLowerCase();
+      if (seenInContact.has(key)) continue;
+      seenInContact.add(key);
+      const prev = tagCounts.get(key);
+      if (prev) prev.count += 1;
+      else tagCounts.set(key, { tag: cleanT, count: 1 });
     }
   }
 
-  const availableTags = Array.from(tagCounts.entries())
-    .map(([tag, count]) => ({ tag, count }))
-    .sort((a, b) => b.count - a.count);
+  const availableTags = Array.from(tagCounts.values()).sort((a, b) => b.count - a.count);
 
   return {
     totalRawWithEmail: contacts.length,
@@ -682,6 +688,7 @@ export async function createEmailCampaign(input: {
   ctaLabel: string;
   ctaUrl: string;
   templateStyle?: CampaignTemplateStyle;
+  audienceFilter?: Record<string, any>;
   createdBy?: string;
 }): Promise<EmailCampaignRow> {
   const supabase = getServiceSupabase();
@@ -692,6 +699,7 @@ export async function createEmailCampaign(input: {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
   const id = `camp-${slug}-${crypto.randomBytes(4).toString("hex")}`;
+  const selectedTag = String(input.audienceFilter?.selectedTag || "ALL").trim() || "ALL";
 
   const { data, error } = await supabase
     .from("email_campaigns")
@@ -713,7 +721,8 @@ export async function createEmailCampaign(input: {
       cta_label: String(input.ctaLabel || "Prenota il tuo posto").trim(),
       cta_url: String(input.ctaUrl || "").trim(),
       template_style:
-        input.templateStyle === "editorial_light" ? "editorial_light" : "gala_dark_gold",
+        input.templateStyle === "gala_dark_gold" ? "gala_dark_gold" : "editorial_light",
+      audience_filter: { selectedTag },
       from_email: cfg.from,
       reply_to: cfg.replyTo,
       status: "draft",
@@ -740,6 +749,7 @@ export async function updateEmailCampaign(
     cta_label: string;
     cta_url: string;
     template_style: CampaignTemplateStyle;
+    audience_filter: Record<string, any>;
   }>
 ): Promise<EmailCampaignRow> {
   const supabase = getServiceSupabase();
@@ -765,8 +775,32 @@ export async function updateEmailCampaign(
   if (patch.cta_label !== undefined) cleanPatch.cta_label = String(patch.cta_label).trim();
   if (patch.cta_url !== undefined) cleanPatch.cta_url = String(patch.cta_url).trim();
   if (patch.template_style !== undefined) {
-    cleanPatch.template_style =
-      patch.template_style === "editorial_light" ? "editorial_light" : "gala_dark_gold";
+    if (patch.template_style !== "editorial_light" && patch.template_style !== "gala_dark_gold") {
+      throw new Error("Stile template non valido: usa 'editorial_light' o 'gala_dark_gold'.");
+    }
+    cleanPatch.template_style = patch.template_style;
+  }
+  if (patch.audience_filter !== undefined) {
+    if (
+      patch.audience_filter === null ||
+      typeof patch.audience_filter !== "object" ||
+      Array.isArray(patch.audience_filter)
+    ) {
+      throw new Error("Filtro pubblico non valido.");
+    }
+    const { data: currCamp } = await supabase
+      .from("email_campaigns")
+      .select("audience_filter")
+      .eq("id", campaignId)
+      .maybeSingle();
+    const prevFilter =
+      currCamp?.audience_filter &&
+      typeof currCamp.audience_filter === "object" &&
+      !Array.isArray(currCamp.audience_filter)
+        ? currCamp.audience_filter
+        : {};
+    const selectedTag = String(patch.audience_filter.selectedTag || "ALL").trim() || "ALL";
+    cleanPatch.audience_filter = { ...prevFilter, selectedTag };
   }
 
   const { data, error } = await supabase
@@ -778,6 +812,46 @@ export async function updateEmailCampaign(
 
   if (error) throw new Error(error.message);
   return data as EmailCampaignRow;
+}
+
+export async function deleteDraftEmailCampaign(campaignId: string): Promise<void> {
+  const supabase = getServiceSupabase();
+  const { data: camp, error: campErr } = await supabase
+    .from("email_campaigns")
+    .select("id,status")
+    .eq("id", campaignId)
+    .maybeSingle();
+
+  if (campErr) throw new Error(campErr.message);
+  if (!camp) throw new Error("Campagna non trovata.");
+  if (camp.status !== "draft") {
+    throw new Error("Solo le campagne in bozza possono essere eliminate.");
+  }
+
+  const { count, error: countErr } = await supabase
+    .from("email_campaign_recipients")
+    .select("id", { count: "exact", head: true })
+    .eq("campaign_id", campaignId)
+    .eq("is_test", false);
+
+  if (countErr) throw new Error(countErr.message);
+  if ((count || 0) > 0) {
+    throw new Error("Impossibile eliminare: esistono già invii reali registrati per questa campagna.");
+  }
+
+  // Guardia atomica: elimina solo se è ancora in stato 'draft' al momento della DELETE
+  const { data: deletedRow, error: delErr } = await supabase
+    .from("email_campaigns")
+    .delete()
+    .eq("id", campaignId)
+    .eq("status", "draft")
+    .select("id")
+    .maybeSingle();
+
+  if (delErr) throw new Error(delErr.message);
+  if (!deletedRow) {
+    throw new Error("Impossibile eliminare: lo stato della campagna è cambiato durante l'operazione.");
+  }
 }
 
 function sanitizeSesTagVal(val: string, fallback = "tda"): string {

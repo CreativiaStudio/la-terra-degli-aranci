@@ -1,49 +1,56 @@
+import { redirect } from "next/navigation";
 import {
   ensureDefaultConcertoCampaign,
-  getCampaignFullDetail,
   getEcosystemEmailAudience,
   listCampaignsWithStats,
 } from "@/lib/emailCampaigns";
 import { checkSesHealth, getSesConfigSummary } from "@/lib/emailSes";
-import CampagneClient from "./CampagneClient";
+import CampagneListClient from "./CampagneListClient";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-export default async function CampagneEmailPage({
+export default async function CampagneEmailListPage({
   searchParams,
 }: {
   searchParams?: Promise<{ id?: string }>;
 }) {
   const params = await searchParams;
-  const defaultCamp = await ensureDefaultConcertoCampaign();
+  if (params?.id) {
+    redirect(`/admin/campagne/${encodeURIComponent(params.id)}`);
+  }
 
-  const [campaignsList, sesHealth] = await Promise.all([
+  await ensureDefaultConcertoCampaign();
+
+  const [campaignsList, sesHealth, audience] = await Promise.all([
     listCampaignsWithStats(),
     checkSesHealth().catch((err: any) => ({
       ok: false,
       configured: getSesConfigSummary().configured,
       detail: err?.message || "Errore verifica stato invio email",
     })),
+    getEcosystemEmailAudience(),
   ]);
 
-  const activeId =
-    (params?.id && campaignsList.some((c) => c.campaign.id === params.id)
-      ? params.id
-      : campaignsList[0]?.campaign.id) || defaultCamp.id;
-
-  const [initialDetail, initialAudience] = await Promise.all([
-    getCampaignFullDetail(activeId),
-    getEcosystemEmailAudience({ campaignId: activeId }),
-  ]);
+  const eventiImportedCount = audience.contacts.filter(
+    (c) =>
+      !c.isUnsubscribed &&
+      !c.isSuppressed &&
+      c.tags.some((t) => t.toLowerCase() === "eventi imported")
+  ).length;
 
   return (
-    <CampagneClient
+    <CampagneListClient
       sesConfig={getSesConfigSummary()}
       sesHealth={sesHealth}
       initialCampaigns={campaignsList}
-      initialDetail={initialDetail}
-      initialAudience={initialAudience}
+      audienceSummary={{
+        totalRawWithEmail: audience.totalRawWithEmail,
+        eligibleCount: audience.eligibleCount,
+        unsubscribedCount: audience.unsubscribedCount,
+        suppressedCount: audience.suppressedCount,
+        eventiImportedCount,
+      }}
     />
   );
 }

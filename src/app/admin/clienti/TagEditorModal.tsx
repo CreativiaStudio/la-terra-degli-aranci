@@ -28,6 +28,10 @@ export const TAG_STYLES: Record<string, TagStyle> = {
   "⚠️ Con Riserva": { bg: "#fef2f2", color: "#991b1b", border: "#fca5a5" },
   "🔒 Riservato Direzione": { bg: "#334155", color: "#f8fafc", border: "#1e293b" },
   "Open Day": { bg: "#fdf4ff", color: "#a21caf", border: "#f5d0fe" },
+  "Eventi Imported": { bg: "#fef3c7", color: "#92400e", border: "#fcd34d" },
+  "Concerto sotto le stelle": { bg: "#fff7ed", color: "#9a3412", border: "#fdba74" },
+  "Eventi: a La Terra degli Aranci": { bg: "#f0fdf4", color: "#166534", border: "#bbf7d0" },
+  "Eventi: mailing list": { bg: "#eff6ff", color: "#1e40af", border: "#bfdbfe" },
   DEMO: { bg: "#fef3c7", color: "#b45309", border: "#fde68a" },
 };
 
@@ -38,6 +42,7 @@ export const TAG_PRESETS: string[] = [
   "Privato",
   "Preventivo",
   "Open Day",
+  "Eventi Imported",
   "Cliente Storico",
   "Nuovo",
   "Aziendale",
