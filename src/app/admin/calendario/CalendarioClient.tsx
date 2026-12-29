@@ -50,6 +50,8 @@ import {
   releaseQuickCalendarOptionAction,
   cancelCalendarEventAction,
   saveCalendarSchedaUnicaAction,
+  generateClientPrivacyConsentLinkAction,
+  sendClientPrivacyConsentEmailAction,
 } from "@/app/admin/calendario/calendarioActions";
 import {
   associateGCalAction,
@@ -723,9 +725,14 @@ function buildInitialSchedaForm(
 function buildPreventivoHrefFromScheda(evt: CalendarEvent, s: CalendarSchedaUnica): string {
   const params = new URLSearchParams();
   if (evt.clientId) params.set("clientId", evt.clientId);
-  if (s.tipoCliente === "azienda") {
-    if (s.ragioneSociale || s.nome) params.set("nome", s.ragioneSociale || s.nome || "");
-    if (s.referenteAziendale) params.set("cognome", s.referenteAziendale);
+  const isAzienda = s.tipoCliente === "azienda";
+  const isWedding =
+    !isAzienda && (/matrimon/i.test(s.sottoTipoEvento || "") || s.tipoEvento === "wedding");
+  params.set("tipo_cliente", isAzienda ? "azienda" : "privato");
+  if (isAzienda) {
+    if (s.ragioneSociale) params.set("ragione_sociale", s.ragioneSociale);
+    if (s.referenteAziendale) params.set("nome", s.referenteAziendale);
+    else if (s.ragioneSociale || s.nome) params.set("nome", s.ragioneSociale || s.nome || "");
   } else {
     if (s.nome) params.set("nome", s.nome);
     if (s.cognome) params.set("cognome", s.cognome);
@@ -733,32 +740,37 @@ function buildPreventivoHrefFromScheda(evt: CalendarEvent, s: CalendarSchedaUnic
   }
   if (s.email) params.set("email", s.email);
   if (s.telefono) params.set("telefono", s.telefono);
-  params.set(
-    "tipo",
-    s.tipoCliente !== "azienda" && (/matrimon/i.test(s.sottoTipoEvento || "") || s.tipoEvento === "wedding")
-      ? "wedding"
-      : "eventi"
-  );
+  params.set("tipo", isWedding ? "wedding" : "eventi");
+  if (s.sottoTipoEvento) params.set("sotto_tipo_evento", s.sottoTipoEvento);
+  const optSpec = salaSelectToOptionFields(s.preferenzaSalaTurno);
+  params.set("turno", optSpec.turno === "cena" ? "cena" : "pranzo");
+  params.set("spazio", optSpec.formula);
   const targetDate = s.dataEvento || evt.optionTargetDate || (evt.tipo !== "visita" ? evt.data : "");
   if (targetDate) params.set("data", targetDate);
-  const total = (s.adulti || 0) + (s.bambini || 0);
-  if (total > 0) params.set("ospiti", String(total));
+  if (Number(s.adulti) > 0) params.set("ospiti", String(Number(s.adulti)));
+  if (Number(s.bambini) > 0) params.set("bambini", String(Number(s.bambini)));
   return `/admin/preventivi/nuovo?${params.toString()}`;
 }
 
 function buildContractHrefFromScheda(evt: CalendarEvent, s: CalendarSchedaUnica): string {
   const params = new URLSearchParams();
   params.set("open", "1");
+  const isAzienda = s.tipoCliente === "azienda";
+  const isWedding =
+    !isAzienda && (/matrimon/i.test(s.sottoTipoEvento || "") || s.tipoEvento === "wedding");
   const targetDate = s.dataEvento || evt.optionTargetDate || evt.data || "";
   if (targetDate) params.set("data", targetDate);
   const optSpec = salaSelectToOptionFields(s.preferenzaSalaTurno);
   params.set("turno", optSpec.turno === "cena" ? "cena" : "pranzo");
   params.set("tipo_esclusiva", optSpec.formula === "esclusiva" ? "esclusiva" : "semi_esclusiva");
   if (optSpec.formula !== "esclusiva") params.set("formula", optSpec.formula);
-  if (evt.clientId) params.set("client_id", evt.clientId);
-  if (s.tipoCliente === "azienda") {
-    if (s.ragioneSociale || s.nome) params.set("nome", s.ragioneSociale || s.nome || "");
-    if (s.referenteAziendale) params.set("cognome", s.referenteAziendale);
+  params.set("tipo_evento", isWedding ? "wedding" : "eventi");
+  if (s.sottoTipoEvento) params.set("sotto_tipo_evento", s.sottoTipoEvento);
+  params.set("tipo_cliente", isAzienda ? "azienda" : "privato");
+  if (evt.clientId) params.set("clientId", evt.clientId);
+  if (isAzienda) {
+    if (s.ragioneSociale) params.set("ragione_sociale", s.ragioneSociale);
+    if (s.referenteAziendale) params.set("nome", s.referenteAziendale);
   } else {
     if (s.nome) params.set("nome", s.nome);
     if (s.cognome) params.set("cognome", s.cognome);
@@ -2457,18 +2469,35 @@ export default function CalendarioClient({
   const [schedaForm, setSchedaForm] = useState<CalendarSchedaUnica | null>(null);
   const [schedaSaving, setSchedaSaving] = useState(false);
   const [schedaFeedback, setSchedaFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [autoSaveStatus, setAutoSaveStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [autoSaveTime, setAutoSaveTime] = useState<string>("");
+  const [consentShareData, setConsentShareData] = useState<{
+    consentUrl: string;
+    qrSvg: string;
+    whatsappUrl: string;
+    mailtoUrl: string;
+    clientCode: string;
+  } | null>(null);
+  const [qrDrawerOpen, setQrDrawerOpen] = useState(false);
+  const [consentLoading, setConsentLoading] = useState(false);
+  const [consentCopied, setConsentCopied] = useState(false);
+  const [consentEmailSending, setConsentEmailSending] = useState(false);
+  const [consentFeedback, setConsentFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const modalPressedOutsideRef = useRef(false);
+  const lastSavedSnapshotRef = useRef<string>("");
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const schedaFormRef = useRef<CalendarSchedaUnica | null>(null);
+  const selectedEventRef = useRef<CalendarEvent | null>(null);
+  schedaFormRef.current = schedaForm;
+  selectedEventRef.current = selectedEvent;
 
-  // Chiusura sicura da tastiera (Esc) sul modal Scheda Unica
+  // Chiusura sicura da tastiera (Esc) sul modal Scheda Unica con flush auto-save
   useEffect(() => {
     if (!selectedEvent) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setSelectedEvent(null);
-        setEditForm(null);
-        setSchedaForm(null);
-        setSchedaFeedback(null);
+        handleCloseSchedaModal();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -3143,48 +3172,41 @@ export default function CalendarioClient({
     setCurrentMonth(new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1));
   };
 
-  const handleOpenEdit = (evt: CalendarEvent) => {
-    setSelectedEvent(evt);
-    setEditForm({ ...evt });
-    setSchedaForm(buildInitialSchedaForm(evt, activeAppointments, defaultStaffName));
-    setSchedaFeedback(null);
-    setCancelConfirmOpen(false);
-    setCancelReason("");
-    setCancelError("");
-  };
-
-  const handleCloseSchedaModal = () => {
-    setSelectedEvent(null);
-    setEditForm(null);
-    setSchedaForm(null);
-    setSchedaFeedback(null);
-  };
-
-  const handleSaveSchedaUnica = async () => {
-    if (!selectedEvent || !schedaForm || schedaSaving) return;
-    setSchedaSaving(true);
-    setSchedaFeedback(null);
+  const persistSchedaSilently = async (
+    targetEvt: CalendarEvent,
+    targetForm: CalendarSchedaUnica,
+    options?: { autoSave?: boolean }
+  ) => {
+    const snap = JSON.stringify(targetForm);
+    setAutoSaveStatus("saving");
+    if (!options?.autoSave) {
+      setSchedaSaving(true);
+      setSchedaFeedback(null);
+    }
     try {
       const res = await saveCalendarSchedaUnicaAction({
-        eventId: selectedEvent.id,
-        gcalId: selectedEvent.gcalId,
-        quoteId: selectedEvent.quoteId,
-        clientId: selectedEvent.clientId,
-        isVisita: selectedEvent.tipo === "visita",
-        scheda: schedaForm,
+        eventId: targetEvt.id,
+        gcalId: targetEvt.gcalId,
+        quoteId: targetEvt.quoteId,
+        clientId: targetEvt.clientId,
+        isVisita: targetEvt.tipo === "visita",
+        autoSave: options?.autoSave,
+        scheda: targetForm,
       });
       if (!res.success) {
-        setSchedaFeedback({ tone: "err", text: res.error || "Errore durante il salvataggio." });
-        return;
+        setAutoSaveStatus("error");
+        setSchedaFeedback({ tone: "err", text: res.error || "Errore durante il salvataggio automatico." });
+        return null;
       }
+      lastSavedSnapshotRef.current = snap;
       setActiveSchedaOverrides((prev) => ({
         ...prev,
         [res.overrideKey]: res.scheda,
       }));
-      const updatedClientName = getSchedaDisplayName(res.scheda, selectedEvent.clientName);
+      const updatedClientName = getSchedaDisplayName(res.scheda, targetEvt.clientName);
       const totalPax = (res.scheda.adulti || 0) + (res.scheda.bambini || 0);
       setSelectedEvent((prev) =>
-        prev
+        prev && prev.id === targetEvt.id
           ? {
               ...prev,
               clientId: res.clientId || prev.clientId,
@@ -3195,21 +3217,236 @@ export default function CalendarioClient({
               invitati: totalPax > 0 ? totalPax : prev.invitati,
               schedaUnica: res.scheda,
             }
-          : null
+          : prev
       );
-      setSchedaFeedback({
-        tone: "ok",
-        text: "Scheda Unica salvata nel gestionale (Google Calendar non alterato).",
-      });
-      setToast(`✅ Scheda Unica aggiornata per ${updatedClientName}`);
-      window.setTimeout(() => setToast(""), 4000);
+      setAutoSaveStatus("saved");
+      setAutoSaveTime(format(new Date(), "HH:mm"));
+      setSchedaFeedback(null);
+      return res;
     } catch (err: any) {
+      setAutoSaveStatus("error");
       setSchedaFeedback({
         tone: "err",
         text: err?.message || "Errore di connessione durante il salvataggio.",
       });
+      return null;
     } finally {
-      setSchedaSaving(false);
+      if (!options?.autoSave) setSchedaSaving(false);
+    }
+  };
+
+  // Salvataggio automatico staff (debounce 750ms) — zero bisogno di premere "Salva"
+  useEffect(() => {
+    if (!selectedEvent || !schedaForm) return;
+    const snap = JSON.stringify(schedaForm);
+    if (snap === lastSavedSnapshotRef.current) return;
+    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    const evtSnapshot = selectedEvent;
+    const formSnapshot = schedaForm;
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void persistSchedaSilently(evtSnapshot, formSnapshot, { autoSave: true });
+    }, 750);
+    return () => {
+      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [schedaForm, selectedEvent?.id]);
+
+  const handleOpenEdit = (evt: CalendarEvent) => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const initialScheda = buildInitialSchedaForm(evt, activeAppointments, defaultStaffName);
+    lastSavedSnapshotRef.current = JSON.stringify(initialScheda);
+    setSelectedEvent(evt);
+    setEditForm({ ...evt });
+    setSchedaForm(initialScheda);
+    setSchedaFeedback(null);
+    setAutoSaveStatus("idle");
+    setAutoSaveTime("");
+    setConsentShareData(null);
+    setQrDrawerOpen(false);
+    setConsentCopied(false);
+    setConsentFeedback(null);
+    setCancelConfirmOpen(false);
+    setCancelReason("");
+    setCancelError("");
+  };
+
+  const handleCloseSchedaModal = () => {
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const pendingEvt = selectedEventRef.current;
+    const pendingForm = schedaFormRef.current;
+    if (pendingEvt && pendingForm && JSON.stringify(pendingForm) !== lastSavedSnapshotRef.current) {
+      void persistSchedaSilently(pendingEvt, pendingForm, { autoSave: true });
+    }
+    setSelectedEvent(null);
+    setEditForm(null);
+    setSchedaForm(null);
+    setSchedaFeedback(null);
+    setConsentShareData(null);
+    setQrDrawerOpen(false);
+    setConsentCopied(false);
+    setConsentFeedback(null);
+  };
+
+  const handleSaveSchedaUnica = async () => {
+    if (!selectedEvent || !schedaForm || schedaSaving) return;
+    if (autoSaveTimerRef.current) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const res = await persistSchedaSilently(selectedEvent, schedaForm, { autoSave: false });
+    if (res) {
+      const updatedClientName = getSchedaDisplayName(res.scheda, selectedEvent.clientName);
+      setToast(`✅ Scheda Unica salvata per ${updatedClientName}`);
+      window.setTimeout(() => setToast(""), 3500);
+    }
+  };
+
+  const ensureConsentShareLink = async (channel: "qr" | "whatsapp" | "email" | "link") => {
+    if (!selectedEvent || !schedaForm) return null;
+    setConsentLoading(true);
+    setConsentFeedback(null);
+    try {
+      const origin = typeof window !== "undefined" ? window.location.origin : undefined;
+      const res = await generateClientPrivacyConsentLinkAction({
+        eventId: selectedEvent.id,
+        gcalId: selectedEvent.gcalId,
+        quoteId: selectedEvent.quoteId,
+        clientId: selectedEvent.clientId,
+        isVisita: selectedEvent.tipo === "visita",
+        scheda: schedaForm,
+        origin,
+        channel,
+      });
+      if (!res.success) {
+        setConsentFeedback({ tone: "err", text: res.error || "Impossibile generare il link privacy." });
+        return null;
+      }
+      lastSavedSnapshotRef.current = JSON.stringify(schedaForm);
+      setAutoSaveStatus("saved");
+      setAutoSaveTime(format(new Date(), "HH:mm"));
+      setActiveSchedaOverrides((prev) => ({ ...prev, [res.overrideKey]: res.scheda }));
+      setSelectedEvent((prev) =>
+        prev && prev.id === selectedEvent.id
+          ? { ...prev, clientId: res.clientId || prev.clientId, schedaUnica: res.scheda }
+          : prev
+      );
+      const nextShare = {
+        consentUrl: res.consentUrl,
+        qrSvg: res.qrSvg,
+        whatsappUrl: res.whatsappUrl,
+        mailtoUrl: res.mailtoUrl,
+        clientCode: res.clientCode,
+      };
+      setConsentShareData(nextShare);
+      return nextShare;
+    } catch (err: any) {
+      setConsentFeedback({ tone: "err", text: err?.message || "Errore di connessione." });
+      return null;
+    } finally {
+      setConsentLoading(false);
+    }
+  };
+
+  const handleToggleConsentQr = async () => {
+    if (qrDrawerOpen && consentShareData) {
+      setQrDrawerOpen(false);
+      return;
+    }
+    const data = await ensureConsentShareLink("qr");
+    if (data) setQrDrawerOpen(true);
+  };
+
+  const handleCopyConsentLink = async () => {
+    const data = await ensureConsentShareLink("link");
+    if (!data) return;
+    try {
+      await navigator.clipboard.writeText(data.consentUrl);
+      setConsentCopied(true);
+      setConsentFeedback({ tone: "ok", text: "Link personale copiato negli appunti." });
+      window.setTimeout(() => setConsentCopied(false), 2500);
+    } catch {
+      setConsentFeedback({ tone: "ok", text: `Link pronto: ${data.consentUrl}` });
+    }
+  };
+
+  const handleShareConsentWhatsApp = async () => {
+    const waWin = typeof window !== "undefined" ? window.open("about:blank", "_blank") : null;
+    const data = await ensureConsentShareLink("whatsapp");
+    if (!data) {
+      waWin?.close();
+      return;
+    }
+    if (waWin) {
+      waWin.location.href = data.whatsappUrl;
+    } else if (typeof window !== "undefined") {
+      window.open(data.whatsappUrl, "_blank", "noopener,noreferrer");
+    }
+    setConsentFeedback({ tone: "ok", text: "WhatsApp aperto con messaggio e link univoco pronti." });
+  };
+
+  const handleSendConsentEmail = async () => {
+    if (!selectedEvent || !schedaForm || consentEmailSending) return;
+    const emailTrimmed = String(schedaForm.email || "").trim();
+    if (!emailTrimmed || !/^\S+@\S+\.\S+$/.test(emailTrimmed)) {
+      const data = await ensureConsentShareLink("email");
+      if (data) {
+        window.location.href = data.mailtoUrl;
+        setConsentFeedback({
+          tone: "err",
+          text: "Email mancante: inseriscila nella Scheda o invia dal tuo programma email.",
+        });
+      }
+      return;
+    }
+    setConsentEmailSending(true);
+    setConsentFeedback(null);
+    try {
+      const origin = typeof window !== "undefined" ? window.location.origin : undefined;
+      const res = await sendClientPrivacyConsentEmailAction({
+        eventId: selectedEvent.id,
+        gcalId: selectedEvent.gcalId,
+        quoteId: selectedEvent.quoteId,
+        clientId: selectedEvent.clientId,
+        isVisita: selectedEvent.tipo === "visita",
+        scheda: schedaForm,
+        origin,
+      });
+      if (!res.success) {
+        setConsentFeedback({
+          tone: "err",
+          text: res.error || "Invio diretto non disponibile.",
+        });
+        if (res.fallbackMailtoUrl) {
+          window.open(res.fallbackMailtoUrl, "_blank", "noopener,noreferrer");
+        }
+        return;
+      }
+      lastSavedSnapshotRef.current = JSON.stringify(schedaForm);
+      setAutoSaveStatus("saved");
+      setAutoSaveTime(format(new Date(), "HH:mm"));
+      setConsentShareData({
+        consentUrl: res.consentUrl,
+        qrSvg: res.qrSvg,
+        whatsappUrl: res.whatsappUrl,
+        mailtoUrl: res.mailtoUrl,
+        clientCode: res.clientCode,
+      });
+      setConsentFeedback({
+        tone: "ok",
+        text: res.simulatedDemo
+          ? `Email demo simulata per ${res.sentTo}`
+          : `Email inviata a ${res.sentTo}`,
+      });
+    } catch (err: any) {
+      setConsentFeedback({ tone: "err", text: err?.message || "Errore durante l'invio email." });
+    } finally {
+      setConsentEmailSending(false);
     }
   };
 
@@ -5861,9 +6098,54 @@ export default function CalendarioClient({
               ✕
             </button>
 
-            <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1.8px", color: "#c2410c", fontWeight: 800 }}>
-              {isSegreteria ? "SCHEDA UNICA ACCOGLIENZA · ZERO DATI FINANZIARI" : "SCHEDA UNICA CALENDARIO · GESTIONE DIRETTA"}
-            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", paddingRight: "2.8rem" }}>
+              <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1.8px", color: "#c2410c", fontWeight: 800 }}>
+                {isSegreteria ? "SCHEDA UNICA ACCOGLIENZA · ZERO DATI FINANZIARI" : "SCHEDA UNICA CALENDARIO · GESTIONE DIRETTA"}
+              </span>
+              <span
+                role="status"
+                aria-live="polite"
+                style={{
+                  fontSize: "0.68rem",
+                  fontWeight: 800,
+                  padding: "0.18rem 0.55rem",
+                  borderRadius: "999px",
+                  background:
+                    autoSaveStatus === "error"
+                      ? "#fef2f2"
+                      : autoSaveStatus === "saving"
+                        ? "#fffbeb"
+                        : autoSaveStatus === "saved"
+                          ? "#f0fdf4"
+                          : "#f5f0e8",
+                  color:
+                    autoSaveStatus === "error"
+                      ? "#b91c1c"
+                      : autoSaveStatus === "saving"
+                        ? "#92400e"
+                        : autoSaveStatus === "saved"
+                          ? "#166534"
+                          : "#78716c",
+                  border: `1px solid ${
+                    autoSaveStatus === "error"
+                      ? "#fecaca"
+                      : autoSaveStatus === "saving"
+                        ? "#fde68a"
+                        : autoSaveStatus === "saved"
+                          ? "#86efac"
+                          : "#e2d7c7"
+                  }`,
+                }}
+              >
+                {autoSaveStatus === "saving"
+                  ? "⏳ Salvataggio automatico..."
+                  : autoSaveStatus === "saved"
+                    ? `✅ Salvato automaticamente · ${autoSaveTime}`
+                    : autoSaveStatus === "error"
+                      ? "⚠️ Errore salvataggio"
+                      : "⚡ Salvataggio automatico attivo"}
+              </span>
+            </div>
             <h2
               id="tda-cal-modal-title"
               style={{ margin: "0.25rem 2.6rem 0.65rem 0", color: "#1e1b18", fontSize: "1.45rem", fontFamily: "Georgia, serif", lineHeight: 1.25 }}
@@ -6730,30 +7012,192 @@ export default function CalendarioClient({
                   })}
                 </div>
 
-                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1.5fr", gap: "0.65rem", alignItems: "center" }}>
-                  <div>
-                    <label htmlFor="su-ref" style={MODAL_LABEL}>Referente Interno</label>
-                    <select
-                      id="su-ref"
-                      value={schedaForm.referenteInterno || defaultStaffName}
-                      onChange={(e) => setSchedaForm({ ...schedaForm, referenteInterno: e.target.value })}
-                      style={MODAL_INPUT}
-                    >
-                      {Array.from(new Set([...REFERENTI_INTERNI, defaultStaffName])).map((r) => (
-                        <option key={r} value={r}>{r}</option>
-                      ))}
-                    </select>
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1.65fr", gap: "0.7rem", alignItems: "stretch" }}>
+                  <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", background: "#ffffff", border: "1px solid #e2d7c7", borderRadius: "12px", padding: "0.72rem 0.8rem" }}>
+                    <div>
+                      <label htmlFor="su-ref" style={MODAL_LABEL}>Referente Interno</label>
+                      <select
+                        id="su-ref"
+                        value={schedaForm.referenteInterno || defaultStaffName}
+                        onChange={(e) => setSchedaForm({ ...schedaForm, referenteInterno: e.target.value })}
+                        style={MODAL_INPUT}
+                      >
+                        {Array.from(new Set([...REFERENTI_INTERNI, defaultStaffName])).map((r) => (
+                          <option key={r} value={r}>{r}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <span style={{ fontSize: "0.68rem", color: "#78716c", marginTop: "0.45rem", lineHeight: 1.35 }}>
+                      Sincronizzato in automatico nel CRM insieme a note e consenso.
+                    </span>
                   </div>
-                  <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.8rem", fontWeight: 700, color: "#44403c", cursor: "pointer", paddingTop: "1rem" }}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(schedaForm.consensoEcosistema)}
-                      onChange={(e) => setSchedaForm({ ...schedaForm, consensoEcosistema: e.target.checked })}
-                      style={{ width: "16px", height: "16px" }}
-                    />
-                    Consenso privacy per il nostro ecosistema (conservazione oltre 3 mesi)
-                  </label>
+
+                  {/* Consenso Privacy Cliente GDPR — Elegante, simmetrico e compatto (ZERO spunta staff) */}
+                  <div style={{ background: "#ffffff", border: `1px solid ${selectedEvent.schedaUnica?.privacyConsent?.coreAccepted ? "#86efac" : "#e2d7c7"}`, borderRadius: "12px", padding: "0.72rem 0.8rem", display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.52rem" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                      <span style={{ fontSize: "0.72rem", fontWeight: 800, color: "#44403c", textTransform: "uppercase", letterSpacing: "0.4px" }}>
+                        Consenso Privacy Cliente (GDPR)
+                      </span>
+                      {selectedEvent.schedaUnica?.privacyConsent?.coreAccepted ? (
+                        <span style={{ fontSize: "0.67rem", fontWeight: 800, padding: "0.14rem 0.5rem", borderRadius: "999px", background: "#dcfce7", color: "#166534", border: "1px solid #86efac" }}>
+                          ✅ Firmato il{" "}
+                          {new Date(selectedEvent.schedaUnica.privacyConsent.acceptedAt).toLocaleString("it-IT", {
+                            day: "2-digit",
+                            month: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            timeZone: "Europe/Rome",
+                          })}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: "0.67rem", fontWeight: 800, padding: "0.14rem 0.5rem", borderRadius: "999px", background: "#fef3c7", color: "#92400e", border: "1px solid #fcd34d" }}>
+                          ⏳ In attesa cliente
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedEvent.schedaUnica?.privacyConsent?.coreAccepted && (
+                      <div style={{ fontSize: "0.71rem", color: "#166534", fontWeight: 700, lineHeight: 1.3 }}>
+                        Conservazione nel nostro ecosistema (&gt; 3 mesi):{" "}
+                        {selectedEvent.schedaUnica.privacyConsent.ecosystemRetention ? "SÌ" : "NO"} ·{" "}
+                        via {selectedEvent.schedaUnica.privacyConsent.channel}
+                      </div>
+                    )}
+
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "0.35rem" }}>
+                      <button
+                        type="button"
+                        disabled={consentLoading}
+                        onClick={handleToggleConsentQr}
+                        style={{
+                          padding: "0.44rem 0.25rem",
+                          borderRadius: "8px",
+                          border: qrDrawerOpen ? "1.5px solid #1e1b18" : "1px solid #d6cebf",
+                          background: qrDrawerOpen ? "#1e1b18" : "#faf8f5",
+                          color: qrDrawerOpen ? "#ffffff" : "#1e1b18",
+                          fontSize: "0.71rem",
+                          fontWeight: 800,
+                          cursor: consentLoading ? "wait" : "pointer",
+                          fontFamily: "inherit",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        📱 QR
+                      </button>
+                      <button
+                        type="button"
+                        disabled={consentLoading}
+                        onClick={handleCopyConsentLink}
+                        style={{
+                          padding: "0.44rem 0.25rem",
+                          borderRadius: "8px",
+                          border: "1px solid #d6cebf",
+                          background: consentCopied ? "#dcfce7" : "#faf8f5",
+                          color: consentCopied ? "#166534" : "#1e1b18",
+                          fontSize: "0.71rem",
+                          fontWeight: 800,
+                          cursor: consentLoading ? "wait" : "pointer",
+                          fontFamily: "inherit",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {consentCopied ? "✓ Copiato" : "📋 Copia"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={consentLoading}
+                        onClick={handleShareConsentWhatsApp}
+                        style={{
+                          padding: "0.44rem 0.25rem",
+                          borderRadius: "8px",
+                          border: "1px solid #86efac",
+                          background: "#f0fdf4",
+                          color: "#166534",
+                          fontSize: "0.71rem",
+                          fontWeight: 800,
+                          cursor: consentLoading ? "wait" : "pointer",
+                          fontFamily: "inherit",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        💬 WhatsApp
+                      </button>
+                      <button
+                        type="button"
+                        disabled={consentLoading || consentEmailSending}
+                        onClick={handleSendConsentEmail}
+                        style={{
+                          padding: "0.44rem 0.25rem",
+                          borderRadius: "8px",
+                          border: "1px solid #bfdbfe",
+                          background: "#eff6ff",
+                          color: "#1e40af",
+                          fontSize: "0.71rem",
+                          fontWeight: 800,
+                          cursor: consentLoading || consentEmailSending ? "wait" : "pointer",
+                          fontFamily: "inherit",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {consentEmailSending ? "Invio..." : "✉️ Email"}
+                      </button>
+                    </div>
+
+                    {consentFeedback && (
+                      <div role="status" style={{ fontSize: "0.7rem", fontWeight: 700, color: consentFeedback.tone === "ok" ? "#166534" : "#b91c1c" }}>
+                        {consentFeedback.tone === "ok" ? "✅ " : "⚠️ "}
+                        {consentFeedback.text}
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                {qrDrawerOpen && consentShareData && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "0.9rem",
+                      flexWrap: "wrap",
+                      background: "#ffffff",
+                      border: "1.5px solid #c9a24b",
+                      borderRadius: "12px",
+                      padding: "0.75rem 0.9rem",
+                    }}
+                  >
+                    <img
+                      src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(consentShareData.qrSvg)}`}
+                      alt={`QR Code consenso privacy univoco ${consentShareData.clientCode}`}
+                      width={132}
+                      height={132}
+                      style={{ borderRadius: "10px", border: "1px solid #e8e2d9", flexShrink: 0, background: "#ffffff" }}
+                    />
+                    <div style={{ flex: 1, minWidth: "180px", display: "flex", flexDirection: "column", gap: "0.3rem" }}>
+                      <span style={{ fontSize: "0.7rem", fontWeight: 800, color: "#92400e", textTransform: "uppercase", letterSpacing: "0.6px" }}>
+                        QR Univoco · {consentShareData.clientCode}
+                      </span>
+                      <p style={{ margin: 0, fontSize: "0.8rem", color: "#44403c", lineHeight: 1.4 }}>
+                        Fai inquadrare al cliente con il telefono: vedrà i dati già precompilati e confermerà la privacy in un tocco (salvataggio automatico).
+                      </p>
+                      <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", marginTop: "0.15rem" }}>
+                        <a
+                          href={consentShareData.mailtoUrl}
+                          style={{ fontSize: "0.72rem", fontWeight: 700, color: "#1e40af", textDecoration: "underline" }}
+                        >
+                          Apri nel client email del PC
+                        </a>
+                        <a
+                          href={consentShareData.consentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ fontSize: "0.72rem", fontWeight: 700, color: "#57534e", textDecoration: "underline" }}
+                        >
+                          Anteprima pagina cliente ↗
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Riferimento originale Google Calendar (compatto e chiaro) */}
@@ -6761,7 +7205,7 @@ export default function CalendarioClient({
                 <div style={{ fontSize: "0.75rem", color: "#64748b", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "9px", padding: "0.5rem 0.75rem", lineHeight: 1.4 }}>
                   <strong>Titolo originale GCal:</strong> {selectedEvent.gcalRawSummary}
                   {selectedEvent.isGCal && (
-                    <span> · Salva Scheda Unica aggiorna il gestionale senza alterare Google Calendar.</span>
+                    <span> · Le modifiche vengono salvate automaticamente nel gestionale senza alterare Google Calendar.</span>
                   )}
                 </div>
               )}
@@ -6819,6 +7263,7 @@ export default function CalendarioClient({
                     <>
                       <Link
                         href={buildPreventivoHrefFromScheda(selectedEvent, schedaForm)}
+                        prefetch={true}
                         style={{ padding: "0.58rem 0.88rem", borderRadius: "10px", background: "#ffffff", border: "1.5px solid #1e1b18", color: "#1e1b18", fontWeight: 800, fontSize: "0.8rem", textDecoration: "none" }}
                       >
                         🧾 Preventivo PDF
@@ -6858,6 +7303,7 @@ export default function CalendarioClient({
                       ) : (
                         <Link
                           href={buildContractHrefFromScheda(selectedEvent, schedaForm)}
+                          prefetch={true}
                           style={{ padding: "0.58rem 0.88rem", borderRadius: "10px", background: "#1e1b18", color: "#f6c177", fontWeight: 800, fontSize: "0.8rem", textDecoration: "none" }}
                         >
                           ✉️ Link Contratto
@@ -6866,6 +7312,7 @@ export default function CalendarioClient({
                       {selectedEvent.tipo !== "visita" && (selectedEvent.quoteId || selectedEvent.id) && (
                         <Link
                           href={`/admin/eventi/${encodeURIComponent(selectedEvent.quoteId || selectedEvent.id.replace(/^(pending|quick)-/, ""))}`}
+                          prefetch={true}
                           style={{ padding: "0.58rem 0.82rem", borderRadius: "10px", background: "#f5f0e8", border: "1px solid #e2d7c7", color: "#44403c", fontWeight: 700, fontSize: "0.78rem", textDecoration: "none" }}
                         >
                           📋 Evento ({formatEventCode(selectedEvent.quoteId || selectedEvent.id, selectedEvent.contractCode)})
@@ -6898,32 +7345,33 @@ export default function CalendarioClient({
                   )}
                 </div>
 
-                <div style={{ display: "flex", gap: "0.5rem" }}>
+                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                  {autoSaveStatus === "error" && (
+                    <button
+                      type="button"
+                      disabled={schedaSaving}
+                      onClick={handleSaveSchedaUnica}
+                      style={{
+                        padding: "0.58rem 0.95rem",
+                        background: "#dc2626",
+                        border: "none",
+                        borderRadius: "10px",
+                        fontWeight: 800,
+                        fontSize: "0.8rem",
+                        color: "#ffffff",
+                        cursor: schedaSaving ? "wait" : "pointer",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      {schedaSaving ? "Salvataggio..." : "↻ Riprova Salvataggio"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleCloseSchedaModal}
-                    style={{ padding: "0.65rem 1rem", background: "#f5f0e8", border: "none", borderRadius: "10px", fontWeight: 700, fontSize: "0.84rem", color: "#57534e", cursor: "pointer", fontFamily: "inherit" }}
+                    style={{ padding: "0.62rem 1.15rem", background: "#1e1b18", border: "none", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", color: "#f6c177", cursor: "pointer", fontFamily: "inherit" }}
                   >
                     Chiudi
-                  </button>
-                  <button
-                    type="button"
-                    disabled={schedaSaving}
-                    onClick={handleSaveSchedaUnica}
-                    style={{
-                      padding: "0.65rem 1.25rem",
-                      background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)",
-                      border: "none",
-                      borderRadius: "10px",
-                      fontWeight: 800,
-                      fontSize: "0.86rem",
-                      color: "#ffffff",
-                      cursor: schedaSaving ? "wait" : "pointer",
-                      boxShadow: "0 4px 14px rgba(229,140,44,0.3)",
-                      fontFamily: "inherit",
-                    }}
-                  >
-                    {schedaSaving ? "Salvataggio..." : "💾 Salva Scheda Unica"}
                   </button>
                 </div>
               </div>

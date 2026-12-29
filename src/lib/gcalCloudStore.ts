@@ -53,6 +53,24 @@ export type PostVisitOutcome =
   | "rimandato_hot"
   | "rimandato_cold";
 
+export interface PrivacyConsentProof {
+  tokenId: string;
+  policyVersion: string;
+  policyTextHash: string;
+  coreAccepted: boolean;
+  ecosystemRetention: boolean;
+  acceptedAt: string;
+  channel: "qr" | "whatsapp" | "email" | "link";
+  ipHash?: string;
+  userAgent?: string;
+  clientSnapshot?: {
+    tipoCliente: "privato" | "azienda";
+    displayName: string;
+    email?: string;
+    telefono?: string;
+  };
+}
+
 /**
  * Scheda Unica Editabile del Calendario (Call decisiva 23/12/2026):
  * 14 campi compilabili direttamente dal modal evento/appuntamento senza uscire
@@ -81,6 +99,7 @@ export interface CalendarSchedaUnica {
   referenteInterno?: string;
   questionarioNote?: string;
   consensoEcosistema?: boolean;
+  privacyConsent?: PrivacyConsentProof;
   updatedAt?: string;
   updatedBy?: string;
 }

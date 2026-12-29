@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatEuro } from "@/lib/contractPayments";
 import type { EmailOutboxRecord } from "@/lib/localDb";
+import type { PrivacyConsentProof } from "@/lib/gcalCloudStore";
 import { buildClientEmailPresets } from "@/lib/emailTemplatePreview";
 import EmailComposerPreviewPanel from "@/components/admin/EmailComposerPreviewPanel";
 import {
@@ -55,6 +56,20 @@ export interface ClienteDetail {
   isClub: boolean;
   createdAt: string;
   memoria: ClienteMemoria;
+  privacyConsent?: PrivacyConsentProof | null;
+  schedaUnicaSnapshot?: {
+    sottoTipoEvento?: string;
+    dataEvento?: string;
+    periodoIndicativo?: string;
+    adulti?: number;
+    bambini?: number;
+    preferenzaSalaTurno?: string;
+    esitoVisita?: string;
+    referenteInterno?: string;
+    noteLibere?: string;
+    questionarioNote?: string;
+    updatedAt?: string;
+  } | null;
 }
 
 export interface ClienteRicevimentoRow {
@@ -1134,6 +1149,98 @@ export default function ClienteDettaglioClient({
       </div>
 
       {showFeedback}
+
+      {/* Consenso Privacy GDPR & Riepilogo Scheda Unica dal Calendario */}
+      <div
+        className="tda-sym-grid-2"
+        style={{
+          display: "grid",
+          gridTemplateColumns: cliente.schedaUnicaSnapshot ? "repeat(auto-fit, minmax(260px, 1fr))" : "1fr",
+          gap: "0.9rem",
+          marginBottom: "1.4rem",
+        }}
+      >
+        <div
+          style={{
+            background: cliente.privacyConsent?.coreAccepted ? "#f0fdf4" : "#fffbeb",
+            border: `1px solid ${cliente.privacyConsent?.coreAccepted ? "#86efac" : "#fde68a"}`,
+            borderRadius: 14,
+            padding: "0.85rem 1rem",
+            display: "flex",
+            flexDirection: "column",
+            gap: "0.25rem",
+          }}
+        >
+          <span style={{ fontSize: "0.68rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.8px", color: cliente.privacyConsent?.coreAccepted ? "#166534" : "#92400e" }}>
+            Consenso Privacy GDPR (Firma Cliente)
+          </span>
+          {cliente.privacyConsent?.coreAccepted ? (
+            <>
+              <span style={{ fontSize: "0.88rem", fontWeight: 800, color: "#14532d" }}>
+                ✅ Confermato dal cliente il{" "}
+                {new Date(cliente.privacyConsent.acceptedAt).toLocaleString("it-IT", {
+                  day: "2-digit",
+                  month: "2-digit",
+                  year: "numeric",
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  timeZone: "Europe/Rome",
+                })}
+              </span>
+              <span style={{ fontSize: "0.78rem", color: "#166534", fontWeight: 600 }}>
+                Ecosistema oltre 3 mesi: {cliente.privacyConsent.ecosystemRetention ? "SÌ" : "NO"} · Informativa v{cliente.privacyConsent.policyVersion} · Canale: {cliente.privacyConsent.channel}
+              </span>
+            </>
+          ) : (
+            <span style={{ fontSize: "0.84rem", fontWeight: 700, color: "#92400e" }}>
+              ⏳ Consenso non ancora confermato dal cliente (inviabile via QR / WhatsApp / Email dalla Scheda Unica nel Calendario).
+            </span>
+          )}
+        </div>
+
+        {cliente.schedaUnicaSnapshot && (
+          <div
+            style={{
+              background: "#faf8f5",
+              border: `1px solid ${BORDER}`,
+              borderRadius: 14,
+              padding: "0.85rem 1rem",
+              display: "flex",
+              flexDirection: "column",
+              gap: "0.25rem",
+            }}
+          >
+            <span style={{ fontSize: "0.68rem", fontWeight: 800, textTransform: "uppercase", letterSpacing: "0.8px", color: "#78716c" }}>
+              Dati raccolti dal Calendario (Scheda Unica)
+            </span>
+            <div style={{ fontSize: "0.84rem", color: ANTHRACITE, fontWeight: 700 }}>
+              {[
+                cliente.schedaUnicaSnapshot.sottoTipoEvento,
+                cliente.schedaUnicaSnapshot.dataEvento
+                  ? formatDate(cliente.schedaUnicaSnapshot.dataEvento)
+                  : cliente.schedaUnicaSnapshot.periodoIndicativo,
+                (Number(cliente.schedaUnicaSnapshot.adulti) || 0) + (Number(cliente.schedaUnicaSnapshot.bambini) || 0) > 0
+                  ? `${(Number(cliente.schedaUnicaSnapshot.adulti) || 0) + (Number(cliente.schedaUnicaSnapshot.bambini) || 0)} ospiti`
+                  : "",
+                cliente.schedaUnicaSnapshot.esitoVisita ? `Esito: ${cliente.schedaUnicaSnapshot.esitoVisita}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ") || "Scheda aggiornata dal Calendario"}
+            </div>
+            {(cliente.schedaUnicaSnapshot.referenteInterno || cliente.schedaUnicaSnapshot.questionarioNote) && (
+              <div style={{ fontSize: "0.78rem", color: "#57534e", lineHeight: 1.4 }}>
+                {cliente.schedaUnicaSnapshot.referenteInterno && (
+                  <span><strong>Referente:</strong> {cliente.schedaUnicaSnapshot.referenteInterno}</span>
+                )}
+                {cliente.schedaUnicaSnapshot.referenteInterno && cliente.schedaUnicaSnapshot.questionarioNote && " · "}
+                {cliente.schedaUnicaSnapshot.questionarioNote && (
+                  <span>{cliente.schedaUnicaSnapshot.questionarioNote}</span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Metriche LTV */}
       <div

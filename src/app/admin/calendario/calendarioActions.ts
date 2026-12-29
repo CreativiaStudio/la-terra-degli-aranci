@@ -23,11 +23,24 @@ import {
   deleteEntityFromGCal,
 } from "@/lib/calendarSyncEngine";
 import {
+  getGCalSyncStateCloud,
   mutateGCalSyncStateCloud,
   patchGCalStateMirrorLocalAndR2,
   type CalendarSchedaUnica,
   type PostVisitOutcome,
+  type PrivacyConsentProof,
 } from "@/lib/gcalCloudStore";
+import {
+  createPrivacyConsentToken,
+  buildPrivacyConsentShareCopy,
+  buildWhatsappShareUrl,
+  buildMailtoShareUrl,
+  resolveConsentBaseUrl,
+  type PrivacyConsentChannel,
+} from "@/lib/privacyConsent";
+import { generateBrandedQrSvg } from "@/lib/qrBranded";
+import { formatClientCode } from "@/lib/gcalSmartParser";
+import { sendSesEmail } from "@/lib/emailSes";
 import { hydrateStoreFromCloud, persistStoreToCloud } from "@/lib/cloudStoreSync";
 import { invalidateDataCache } from "@/lib/dataHelper";
 import { invalidateGCalProjectionCache } from "@/lib/gcalProjection";
@@ -155,10 +168,15 @@ function mapPreferenzaSalaToInteresse(
   return "da_definire";
 }
 
+const AUTO_SAVE_LOG_COOLDOWN_MS = 60_000;
+const lastSchedaAutoSaveLogByKey = new Map<string, number>();
+
 /**
  * Salva la Scheda Unica editabile direttamente dal modal del Calendario (Admin & Segreteria).
  * Persiste nei ManualEventOverride (Supabase + R2/locale), aggiorna/crea la scheda cliente CRM
- * e sincronizza `gcal_events` + `appointments` senza mai alterare Google Calendar in modalità Sola Lettura.
+ * (incluso `diary_answers.scheda_unica_snapshot`), preserva SEMPRE la prova legale GDPR del cliente
+ * (lo staff non può MAI forzare il consenso) e sincronizza `gcal_events` + `appointments`
+ * senza mai alterare Google Calendar in modalità Sola Lettura.
  */
 export async function saveCalendarSchedaUnicaAction(input: {
   eventId: string;
@@ -166,6 +184,7 @@ export async function saveCalendarSchedaUnicaAction(input: {
   quoteId?: string;
   clientId?: string;
   isVisita?: boolean;
+  autoSave?: boolean;
   scheda: Partial<CalendarSchedaUnica>;
 }) {
   try {
@@ -184,6 +203,16 @@ export async function saveCalendarSchedaUnicaAction(input: {
     const sbPrimary = isSupabasePrimaryEnabled();
 
     await hydrateStoreFromCloud({ scopes: sbPrimary ? ["r2"] : undefined }).catch(() => undefined);
+    const [cloudState, sbExistingOverrides] = await Promise.all([
+      getGCalSyncStateCloud().catch(() => null),
+      sbPrimary ? readManualEventOverridesFromSupabase().catch(() => null) : Promise.resolve(null),
+    ]);
+    const existingOverridesMap = {
+      ...(cloudState?.manualOverrides || {}),
+      ...(sbExistingOverrides || {}),
+    };
+    const existingOverride = existingOverridesMap[overrideKey];
+
     const store = getStore();
     if (!Array.isArray(store.clients)) store.clients = [];
     if (!Array.isArray(store.appointments)) store.appointments = [];
@@ -205,6 +234,34 @@ export async function saveCalendarSchedaUnicaAction(input: {
             (c: any) => String(c?.telefono || "").replace(/\D/g, "").slice(-9) === phoneDigits.slice(-9)
           )
         : undefined);
+
+    // Blindatura legale GDPR (Art. 7): lo staff non può MAI attivare/alterare il consenso privacy del cliente.
+    const existingPrivacyConsent: PrivacyConsentProof | undefined =
+      existingOverride?.schedaUnica?.privacyConsent ||
+      (matchedClient?.diary_answers && typeof matchedClient.diary_answers === "object"
+        ? (matchedClient.diary_answers as any).privacy_consent
+        : undefined) ||
+      undefined;
+    savedScheda.privacyConsent = existingPrivacyConsent;
+    savedScheda.consensoEcosistema = Boolean(
+      existingPrivacyConsent?.coreAccepted && existingPrivacyConsent?.ecosystemRetention
+    );
+
+    const schedaSnapshot = {
+      sottoTipoEvento: savedScheda.sottoTipoEvento || "",
+      dataEvento: savedScheda.dataEvento || "",
+      periodoIndicativo: savedScheda.periodoIndicativo || "",
+      adulti: savedScheda.adulti,
+      bambini: savedScheda.bambini,
+      preferenzaSalaTurno: savedScheda.preferenzaSalaTurno || "",
+      stile: savedScheda.stile || "",
+      ritoInVilla: savedScheda.ritoInVilla || "da_definire",
+      esitoVisita: savedScheda.esitoVisita || "da_valutare",
+      referenteInterno: savedScheda.referenteInterno || "",
+      noteLibere: savedScheda.noteLibere || "",
+      questionarioNote: savedScheda.questionarioNote || "",
+      updatedAt: savedScheda.updatedAt,
+    };
 
     const isAzienda = savedScheda.tipoCliente === "azienda";
     const hasIdentity = Boolean(
@@ -242,8 +299,23 @@ export async function saveCalendarSchedaUnicaAction(input: {
       if (savedScheda.email) matchedClient.email = savedScheda.email;
       if (savedScheda.telefono) matchedClient.telefono = savedScheda.telefono;
       if (savedScheda.noteLibere) {
+        const prevNote = String(matchedClient.note || "");
         matchedClient.note = savedScheda.noteLibere;
+        if (!String(matchedClient.note_roberto || "").trim() || matchedClient.note_roberto === prevNote) {
+          matchedClient.note_roberto = savedScheda.noteLibere;
+        }
       }
+      const prevDiary =
+        matchedClient.diary_answers &&
+        typeof matchedClient.diary_answers === "object" &&
+        !Array.isArray(matchedClient.diary_answers)
+          ? matchedClient.diary_answers
+          : {};
+      matchedClient.diary_answers = {
+        ...prevDiary,
+        ...(existingPrivacyConsent ? { privacy_consent: existingPrivacyConsent } : {}),
+        scheda_unica_snapshot: schedaSnapshot,
+      };
       matchedClient.updated_at = savedScheda.updatedAt;
       resolvedClientId = String(matchedClient.id);
     } else if (hasIdentity) {
@@ -261,6 +333,11 @@ export async function saveCalendarSchedaUnicaAction(input: {
         provenienza: "Calendario · Scheda Unica",
         tags: [],
         note: savedScheda.noteLibere || "",
+        note_roberto: savedScheda.noteLibere || "",
+        diary_answers: {
+          ...(existingPrivacyConsent ? { privacy_consent: existingPrivacyConsent } : {}),
+          scheda_unica_snapshot: schedaSnapshot,
+        },
         created_at: savedScheda.updatedAt,
         updated_at: savedScheda.updatedAt,
       };
@@ -424,26 +501,32 @@ export async function saveCalendarSchedaUnicaAction(input: {
     const logDisplayTarget = isAzienda
       ? savedScheda.ragioneSociale || savedScheda.referenteAziendale || eventId
       : [savedScheda.nome, savedScheda.cognome].filter(Boolean).join(" ") || eventId;
-    logActivity({
-      category: "EVENTI",
-      actor: auth.displayName,
-      action: "SCHEDA_UNICA_CALENDARIO_SALVATA",
-      message: `Scheda Unica salvata dal Calendario per ${logDisplayTarget} (esito: ${savedScheda.esitoVisita})`,
-      metadata: {
-        eventId,
-        overrideKey,
-        clientId: resolvedClientId || null,
-        role: auth.role,
-        esitoVisita: savedScheda.esitoVisita,
-        referenteInterno: savedScheda.referenteInterno,
-        adulti: savedScheda.adulti ?? null,
-        bambini: savedScheda.bambini ?? null,
-      },
-    });
+    const nowMs = Date.now();
+    const lastLogAt = lastSchedaAutoSaveLogByKey.get(overrideKey) || 0;
+    if (!input.autoSave || nowMs - lastLogAt >= AUTO_SAVE_LOG_COOLDOWN_MS) {
+      lastSchedaAutoSaveLogByKey.set(overrideKey, nowMs);
+      logActivity({
+        category: "EVENTI",
+        actor: auth.displayName,
+        action: input.autoSave ? "SCHEDA_UNICA_CALENDARIO_AUTOSALVATA" : "SCHEDA_UNICA_CALENDARIO_SALVATA",
+        message: `Scheda Unica ${input.autoSave ? "salvata automaticamente" : "salvata"} dal Calendario per ${logDisplayTarget} (esito: ${savedScheda.esitoVisita})`,
+        metadata: {
+          eventId,
+          overrideKey,
+          clientId: resolvedClientId || null,
+          role: auth.role,
+          esitoVisita: savedScheda.esitoVisita,
+          referenteInterno: savedScheda.referenteInterno,
+          adulti: savedScheda.adulti ?? null,
+          bambini: savedScheda.bambini ?? null,
+        },
+      });
+    }
 
     revalidatePath("/admin/calendario");
     revalidatePath("/segreteria");
     revalidatePath("/admin/clienti");
+    if (resolvedClientId) revalidatePath(`/admin/clienti/${resolvedClientId}`);
     revalidatePath("/admin/eventi");
 
     return {
@@ -457,6 +540,161 @@ export async function saveCalendarSchedaUnicaAction(input: {
     return {
       success: false as const,
       error: error instanceof Error ? error.message : "Errore durante il salvataggio della Scheda Unica.",
+    };
+  }
+}
+
+/**
+ * Genera link personale univoco + QR Code brandizzato TDA + URL WhatsApp e mailto
+ * per raccogliere il consenso privacy GDPR direttamente dal cliente finale (zero PII in URL).
+ */
+export async function generateClientPrivacyConsentLinkAction(input: {
+  eventId: string;
+  gcalId?: string;
+  quoteId?: string;
+  clientId?: string;
+  isVisita?: boolean;
+  scheda: Partial<CalendarSchedaUnica>;
+  origin?: string;
+  channel?: PrivacyConsentChannel;
+}) {
+  try {
+    const auth = await assertCalendarStaffRole();
+    if (!auth.ok) return { success: false as const, error: auth.error };
+
+    const saved = await saveCalendarSchedaUnicaAction({
+      eventId: input.eventId,
+      gcalId: input.gcalId,
+      quoteId: input.quoteId,
+      clientId: input.clientId,
+      isVisita: input.isVisita,
+      autoSave: true,
+      scheda: input.scheda,
+    });
+    if (!saved.success) {
+      return { success: false as const, error: saved.error };
+    }
+
+    const { token, tokenId, expiresAt } = createPrivacyConsentToken({
+      overrideKey: saved.overrideKey,
+      eventId: input.eventId,
+      clientId: saved.clientId,
+      channel: input.channel || "link",
+    });
+    const baseUrl = resolveConsentBaseUrl(input.origin);
+    const consentUrl = `${baseUrl}/consenso/${token}`;
+    const qrSvg = await generateBrandedQrSvg(consentUrl);
+
+    const displayName =
+      saved.scheda.tipoCliente === "azienda"
+        ? saved.scheda.ragioneSociale || saved.scheda.referenteAziendale || ""
+        : [saved.scheda.nome, saved.scheda.cognome].filter(Boolean).join(" ").trim();
+    const shareCopy = buildPrivacyConsentShareCopy({ clientDisplayName: displayName, consentUrl });
+    const whatsappUrl = buildWhatsappShareUrl(saved.scheda.telefono, shareCopy.whatsappText);
+    const mailtoUrl = buildMailtoShareUrl(saved.scheda.email, shareCopy.emailSubject, shareCopy.emailBody);
+
+    return {
+      success: true as const,
+      consentUrl,
+      qrSvg,
+      whatsappUrl,
+      mailtoUrl,
+      clientCode: formatClientCode(saved.clientId || saved.overrideKey),
+      tokenId,
+      expiresAt,
+      overrideKey: saved.overrideKey,
+      clientId: saved.clientId,
+      scheda: saved.scheda,
+    };
+  } catch (error) {
+    console.error("Errore generateClientPrivacyConsentLinkAction:", error);
+    return {
+      success: false as const,
+      error: error instanceof Error ? error.message : "Impossibile generare il link privacy.",
+    };
+  }
+}
+
+/**
+ * Invia il link personale di conferma dati e consenso privacy GDPR direttamente via email
+ * istituzionale (`info@laterradegliaranci.it`), restituendo anche il fallback `mailto:`.
+ */
+export async function sendClientPrivacyConsentEmailAction(input: {
+  eventId: string;
+  gcalId?: string;
+  quoteId?: string;
+  clientId?: string;
+  isVisita?: boolean;
+  scheda: Partial<CalendarSchedaUnica>;
+  origin?: string;
+}) {
+  try {
+    const auth = await assertCalendarStaffRole();
+    if (!auth.ok) return { success: false as const, error: auth.error };
+
+    const targetEmail = String(input?.scheda?.email || "").trim();
+    if (!targetEmail || !/^\S+@\S+\.\S+$/.test(targetEmail)) {
+      return {
+        success: false as const,
+        error: "Inserisci prima un indirizzo email valido nella Scheda Unica.",
+      };
+    }
+
+    const gen = await generateClientPrivacyConsentLinkAction({
+      ...input,
+      channel: "email",
+    });
+    if (!gen.success) return { success: false as const, error: gen.error };
+
+    const displayName =
+      gen.scheda.tipoCliente === "azienda"
+        ? gen.scheda.ragioneSociale || gen.scheda.referenteAziendale || "Cliente"
+        : [gen.scheda.nome, gen.scheda.cognome].filter(Boolean).join(" ").trim() || "Cliente";
+    const copy = buildPrivacyConsentShareCopy({
+      clientDisplayName: displayName,
+      consentUrl: gen.consentUrl,
+    });
+
+    const mailRes = await sendSesEmail({
+      to: targetEmail,
+      subject: copy.emailSubject,
+      text: copy.emailBody,
+      recipientName: displayName,
+      ctaLabel: "Conferma Dati & Privacy",
+      ctaUrl: gen.consentUrl,
+      templateKey: "privacy_consent_1tap",
+      quoteId: input.quoteId,
+      clientId: gen.clientId,
+      actor: auth.displayName,
+    });
+
+    if (!mailRes.success) {
+      return {
+        success: false as const,
+        fallbackMailtoUrl: gen.mailtoUrl,
+        consentUrl: gen.consentUrl,
+        error: "Invio diretto non disponibile in questo momento: usa Apri Email dal PC o WhatsApp.",
+      };
+    }
+
+    return {
+      success: true as const,
+      sentTo: targetEmail,
+      simulatedDemo: Boolean(mailRes.simulatedDemo),
+      consentUrl: gen.consentUrl,
+      qrSvg: gen.qrSvg,
+      whatsappUrl: gen.whatsappUrl,
+      mailtoUrl: gen.mailtoUrl,
+      clientCode: gen.clientCode,
+      overrideKey: gen.overrideKey,
+      clientId: gen.clientId,
+      scheda: gen.scheda,
+    };
+  } catch (error) {
+    console.error("Errore sendClientPrivacyConsentEmailAction:", error);
+    return {
+      success: false as const,
+      error: error instanceof Error ? error.message : "Errore durante l'invio email.",
     };
   }
 }

@@ -20,6 +20,7 @@ import {
 } from "@/lib/clientJourneyHelper";
 import { matchesContractRecordForQuote } from "@/lib/demoRolePlay";
 import { getEmailTrackingForClient } from "@/lib/emailSes";
+import { getGCalSyncStateCloud, type PrivacyConsentProof } from "@/lib/gcalCloudStore";
 import ClienteDettaglioClient from "./ClienteDettaglioClient";
 import type {
   ClienteDetail,
@@ -96,7 +97,7 @@ export default async function ClienteDettaglioPage({
   const store = getStore();
 
   // Unione dati: Supabase EU (Source of Truth primaria) + store locale + Open Day + clienti/eventi/appuntamenti GCal.
-  const [sbFullClient, supabaseClients, quotesFromFast, openDayData, gcalClientsData, allAppointments, sbPayments] = await Promise.all([
+  const [sbFullClient, supabaseClients, quotesFromFast, openDayData, gcalClientsData, allAppointments, sbPayments, gcalState] = await Promise.all([
     getClientByIdFromSupabase(id).catch(() => null),
     getClientsFast().catch(() => []),
     getQuotesFast().catch(() => []),
@@ -104,6 +105,7 @@ export default async function ClienteDettaglioPage({
     getGCalClientsMap().catch(() => ({ clients: [], eventsByClient: new Map() })),
     getMergedRealAppointments(store.appointments || [], { clientId: id }).catch(() => store.appointments || []),
     fetchAllPaymentsFromSupabase().catch(() => null),
+    getGCalSyncStateCloud().catch(() => null),
   ]);
   const quoteMap = new Map<string, any>();
   for (const q of quotesFromFast || []) {
@@ -505,6 +507,43 @@ export default async function ClienteDettaglioPage({
     if (hasPrivato) tags.push("Privato");
   }
 
+  const diaryObj =
+    client.diary_answers && typeof client.diary_answers === "object" && !Array.isArray(client.diary_answers)
+      ? (client.diary_answers as Record<string, any>)
+      : {};
+  const matchingOverride = Object.values(gcalState?.manualOverrides || {}).find((ov: any) => {
+    if (!ov) return false;
+    if (String(ov.clientId || "") === clientId) return true;
+    const ovEmail = String(ov.schedaUnica?.email || "").trim().toLowerCase();
+    if (ovEmail && secondaryEmails.has(ovEmail)) return true;
+    const ovPhone = digitsOnly(ov.schedaUnica?.telefono);
+    if (ovPhone.length >= 8) {
+      for (const sp of secondaryPhones) {
+        if (sp && (ovPhone === sp || ovPhone.endsWith(sp) || sp.endsWith(ovPhone))) return true;
+      }
+    }
+    return false;
+  }) as any;
+  const privacyConsent: PrivacyConsentProof | null =
+    diaryObj.privacy_consent || matchingOverride?.schedaUnica?.privacyConsent || null;
+  const schedaUnicaSnapshot =
+    diaryObj.scheda_unica_snapshot ||
+    (matchingOverride?.schedaUnica
+      ? {
+          sottoTipoEvento: matchingOverride.schedaUnica.sottoTipoEvento || "",
+          dataEvento: matchingOverride.schedaUnica.dataEvento || "",
+          periodoIndicativo: matchingOverride.schedaUnica.periodoIndicativo || "",
+          adulti: matchingOverride.schedaUnica.adulti,
+          bambini: matchingOverride.schedaUnica.bambini,
+          preferenzaSalaTurno: matchingOverride.schedaUnica.preferenzaSalaTurno || "",
+          esitoVisita: matchingOverride.schedaUnica.esitoVisita || "",
+          referenteInterno: matchingOverride.schedaUnica.referenteInterno || "",
+          noteLibere: matchingOverride.schedaUnica.noteLibere || "",
+          questionarioNote: matchingOverride.schedaUnica.questionarioNote || "",
+          updatedAt: matchingOverride.schedaUnica.updatedAt,
+        }
+      : null);
+
   const cliente: ClienteDetail = {
     id: clientId,
     nome: String(client.nome || ""),
@@ -537,13 +576,15 @@ export default async function ClienteDettaglioPage({
     isClub,
     createdAt: String(client.created_at || ""),
     memoria: {
-      note_roberto: String(client.note_roberto || ""),
+      note_roberto: String(client.note_roberto || client.note || schedaUnicaSnapshot?.noteLibere || ""),
       intolleranze: String(client.intolleranze || ""),
       cibi_preferiti: String(client.cibi_preferiti || ""),
       vini_preferiti: String(client.vini_preferiti || ""),
       spazi_del_cuore: String(client.spazi_del_cuore || ""),
       anniversario: String(client.anniversario || ""),
     },
+    privacyConsent,
+    schedaUnicaSnapshot,
   };
 
   const metrics: ClienteMetrics = {

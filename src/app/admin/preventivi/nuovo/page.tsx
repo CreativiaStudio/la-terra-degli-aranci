@@ -17,8 +17,14 @@ export default async function NuovoPreventivoPage({
     email?: string;
     telefono?: string;
     tipo?: string;
+    tipo_cliente?: string;
+    ragione_sociale?: string;
+    sotto_tipo_evento?: string;
+    turno?: string;
+    spazio?: string;
     data?: string;
     ospiti?: string;
+    bambini?: string;
   }>;
 }) {
   const params = (searchParams ? await searchParams : {}) as Record<string, string | undefined>;
@@ -43,6 +49,14 @@ export default async function NuovoPreventivoPage({
       : null);
 
   const clientData: any = matchedClientFromId || matchedQuote?.clients || {};
+  const rawSpazio = String(params?.spazio || "").trim();
+  const validSpazio =
+    rawSpazio === "esclusiva" ||
+    rawSpazio === "sala_bianca" ||
+    rawSpazio === "sala_tufo" ||
+    rawSpazio === "evento_in_giardino"
+      ? rawSpazio
+      : undefined;
 
   const initialValues: PreventivoInitialValues = {
     clientId: params?.clientId || clientData?.id || matchedQuote?.client_id || "",
@@ -52,12 +66,21 @@ export default async function NuovoPreventivoPage({
     email: params?.email || clientData?.email || "",
     telefono: params?.telefono || clientData?.telefono || "",
     codice_fiscale: clientData?.codice_fiscale || "",
+    tipoCliente:
+      params?.tipo_cliente === "azienda" || clientData?.tipo_cliente === "azienda"
+        ? "azienda"
+        : "privato",
+    ragioneSociale: params?.ragione_sociale || clientData?.ragione_sociale || "",
     tipoEvento:
       params?.tipo === "eventi" || matchedQuote?.tipo_evento === "eventi" ? "eventi" : "wedding",
+    sottoTipoEvento: params?.sotto_tipo_evento || matchedQuote?.sotto_tipo_evento || undefined,
+    turno: params?.turno === "cena" ? "cena" : params?.turno === "pranzo" ? "pranzo" : undefined,
+    spazio: validSpazio,
     dataEvento:
       params?.data || (matchedQuote?.data_evento ? String(matchedQuote.data_evento).slice(0, 10) : ""),
     numeroOspiti:
       Number(params?.ospiti || matchedQuote?.numero_ospiti) || 100,
+    numeroBambini: Number(params?.bambini) > 0 ? Number(params?.bambini) : 0,
     initialItems: Array.isArray(matchedQuote?.items) ? matchedQuote.items : undefined,
     noteProposta:
       matchedQuote?.note_cliente || matchedQuote?.meta_preventivo?.note_proposta || undefined,

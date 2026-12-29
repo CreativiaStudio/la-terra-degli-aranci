@@ -470,10 +470,13 @@ test("Suite 32 — Sigle deterministiche, simbolo X, filtro eventi privati e Sch
     assert.match(calSrc, /formatEventTimeRange/);
     assert.match(calSrc, /isPrivateOrPersonalGCalEvent/);
     assert.match(calSrc, /saveCalendarSchedaUnicaAction/);
-    assert.match(calSrc, /Salva Scheda Unica/);
+    assert.match(calSrc, /Salvataggio automatico attivo/);
+    assert.match(calSrc, /Consenso Privacy Cliente \(GDPR\)/);
+    assert.match(calSrc, /generateClientPrivacyConsentLinkAction/);
+    assert.match(calSrc, /sendClientPrivacyConsentEmailAction/);
     assert.match(calSrc, /Preventivo PDF/);
     assert.match(calSrc, /Fissa Opzione 7gg/);
-    assert.match(calSrc, /il nostro ecosistema/);
+    assert.match(calSrc, /(?:il|nel) nostro ecosistema/);
     assert.match(calSrc, /Nome Azienda \/ Ente/);
     assert.match(calSrc, /Referente Aziendale/);
     assert.match(calSrc, /Inverti Nome\/Cognome/);

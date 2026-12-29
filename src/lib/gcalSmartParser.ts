@@ -807,7 +807,7 @@ const UNAMBIGUOUS_SINGLE_GIVEN_NAMES: ReadonlySet<string> = new Set([
   "erika", "ester", "eva", "fabiana", "fabiola", "federica", "filomena", "fiorella",
   "flavia", "francesca", "gaia", "gelsomina", "giada", "ginevra", "giorgia", "giovanna",
   "gisela", "giulia", "giuliana", "giuseppina", "giusy", "grazia", "graziella", "greta",
-  "hannah", "ida", "ilaria", "immacolata", "irene", "isabella", "jessica", "katia",
+  "hannah", "ida", "ilaria", "ilenia", "ilenya", "immacolata", "irene", "isabella", "jessica", "katia",
   "laura", "lauren", "letizia", "lidia", "liliana", "loredana", "lorena", "luana",
   "lucia", "luciana", "lucrezia", "ludovica", "luisa", "maddalena", "manuela", "marcella",
   "margherita", "maria", "mariaantonietta", "mariacristina", "mariagrazia", "marianna",
@@ -1047,6 +1047,11 @@ export function classifyClientIdentityForScheda(input: {
     }
     if (secondIsGiven) {
       return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: tokens[1], cognome: tokens[0], partner };
+    }
+    // Se è presente un partner con Nome + Cognome espliciti (es. "... & Marco Lombardi"), il lato sinistro a 2 parole è Nome + Cognome
+    const partnerToks = partner.split(/\s+/).filter(Boolean);
+    if (partnerToks.length >= 2 && isUnambiguousGivenNameToken(partnerToks[0])) {
+      return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: tokens[0], cognome: tokens[1], partner };
     }
     // Due cognomi affiancati (es. "Borrelli Esposito", "Ciccarelli Arpaia", "Zollo Fantasia")
     return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: "", cognome: first, partner };

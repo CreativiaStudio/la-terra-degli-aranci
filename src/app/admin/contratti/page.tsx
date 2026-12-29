@@ -86,24 +86,7 @@ function formatFirmaLabel(value: string): string {
 }
 
 export default async function ContrattiDashboard() {
-  // Idratazione cloud (Supabase EU + backup R2) e auto-svuotamento eventuale outbox temporanea
-  await hydrateStoreFromCloud();
-  await hydrateStoreFromCloud({ force: true, scopes: ["r2"] }).catch(() => undefined);
-  invalidateDataCache("quotes");
-  await drainPendingR2Outbox().catch(() => null);
-  const store = getStore();
-  const localPendingContracts = getPendingContractsLocal();
-
-  // Solo la prima volta (vault vuoto) esportiamo i contratti firmati già presenti
-  // in data_store.json: blindatura multi-posizione senza scritture ripetute.
-  if (isContractVaultEmpty()) {
-    try {
-      await syncSignedContractsToVault();
-    } catch (err: any) {
-      console.warn("Sync iniziale Contract Vault non riuscito:", err?.message || err);
-    }
-  }
-
+  // Idratazione parallela cloud (Supabase EU + backup R2) senza doppi fetch sequenziali per apertura istantanea dal Calendario
   let weddingPdfs: any[] = [];
   let eventiPdfs: any[] = [];
   let quotes: any[] = [];
@@ -112,7 +95,9 @@ export default async function ContrattiDashboard() {
   let error: string | null = null;
 
   try {
-    const [wedding, eventi, allQuotes, sbClients, vHealth] = await Promise.all([
+    const [, , wedding, eventi, allQuotes, sbClients, vHealth] = await Promise.all([
+      hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined),
+      drainPendingR2Outbox().catch(() => null),
       listPdfsInR2("contratti/wedding/"),
       listPdfsInR2("contratti/eventi/"),
       getQuotesFast(),
@@ -127,6 +112,19 @@ export default async function ContrattiDashboard() {
   } catch (err: any) {
     console.warn("R2 Cloud Storage non raggiungibile o offline fallback:", err?.message || err);
     error = null;
+  }
+
+  const store = getStore();
+  const localPendingContracts = getPendingContractsLocal();
+
+  // Solo la prima volta (vault vuoto) esportiamo i contratti firmati già presenti
+  // in data_store.json: blindatura multi-posizione senza scritture ripetute.
+  if (isContractVaultEmpty()) {
+    try {
+      await syncSignedContractsToVault();
+    } catch (err: any) {
+      console.warn("Sync iniziale Contract Vault non riuscito:", err?.message || err);
+    }
   }
 
   // Chiavi dei contratti già firmati/finalizzati (`signed_contracts` +

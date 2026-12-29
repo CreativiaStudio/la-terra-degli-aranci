@@ -15,9 +15,15 @@ export interface PreventivoInitialValues {
   email?: string;
   telefono?: string;
   codice_fiscale?: string;
+  tipoCliente?: "privato" | "azienda";
+  ragioneSociale?: string;
   tipoEvento?: string;
+  sottoTipoEvento?: string;
+  turno?: "pranzo" | "cena";
+  spazio?: "esclusiva" | "sala_bianca" | "sala_tufo" | "evento_in_giardino";
   dataEvento?: string;
   numeroOspiti?: number;
+  numeroBambini?: number;
   initialItems?: ServiceItem[];
   noteProposta?: string;
 }
@@ -109,11 +115,15 @@ const SPACE_OPTIONS: Record<
 const PRIVATE_SUBTYPES = [
   "Comunione",
   "Battesimo",
+  "Cresima",
   "18 Anni",
+  "Compleanno",
   "Laurea",
   "Anniversario",
+  "Evento Aziendale",
   "Festa Aziendale",
   "Cena di Gala",
+  "Festa Privata",
   "Evento Privato",
 ];
 
@@ -152,8 +162,8 @@ export default function PreventivoForm({
     email: initialValues?.email || "",
     telefono: initialValues?.telefono || "",
     codice_fiscale: initialValues?.codice_fiscale || "",
-    tipo_cliente: "privato" as "privato" | "azienda",
-    ragione_sociale: "",
+    tipo_cliente: (initialValues?.tipoCliente === "azienda" ? "azienda" : "privato") as "privato" | "azienda",
+    ragione_sociale: initialValues?.ragioneSociale || "",
     partita_iva: "",
   });
 
@@ -161,16 +171,25 @@ export default function PreventivoForm({
     initialValues?.tipoEvento === "eventi" ? "eventi" : "wedding"
   );
   const [sottoTipoEvento, setSottoTipoEvento] = useState<string>(
-    initialValues?.tipoEvento === "eventi" ? "Comunione" : "Matrimonio"
+    initialValues?.sottoTipoEvento &&
+      (initialValues.tipoEvento === "eventi" ? PRIVATE_SUBTYPES.includes(initialValues.sottoTipoEvento) : true)
+      ? initialValues.sottoTipoEvento
+      : initialValues?.tipoEvento === "eventi"
+        ? "Comunione"
+        : "Matrimonio"
   );
   const [dataEvento, setDataEvento] = useState(initialValues?.dataEvento || "");
-  const [turno, setTurno] = useState<"pranzo" | "cena">("pranzo");
-  const [spazio, setSpazio] = useState<SpaceOptionKey>("esclusiva");
+  const [turno, setTurno] = useState<"pranzo" | "cena">(
+    initialValues?.turno === "cena" ? "cena" : "pranzo"
+  );
+  const [spazio, setSpazio] = useState<SpaceOptionKey>(
+    initialValues?.spazio && initialValues.spazio in SPACE_OPTIONS ? initialValues.spazio : "esclusiva"
+  );
 
   // Parametri Listino 2026
   const [menuKey, setMenuKey] = useState<MenuKey2026>("essenza");
   const [numeroAdulti, setNumeroAdulti] = useState<number>(initialValues?.numeroOspiti || 100);
-  const [numeroBambini, setNumeroBambini] = useState<number>(0);
+  const [numeroBambini, setNumeroBambini] = useState<number>(initialValues?.numeroBambini || 0);
   const [saturdayOverride, setSaturdayOverride] = useState<boolean | null>(null);
   const [afterPartyEnabled, setAfterPartyEnabled] = useState(false);
   const [afterPartyGuests, setAfterPartyGuests] = useState(60);
