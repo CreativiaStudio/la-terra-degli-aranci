@@ -1,7 +1,9 @@
+import { cookies } from "next/headers";
 import { getAllAppointmentsLocal } from "@/lib/localDb";
 import { getActiveReservations } from "@/lib/slotAvailability";
 import { loadCalendarioPageData } from "@/lib/calendarioLoader";
 import { getMergedRealAppointments } from "@/lib/gcalProjection";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import SegreteriaClient from "./SegreteriaClient";
 
 export const dynamic = "force-dynamic";
@@ -65,6 +67,18 @@ export default async function SegreteriaPage({
     })
     .filter((r): r is NonNullable<typeof r> => Boolean(r));
 
+  let currentStaffName = "Simona";
+  try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    if (token) {
+      const sess = await verifySessionToken(token).catch(() => null);
+      if (sess?.displayName) currentStaffName = sess.displayName;
+    }
+  } catch {
+    // fallback sicuro
+  }
+
   return (
     <SegreteriaClient
       initialAppointments={appointments}
@@ -74,6 +88,7 @@ export default async function SegreteriaPage({
       initialFocusAppointmentId={appointmentId}
       initialFocusClientId={clientId}
       initialCalendarDate={initialCalendarDate}
+      currentStaffName={currentStaffName}
     />
   );
 }

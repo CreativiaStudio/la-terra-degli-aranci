@@ -205,11 +205,24 @@ export function buildOptionGCalPairPayloads(params: {
     .filter(Boolean)
     .join("\n");
 
-  // Voce A: all-day sulla data di scadenza
+  // Voce A: all-day sulla data di scadenza (Call 23/12: nome + data evento tra parentesi + sigla sala; telefono resta in description)
+  const turnoLowerForSigla = String(params.turno || "pranzo").toLowerCase();
+  const hallSiglaForTitle =
+    params.formula === "sala_bianca"
+      ? turnoLowerForSigla === "cena"
+        ? "SBC"
+        : "SBP"
+      : params.formula === "sala_tufo"
+        ? turnoLowerForSigla === "cena"
+          ? "STC"
+          : "STP"
+        : params.formula === "evento_in_giardino"
+          ? "GIARD"
+          : "";
   const deadlinePayload: OptionPairPayloadSpec = {
     entityType: "option_deadline",
     entityId: cleanOptionId,
-    summary: `Scadenza opzione ${cleanName} — evento ${targetIt}${params.telefono ? ` · ${params.telefono}` : ""}`,
+    summary: `Scadenza opzione ${cleanName} (${targetIt})${hallSiglaForTitle ? ` ${hallSiglaForTitle}` : ""}`,
     description: descriptionLines,
     startDateTime: expiryIso,
     endDateTime: addDaysIsoStr(expiryIso, 1),

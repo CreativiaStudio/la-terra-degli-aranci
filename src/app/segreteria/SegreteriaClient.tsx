@@ -34,6 +34,7 @@ interface SegreteriaClientProps {
   initialFocusAppointmentId?: string;
   initialFocusClientId?: string;
   initialCalendarDate?: string;
+  currentStaffName?: string;
 }
 
 function resolveFocusedAppointment(
@@ -681,6 +682,7 @@ export default function SegreteriaClient({
   initialFocusAppointmentId,
   initialFocusClientId,
   initialCalendarDate,
+  currentStaffName,
 }: SegreteriaClientProps) {
   const initialMatchedFocus = resolveFocusedAppointment(
     initialAppointments,
@@ -958,8 +960,8 @@ export default function SegreteriaClient({
           👋 Benvenuta in Segreteria
         </h1>
         <p style={{ margin: "0.35rem 0 0", color: "#6a6764", maxWidth: "760px", fontSize: "1rem" }}>
-          Qui trovi tutte le visite e gli appuntamenti in agenda. Durante la visita della struttura,
-          annota le preferenze degli sposi: le ritroveranno già pronte nella loro Area Riservata.
+          Dal Calendario puoi gestire tutto: clicca su un evento o appuntamento per aprire la Scheda Unica
+          editabile con dati cliente, ospiti adulti/bambini, stile, rito, questionario ed esito post-visita.
         </p>
       </div>
 
@@ -1486,6 +1488,8 @@ export default function SegreteriaClient({
           paidQuoteIds={calendarData.paidQuoteIds}
           loadedWindow={calendarData.loadedWindow}
           calendarRev={calendarData.calendarRev}
+          schedaOverrides={calendarData.schedaOverrides}
+          currentStaffName={currentStaffName}
           initialMonth={calendarFocusDate ? calendarFocusDate.slice(0, 7) : undefined}
           initialDate={calendarFocusDate || undefined}
           initialView="griglia"

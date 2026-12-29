@@ -46,6 +46,43 @@ export interface GCalSyncAnomaly {
   dismissed?: boolean;
 }
 
+export type PostVisitOutcome =
+  | "da_valutare"
+  | "opzionato"
+  | "confermato"
+  | "rimandato_hot"
+  | "rimandato_cold";
+
+/**
+ * Scheda Unica Editabile del Calendario (Call decisiva 23/12/2026):
+ * 14 campi compilabili direttamente dal modal evento/appuntamento senza uscire
+ * dal calendario verso il CRM.
+ */
+export interface CalendarSchedaUnica {
+  nome?: string;
+  cognome?: string;
+  partner?: string;
+  email?: string;
+  telefono?: string;
+  tipoEvento?: string;
+  sottoTipoEvento?: string;
+  dataEvento?: string;
+  periodoIndicativo?: string;
+  adulti?: number;
+  bambini?: number;
+  preferenzaSalaTurno?: string;
+  stile?: string;
+  ritoInVilla?: "si" | "no" | "da_definire";
+  tipoCliente?: "privato" | "azienda";
+  noteLibere?: string;
+  esitoVisita?: PostVisitOutcome;
+  referenteInterno?: string;
+  questionarioNote?: string;
+  consensoEcosistema?: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface ManualEventOverride {
   entityId: string;
   entityType?: "quote" | "appointment";
@@ -53,6 +90,7 @@ export interface ManualEventOverride {
   clientId?: string;
   sottoTipoEvento?: string;
   tipoEvento?: "wedding" | "eventi" | "privato";
+  schedaUnica?: CalendarSchedaUnica;
   updatedAt: string;
   updatedBy?: string;
 }
@@ -220,7 +258,11 @@ function buildStateFromLocal(): GCalCloudSyncState {
     anomalies: Array.isArray(store.google_calendar_anomalies)
       ? (store.google_calendar_anomalies as GCalSyncAnomaly[])
       : [],
-    manualOverrides: {},
+    manualOverrides:
+      (store as any).google_calendar_manual_overrides &&
+      typeof (store as any).google_calendar_manual_overrides === "object"
+        ? ((store as any).google_calendar_manual_overrides as Record<string, ManualEventOverride>)
+        : {},
   };
 }
 
@@ -229,6 +271,9 @@ function mirrorStateToLocal(state: GCalCloudSyncState): void {
   const store = getStore();
   store.google_calendar_sync_links = state.syncLinks || {};
   store.google_calendar_anomalies = state.anomalies || [];
+  if (state.manualOverrides && typeof state.manualOverrides === "object") {
+    (store as any).google_calendar_manual_overrides = state.manualOverrides;
+  }
 
   // Fonde i clienti sincronizzati in cloud nello store locale senza duplicare per id.
   if (Array.isArray(state.clients) && state.clients.length > 0) {

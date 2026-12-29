@@ -26,8 +26,13 @@ import {
   formatClientCode,
   formatEventCode,
   hasRecordedPaymentForEvent,
+  isConteggioChiusoEvent,
+  isPrivateOrPersonalGCalEvent,
   isQuestionMarkUnpaidEvent,
+  resolveHallAndCoverageBadge,
+  type HallSigla,
 } from "@/lib/gcalSmartParser";
+import type { CalendarSchedaUnica, PostVisitOutcome } from "@/lib/gcalCloudStore";
 import { extractTargetDateFromDeadlineSummary } from "@/lib/clientJourneyHelper";
 import {
   EVENT_TYPE_LEGEND,
@@ -43,6 +48,7 @@ import {
   extendQuickCalendarOptionAction,
   releaseQuickCalendarOptionAction,
   cancelCalendarEventAction,
+  saveCalendarSchedaUnicaAction,
 } from "@/app/admin/calendario/calendarioActions";
 import {
   associateGCalAction,
@@ -98,6 +104,8 @@ interface CalendarioClientProps {
   paidQuoteIds?: string[];
   loadedWindow?: { start: string; end: string };
   calendarRev?: string | null;
+  schedaOverrides?: Record<string, CalendarSchedaUnica>;
+  currentStaffName?: string;
   roleMode?: "admin" | "segreteria";
   onFocusAppointmentDate?: (isoDate: string) => void;
 }
@@ -115,7 +123,15 @@ interface CalendarEvent {
   status: string; // firmato, opzione, visita
   data: string;
   ora: string;
+  oraFine?: string;
   turno: string; // pranzo, cena, mattina, pomeriggio
+  siglaSala?: HallSigla;
+  salaFullLabel?: string;
+  isConteggioChiuso?: boolean;
+  isSemiExclusive?: boolean;
+  schedaUnica?: CalendarSchedaUnica;
+  dataEventoPresunta?: string;
+  ritoNota?: string;
   invitati: number;
   importo: number;
   sala: string; // esclusiva_villa, sala_bianca, sala_tufo
@@ -447,12 +463,266 @@ const FREE_HINT_CHIP: CSSProperties = {
 const LEGEND_ITEMS: Array<{ dot: string; label: string }> = [
   { dot: TDA_CONFIRMED_BG, label: "🟠 Arancione scuro = Conferme La Terra degli Aranci" },
   { dot: PAGODINA_BG, label: "🟢 Verde scuro = Conferme Villa Pagodina" },
-  { dot: OPTION_LIGHT_BG, label: "🟡 Giallo chiaro = Opzioni 7gg (scadenza + data evento)" },
+  { dot: OPTION_LIGHT_BG, label: "🟣 Viola = Opzioni 7gg (scadenza + data evento)" },
   { dot: VISIT_BG, label: "🔵 Blu = Visite & Appuntamenti in agenda" },
   { dot: GREEN_BG, label: "🟢 Bordo Verde = Giornata libera TDA" },
   { dot: "#fdba74", label: "🟠 Bordo Arancio = Parziale (almeno 1 turno o sala libera)" },
   { dot: RED_BG, label: "🔴 Bordo Rosso = TDA Piena (esclusiva o 4/4 slot)" },
 ];
+
+const SIGLE_LEGEND_ITEMS: Array<{ code: string; desc: string; bg: string; fg: string; border: string }> = [
+  { code: "SBC", desc: "Sala Bianca · Cena", bg: "#1e1b18", fg: "#ffffff", border: "#1e1b18" },
+  { code: "SBP", desc: "Sala Bianca · Pranzo", bg: "#ffffff", fg: "#1e1b18", border: "#57534e" },
+  { code: "STC", desc: "Sala Tufo · Cena", bg: "#44403c", fg: "#ffffff", border: "#44403c" },
+  { code: "STP", desc: "Sala Tufo · Pranzo", bg: "#fafaf9", fg: "#44403c", border: "#78716c" },
+  { code: "ESCL", desc: "Esclusiva intera struttura", bg: "#7c2d12", fg: "#ffedd5", border: "#7c2d12" },
+  { code: "SEMI", desc: "Semiesclusiva", bg: "#fff7ed", fg: "#9a3412", border: "#c2410c" },
+  { code: "VP", desc: "Villa Pagodina", bg: "#14532d", fg: "#dcfce7", border: "#14532d" },
+  { code: "GIARD", desc: "Giardino", bg: "#ecfccb", fg: "#365314", border: "#65a30d" },
+  { code: "X", desc: "Conteggio ripartizioni chiuso", bg: "#0f172a", fg: "#f8fafc", border: "#0f172a" },
+  { code: "?", desc: "Conferma senza acconto", bg: "#ffffff", fg: "#9a3412", border: "#e58c2c" },
+];
+
+const SCHEDA_EVENT_TYPES = [
+  "Matrimonio",
+  "Battesimo",
+  "Comunione",
+  "Cresima",
+  "18 Anni",
+  "Compleanno",
+  "Laurea",
+  "Anniversario",
+  "Evento Aziendale",
+  "Festa Privata",
+  "Evento Privato",
+];
+
+const SCHEDA_STILI = [
+  "Botanico Chic",
+  "Romantico & Lucine",
+  "Minimal Moderno",
+  "Country Rustico",
+  "Luxury Glamour",
+  "Elegante Classico",
+];
+
+const SCHEDA_SALA_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "da_definire", label: "Da definire" },
+  { value: "esclusiva", label: "👑 Esclusiva Intera Location (ESCL)" },
+  { value: "sbp", label: "☀️ Sala Bianca · Pranzo (SBP)" },
+  { value: "sbc", label: "🌙 Sala Bianca · Cena (SBC)" },
+  { value: "stp", label: "☀️ Sala Tufo · Pranzo (STP)" },
+  { value: "stc", label: "🌙 Sala Tufo · Cena (STC)" },
+  { value: "giardino", label: "🌿 Evento in Giardino (GIARD)" },
+  { value: "villa_pagodina", label: "🏡 Villa Pagodina (VP)" },
+];
+
+const REFERENTI_INTERNI = [
+  "Roberto Sola",
+  "Rosaria Iovino",
+  "Ilaria Pellegrino",
+  "Simona",
+];
+
+const ESITO_META: Record<PostVisitOutcome, { label: string; shortIcon: string; bg: string; fg: string; border: string }> = {
+  da_valutare: { label: "Da valutare", shortIcon: "", bg: "#f5f5f4", fg: "#57534e", border: "#d6d3d1" },
+  opzionato: { label: "Opzionato", shortIcon: "🟣", bg: "#f3e8ff", fg: "#6b21a8", border: "#9333ea" },
+  confermato: { label: "Confermato", shortIcon: "✅", bg: "#dcfce7", fg: "#166534", border: "#16a34a" },
+  rimandato_hot: { label: "Rimandato Hot", shortIcon: "🔥", bg: "#ffedd5", fg: "#c2410c", border: "#ea580c" },
+  rimandato_cold: { label: "Rimandato Cold", shortIcon: "❄️", bg: "#e0f2fe", fg: "#075985", border: "#0284c7" },
+};
+
+function formatEventTimeRange(evt: CalendarEvent): string {
+  if (!evt.ora || evt.ora === "Intera giornata") return "";
+  if (evt.oraFine && evt.oraFine !== evt.ora) return `${evt.ora}–${evt.oraFine}`;
+  return evt.ora;
+}
+
+function formatOptionDeadlinePreview(evt: CalendarEvent): string {
+  const baseName = String(evt.clientName || "Cliente").trim();
+  const targetStr = evt.optionTargetDate ? ` (${formatDateOnly(evt.optionTargetDate)})` : "";
+  return `Scadenza opzione ${baseName}${targetStr}`;
+}
+
+function extractTimeHHMM(raw?: string | null): string | undefined {
+  const s = String(raw || "");
+  if (!s.includes("T")) return undefined;
+  const part = s.slice(11, 16);
+  return /^\d{2}:\d{2}$/.test(part) ? part : undefined;
+}
+
+function splitNameForScheda(fullName?: string): { nome: string; cognome: string; partner: string } {
+  const raw = String(fullName || "").trim();
+  if (!raw || raw.toLowerCase() === "cliente da definire") {
+    return { nome: "", cognome: "", partner: "" };
+  }
+  const ampParts = raw.split(/\s+&\s+/).map((s) => s.trim()).filter(Boolean);
+  const first = ampParts[0] || "";
+  const partner = ampParts.slice(1).join(" & ");
+  const toks = first.split(/\s+/).filter(Boolean);
+  return {
+    nome: toks[0] || "",
+    cognome: toks.slice(1).join(" "),
+    partner,
+  };
+}
+
+function mapSiglaToSalaSelectValue(evt: CalendarEvent): string {
+  const sig = evt.siglaSala;
+  if (sig === "SBC") return "sbc";
+  if (sig === "SBP") return "sbp";
+  if (sig === "STC") return "stc";
+  if (sig === "STP") return "stp";
+  if (sig === "GIARD") return "giardino";
+  if (sig === "VP") return "villa_pagodina";
+  if (sig === "ESCL") return "esclusiva";
+  if (evt.sala === "sala_bianca") return evt.turno === "cena" ? "sbc" : "sbp";
+  if (evt.sala === "sala_tufo") return evt.turno === "cena" ? "stc" : "stp";
+  if (evt.sala === "evento_in_giardino") return "giardino";
+  if (evt.sala === "villa_pagodina") return "villa_pagodina";
+  if (evt.sala === "esclusiva_villa") return "esclusiva";
+  return "da_definire";
+}
+
+function salaSelectToOptionFields(val?: string): { formula: OptionFormula; turno: OptionTurno } {
+  switch (val) {
+    case "sbc":
+      return { formula: "sala_bianca", turno: "cena" };
+    case "sbp":
+      return { formula: "sala_bianca", turno: "pranzo" };
+    case "stc":
+      return { formula: "sala_tufo", turno: "cena" };
+    case "stp":
+      return { formula: "sala_tufo", turno: "pranzo" };
+    case "giardino":
+      return { formula: "evento_in_giardino", turno: "pranzo" };
+    default:
+      return { formula: "esclusiva", turno: "intera_giornata" };
+  }
+}
+
+function buildInitialSchedaForm(
+  evt: CalendarEvent,
+  localAppointments: Appointment[],
+  defaultStaffName: string
+): CalendarSchedaUnica {
+  const saved = evt.schedaUnica;
+  const localApptId = evt.id.replace(/^appt-/, "");
+  const matchedAppt = localAppointments.find(
+    (a) =>
+      a &&
+      (a.id === localApptId ||
+        a.id === evt.id ||
+        (evt.gcalId && (a as any).gcal_id === evt.gcalId))
+  );
+  const nameSplit = splitNameForScheda(evt.clientName);
+  const isWedding = evt.tipo === "wedding" || /matrimon/i.test(String(evt.sottoTipo || ""));
+  const defaultSottoTipo =
+    saved?.sottoTipoEvento ||
+    matchedAppt?.sotto_tipo_evento ||
+    (evt.sottoTipo && evt.sottoTipo !== "Visita / Appuntamento" && evt.sottoTipo !== "Evento"
+      ? evt.sottoTipo
+      : isWedding
+        ? "Matrimonio"
+        : "Evento Privato");
+  const rawRito = String(evt.ritoNota || matchedAppt?.preferenze?.tipoCerimonia || "").toLowerCase();
+  const inferredRito: "si" | "no" | "da_definire" =
+    saved?.ritoInVilla ||
+    (/rito\s+(?:in\s+villa|simbolico)|unione\s+civile/.test(rawRito)
+      ? "si"
+      : /no\s+rito|solo\s+ricevimento/.test(rawRito)
+        ? "no"
+        : "da_definire");
+  const inferredData =
+    saved?.dataEvento ||
+    (evt.isOptionDeadline && evt.optionTargetDate ? evt.optionTargetDate : "") ||
+    (evt.tipo !== "visita" && /^\d{4}-\d{2}-\d{2}$/.test(evt.data || "") ? evt.data : "") ||
+    (/^\d{4}-\d{2}-\d{2}$/.test(String(matchedAppt?.dataEventoPresunta || ""))
+      ? String(matchedAppt?.dataEventoPresunta)
+      : "");
+  const inferredPeriodo =
+    saved?.periodoIndicativo ||
+    matchedAppt?.dataEventoPresunta ||
+    evt.dataEventoPresunta ||
+    "";
+  const inferredAdulti =
+    saved?.adulti !== undefined
+      ? saved.adulti
+      : evt.invitati > 0
+        ? evt.invitati
+        : matchedAppt?.ospitiPrevisti && matchedAppt.ospitiPrevisti > 0
+          ? matchedAppt.ospitiPrevisti
+          : undefined;
+
+  return {
+    nome: saved?.nome ?? matchedAppt?.nome ?? nameSplit.nome,
+    cognome: saved?.cognome ?? matchedAppt?.cognome ?? nameSplit.cognome,
+    partner: saved?.partner ?? matchedAppt?.partnerNome ?? nameSplit.partner,
+    email: saved?.email ?? matchedAppt?.email ?? evt.email ?? "",
+    telefono: saved?.telefono ?? matchedAppt?.telefono ?? evt.telefono ?? "",
+    tipoEvento: saved?.tipoEvento || (isWedding ? "wedding" : "privato"),
+    sottoTipoEvento: defaultSottoTipo,
+    dataEvento: inferredData,
+    periodoIndicativo: inferredPeriodo,
+    adulti: inferredAdulti,
+    bambini: saved?.bambini,
+    preferenzaSalaTurno: saved?.preferenzaSalaTurno || mapSiglaToSalaSelectValue(evt),
+    stile: saved?.stile ?? matchedAppt?.preferenze?.stileMood ?? "",
+    ritoInVilla: inferredRito,
+    tipoCliente:
+      saved?.tipoCliente ||
+      (/aziend/i.test(`${evt.sottoTipo || ""} ${evt.gcalRawSummary || ""}`) ? "azienda" : "privato"),
+    noteLibere: saved?.noteLibere ?? matchedAppt?.note ?? "",
+    esitoVisita:
+      saved?.esitoVisita ||
+      (evt.isSigned && evt.tipo !== "visita"
+        ? "confermato"
+        : evt.isPending || evt.isOptionDeadline
+          ? "opzionato"
+          : "da_valutare"),
+    referenteInterno: saved?.referenteInterno || defaultStaffName,
+    questionarioNote:
+      saved?.questionarioNote ??
+      matchedAppt?.preferenze?.noteGenerali ??
+      "",
+    consensoEcosistema: Boolean(saved?.consensoEcosistema),
+  };
+}
+
+function buildPreventivoHrefFromScheda(evt: CalendarEvent, s: CalendarSchedaUnica): string {
+  const params = new URLSearchParams();
+  if (evt.clientId) params.set("clientId", evt.clientId);
+  if (s.nome) params.set("nome", s.nome);
+  if (s.cognome) params.set("cognome", s.cognome);
+  if (s.partner) params.set("partner", s.partner);
+  if (s.email) params.set("email", s.email);
+  if (s.telefono) params.set("telefono", s.telefono);
+  params.set("tipo", /matrimon/i.test(s.sottoTipoEvento || "") || s.tipoEvento === "wedding" ? "wedding" : "eventi");
+  const targetDate = s.dataEvento || evt.optionTargetDate || (evt.tipo !== "visita" ? evt.data : "");
+  if (targetDate) params.set("data", targetDate);
+  const total = (s.adulti || 0) + (s.bambini || 0);
+  if (total > 0) params.set("ospiti", String(total));
+  return `/admin/preventivi/nuovo?${params.toString()}`;
+}
+
+function buildContractHrefFromScheda(evt: CalendarEvent, s: CalendarSchedaUnica): string {
+  const params = new URLSearchParams();
+  params.set("open", "1");
+  const targetDate = s.dataEvento || evt.optionTargetDate || evt.data || "";
+  if (targetDate) params.set("data", targetDate);
+  const optSpec = salaSelectToOptionFields(s.preferenzaSalaTurno);
+  params.set("turno", optSpec.turno === "cena" ? "cena" : "pranzo");
+  params.set("tipo_esclusiva", optSpec.formula === "esclusiva" ? "esclusiva" : "semi_esclusiva");
+  if (optSpec.formula !== "esclusiva") params.set("formula", optSpec.formula);
+  if (evt.clientId) params.set("client_id", evt.clientId);
+  if (s.nome) params.set("nome", s.nome);
+  if (s.cognome) params.set("cognome", s.cognome);
+  if (s.partner) params.set("partner", s.partner);
+  if (s.telefono) params.set("telefono", s.telefono);
+  if (s.email) params.set("email", s.email);
+  if (evt.isQuickOption && evt.quoteId) params.set("opzione", evt.quoteId);
+  return `/admin/contratti?${params.toString()}`;
+}
 
 /** "Sposo & Sposa" per i matrimoni, solo il cliente per gli eventi. */
 function getIntestatari(c: PendingContractLocal): string {
@@ -932,13 +1202,45 @@ function buildEvents(
   quickOptions: QuickCalendarOptionLocal[] = [],
   gcalEvents: GoogleCalendarEvent[] = [],
   localAppointments: Appointment[] = [],
-  paidQuoteIds: string[] = []
+  paidQuoteIds: string[] = [],
+  schedaOverrides: Record<string, CalendarSchedaUnica> = {}
 ): CalendarEvent[] {
   const events: CalendarEvent[] = [];
   const handledQuoteIds = new Set<string>();
   const paidSet = new Set(
     (paidQuoteIds || []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean)
   );
+
+  const lookupScheda = (keys: Array<string | undefined | null>): CalendarSchedaUnica | undefined => {
+    for (const k of keys) {
+      if (!k) continue;
+      const clean = String(k).trim();
+      if (schedaOverrides[clean]) return schedaOverrides[clean];
+      const stripped = clean.replace(/^gcal-(?:ev-|appt-)?/i, "");
+      if (stripped && schedaOverrides[`gcal-ev-${stripped}`]) return schedaOverrides[`gcal-ev-${stripped}`];
+      if (stripped && schedaOverrides[stripped]) return schedaOverrides[stripped];
+    }
+    return undefined;
+  };
+
+  const applySchedaDisplay = (ev: CalendarEvent, scheda?: CalendarSchedaUnica): CalendarEvent => {
+    if (!scheda) return ev;
+    const primary = [scheda.nome, scheda.cognome].filter(Boolean).join(" ").trim();
+    const displayClient =
+      primary && scheda.partner
+        ? `${primary} & ${scheda.partner}`
+        : primary || ev.clientName;
+    const totalPax = (scheda.adulti || 0) + (scheda.bambini || 0);
+    return {
+      ...ev,
+      clientName: displayClient,
+      telefono: scheda.telefono || ev.telefono,
+      email: scheda.email || ev.email,
+      sottoTipo: scheda.sottoTipoEvento || ev.sottoTipo,
+      invitati: totalPax > 0 ? totalPax : ev.invitati,
+      schedaUnica: scheda,
+    };
+  };
 
   // --- Opzioni veloci 7gg da calendario (doppia presenza: data evento + scadenza) ---
   (quickOptions || []).forEach((o) => {
@@ -1076,9 +1378,19 @@ function buildEvents(
     );
     const isInternalQuote =
       q.event_kind === "interno" ||
-      (!q.contract_code && ADMIN_MEMO_NOISE_RE.test(rawSummaryText));
+      (!q.contract_code && ADMIN_MEMO_NOISE_RE.test(rawSummaryText)) ||
+      isPrivateOrPersonalGCalEvent({
+        event_kind: q.event_kind,
+        contract_code: q.contract_code || matchedGcal?.contract_code,
+        is_option_deadline: isOptDeadlineQuote,
+        summary: rawSummaryText,
+      });
+    // Eventi privati/personali e promemoria interni (es. X Bni, visite mediche, note personali): esclusi dal calendario!
+    if (isInternalQuote) return;
+
     const quoteLoc = (q.location || matchedGcal?.location || "laterradegliaranci") as CalendarEvent["location"];
     const startSource = String(q.start_at || matchedGcal?.start || "");
+    const endSource = String(q.end_at || matchedGcal?.end || "");
     const quoteOra = startSource.includes("T")
       ? startSource.slice(11, 16)
       : turno === "cena"
@@ -1086,50 +1398,93 @@ function buildEvents(
         : turno === "intera_giornata"
           ? "Intera giornata"
           : "12:00";
-
-    events.push({
-      id: String(q.id),
-      quoteId: String(q.id),
-      clientId: q.client_id ? String(q.client_id) : undefined,
-      contractCode: q.contract_code || matchedGcal?.contract_code,
-      sottoTipo: q.sotto_tipo_evento || matchedGcal?.sotto_tipo_evento,
-      isGCal: matchedIsGCal,
-      gcalId: matchedGcal?.gcal_id || q.gcal_id,
-      gcalCalendarId: matchedGcal?.calendar_id || q.calendar_id,
-      gcalRawSummary: matchedGcal?.summary || q.gcal_raw_summary,
-      title: isInternalQuote
-        ? rawSummaryText || `Nota interna · ${clientName}`
-        : isOptDeadlineQuote
-          ? `Scad. Opzione · ${clientName}`
-          : isVisita
-            ? `Visita Accoglienza ${clientName}`
-            : `${isWedding ? "Matrimonio" : "Evento Privato"} ${clientName}`,
-      clientName,
-      tipo: isVisita || isInternalQuote ? "visita" : quoteLoc === "villa_pagodina" ? "villa_pagodina" : isWedding ? "wedding" : "privato",
-      status: isSigned ? "firmato" : isOption ? "opzione" : "visita",
-      data: String(q.data_evento).slice(0, 10),
-      ora: quoteOra,
-      turno,
-      invitati: Number(q.numero_ospiti || 0),
-      importo: Number(q.totale_calcolato ?? q.prezzo ?? q.totale ?? 0),
-      sala: quoteLoc === "villa_pagodina" ? "villa_pagodina" : resolveSala(tipoEsclusiva, spazi),
-      note: q.note_visita_segreteria || `Preventivo ${q.status || ""}`,
-      isSigned,
-      isPending: isOption,
-      isVerbalOption: false,
-      awaitingDeposit,
-      isOptionDeadline: isOptDeadlineQuote,
-      isInternalMemo: isInternalQuote,
+    const quoteOraFine = extractTimeHHMM(endSource);
+    const quoteBadge = resolveHallAndCoverageBadge({
+      summary: rawSummaryText,
+      note_pulite: q.note_pulite || matchedGcal?.note_pulite,
       location: quoteLoc,
+      sala: resolveSala(tipoEsclusiva, spazi),
+      turno,
+      start: startSource,
+      event_kind: isVisita ? "appuntamento" : isOptDeadlineQuote ? "opzione" : "evento",
+      tipo: isVisita ? "visita" : isWedding ? "wedding" : "privato",
+      tipo_evento: q.tipo_evento,
       tipoEsclusiva,
-      spaziRiservati: spazi,
-      telefono: q.clients?.telefono ? String(q.clients.telefono) : undefined,
-      telefoniSecondari: Array.isArray(q.clients?.telefoni_secondari)
-        ? q.clients.telefoni_secondari.map(String).filter((p: string) => p && p !== String(q.clients?.telefono || ""))
-        : undefined,
-      email: q.clients?.email ? String(q.clients.email) : undefined,
-      signedPdfUrl: isSigned ? matchSignedPdf(signedPdfs, q) : null,
+      is_option_deadline: isOptDeadlineQuote,
     });
+    const quoteConteggioChiuso = isConteggioChiusoEvent({
+      summary: rawSummaryText,
+      event_kind: isVisita ? "appuntamento" : "evento",
+      is_option_deadline: isOptDeadlineQuote,
+    });
+    const quoteResolvedSala =
+      quoteBadge.location === "giardino"
+        ? "evento_in_giardino"
+        : quoteBadge.isFullLocation && !quoteBadge.isSemiExclusive
+          ? "esclusiva_villa"
+          : quoteBadge.location === "laterradegliaranci"
+            ? resolveSala(tipoEsclusiva, spazi)
+            : quoteBadge.location;
+    const quoteScheda = lookupScheda([
+      String(q.id),
+      matchedGcal?.gcal_id,
+      q.gcal_id,
+      matchedGcal?.id,
+    ]);
+
+    events.push(
+      applySchedaDisplay(
+        {
+          id: String(q.id),
+          quoteId: String(q.id),
+          clientId: q.client_id ? String(q.client_id) : undefined,
+          contractCode: q.contract_code || matchedGcal?.contract_code,
+          sottoTipo: q.sotto_tipo_evento || matchedGcal?.sotto_tipo_evento,
+          isGCal: matchedIsGCal,
+          gcalId: matchedGcal?.gcal_id || q.gcal_id,
+          gcalCalendarId: matchedGcal?.calendar_id || q.calendar_id,
+          gcalRawSummary: matchedGcal?.summary || q.gcal_raw_summary,
+          title: isOptDeadlineQuote
+            ? `Scadenza opzione ${clientName}`
+            : isVisita
+              ? `Visita Accoglienza ${clientName}`
+              : `${isWedding ? "Matrimonio" : "Evento Privato"} ${clientName}`,
+          clientName,
+          tipo: isVisita ? "visita" : quoteBadge.location === "villa_pagodina" ? "villa_pagodina" : isWedding ? "wedding" : "privato",
+          status: isSigned ? "firmato" : isOption ? "opzione" : "visita",
+          data: String(q.data_evento).slice(0, 10),
+          ora: quoteOra,
+          oraFine: quoteOraFine,
+          turno: quoteBadge.turnoHint || turno,
+          siglaSala: quoteBadge.sigla,
+          salaFullLabel: quoteBadge.fullLabel,
+          isConteggioChiuso: quoteConteggioChiuso,
+          isSemiExclusive: quoteBadge.isSemiExclusive,
+          dataEventoPresunta: matchedGcal?.data_evento_presunta || q.data_evento_presunta,
+          ritoNota: matchedGcal?.rito_nota || q.rito_nota,
+          invitati: Number(q.numero_ospiti || 0),
+          importo: Number(q.totale_calcolato ?? q.prezzo ?? q.totale ?? 0),
+          sala: quoteResolvedSala,
+          note: q.note_visita_segreteria || `Preventivo ${q.status || ""}`,
+          isSigned,
+          isPending: isOption,
+          isVerbalOption: false,
+          awaitingDeposit,
+          isOptionDeadline: isOptDeadlineQuote,
+          isInternalMemo: false,
+          location: quoteBadge.location,
+          tipoEsclusiva: quoteBadge.isSemiExclusive ? "semi_esclusiva" : tipoEsclusiva,
+          spaziRiservati: spazi,
+          telefono: q.clients?.telefono ? String(q.clients.telefono) : undefined,
+          telefoniSecondari: Array.isArray(q.clients?.telefoni_secondari)
+            ? q.clients.telefoni_secondari.map(String).filter((p: string) => p && p !== String(q.clients?.telefono || ""))
+            : undefined,
+          email: q.clients?.email ? String(q.clients.email) : undefined,
+          signedPdfUrl: isSigned ? matchSignedPdf(signedPdfs, q) : null,
+        },
+        quoteScheda
+      )
+    );
   });
 
   // --- Eventi importati da Google Calendar (Ibridi TDA & Villa Pagodina) ---
@@ -1138,16 +1493,19 @@ function buildEvents(
     if (handledGCalIds.has(String(g.gcal_id || g.id).toLowerCase())) return;
     const isInternal =
       g.event_kind === "interno" ||
-      (!g.contract_code && ADMIN_MEMO_NOISE_RE.test(String(g.summary || "").trim()));
+      (!g.contract_code && ADMIN_MEMO_NOISE_RE.test(String(g.summary || "").trim())) ||
+      isPrivateOrPersonalGCalEvent(g);
+    // Esclude dal calendario condiviso gli eventi privati/personali e i memo interni (es. X Bni, visite mediche, note personali)
+    if (isInternal) return;
+
     const isAppointment = g.event_kind === "appuntamento";
     const isOptionDeadline = Boolean(g.is_option_deadline);
-    const isUnpaidQ = !isAppointment && !isInternal && isQuestionMarkUnpaidEvent(g);
+    const isUnpaidQ = !isAppointment && isQuestionMarkUnpaidEvent(g);
     const isTrueOption =
       !isAppointment &&
-      !isInternal &&
       !isUnpaidQ &&
       (isOptionDeadline || g.event_kind === "opzione");
-    const gcalQuoteId = !isAppointment && !isInternal ? `gcal-ev-${g.gcal_id || g.id}` : undefined;
+    const gcalQuoteId = !isAppointment ? `gcal-ev-${g.gcal_id || g.id}` : undefined;
     const isPaid = hasRecordedPaymentForEvent(paidSet, [
       gcalQuoteId,
       g.gcal_id,
@@ -1155,30 +1513,47 @@ function buildEvents(
       (g as any).tda_entity_id,
     ]);
     const awaitingDeposit = isUnpaidQ && !isPaid;
-    const loc = g.location || "laterradegliaranci";
     const data = String(g.start).slice(0, 10);
     const hasTime = g.start.includes("T");
     const ora = hasTime ? g.start.slice(11, 16) : "Intera giornata";
+    const oraFine = extractTimeHHMM(g.end);
     const hourNum = hasTime ? parseInt(ora.slice(0, 2), 10) : NaN;
     const isWedding =
       g.tipo_evento === "wedding" ||
       /\b(matrimonio|sposi|nozze|wedding)\b/i.test(`${g.summary} ${g.note_pulite || g.description || ""}`);
-    const turno = !hasTime
-      ? "intera_giornata"
-      : !isNaN(hourNum) && hourNum >= 16
-        ? "cena"
-        : "pranzo";
-    const cleanName = isInternal ? g.summary : (g.client_nome || "Cliente da definire");
+    const gcalBadge = resolveHallAndCoverageBadge({
+      summary: g.summary,
+      note_pulite: g.note_pulite,
+      description: g.description,
+      location: g.location,
+      start: g.start,
+      event_kind: g.event_kind,
+      tipo: isAppointment ? "visita" : isWedding ? "wedding" : "privato",
+      tipo_evento: g.tipo_evento,
+      is_option_deadline: isOptionDeadline,
+    });
+    const loc = gcalBadge.location;
+    const turno =
+      gcalBadge.turnoHint ||
+      (!hasTime
+        ? "intera_giornata"
+        : !isNaN(hourNum) && hourNum >= 16
+          ? "cena"
+          : "pranzo");
+    const isConteggioChiuso = isConteggioChiusoEvent(g);
+    const cleanName = g.client_nome || "Cliente da definire";
     const subLabel = g.sotto_tipo_evento || (isWedding ? "Matrimonio" : "Evento");
-    const displayTitle = isInternal
-      ? g.summary
-      : isOptionDeadline
-        ? `Scad. Opzione · ${cleanName}`
-        : isAppointment
-          ? `Visita · ${cleanName}`
-          : `${subLabel} · ${cleanName}`;
+    const displayTitle = isOptionDeadline
+      ? `Scadenza opzione ${cleanName}`
+      : isAppointment
+        ? `Visita · ${cleanName}`
+        : `${subLabel} · ${cleanName}`;
+    // Rispetta sempre "semiesclusiva" esplicita (bug fix: mai forzare esclusiva_villa su un evento semiesclusiva)
     const isFullVillaGCal =
-      !isAppointment && !isInternal && !isOptionDeadline && loc === "laterradegliaranci" && (isWedding || !hasTime);
+      !isAppointment &&
+      !isOptionDeadline &&
+      !gcalBadge.isSemiExclusive &&
+      (gcalBadge.isFullLocation || (loc === "laterradegliaranci" && (isWedding || !hasTime)));
 
     const rawSummaryClean = String(g.summary || "").trim();
     const cleanNoteExtra = String(g.note_pulite || "").trim();
@@ -1197,45 +1572,56 @@ function buildEvents(
       : null;
     const linkedTargetIso =
       extractedOptionTargetIso && extractedOptionTargetIso !== data ? extractedOptionTargetIso : undefined;
+    const gcalScheda = lookupScheda([gcalQuoteId, g.gcal_id, g.id]);
 
-    const gcalEventObj: CalendarEvent = {
-      id: String(g.id),
-      quoteId: gcalQuoteId,
-      clientId: g.client_id ? String(g.client_id) : undefined,
-      sottoTipo: subLabel,
-      contractCode: g.contract_code,
-      gcalRawSummary: g.summary,
-      title: displayTitle,
-      clientName: cleanName,
-      tipo: isAppointment || isInternal ? "visita" : loc === "villa_pagodina" ? "villa_pagodina" : (isWedding ? "wedding" : "privato"),
-      status: isAppointment || isInternal ? "visita" : isTrueOption ? "opzione" : "firmato",
-      data,
-      ora,
-      turno,
-      invitati: Number(g.ospiti_previsti || 0),
-      importo: 0,
-      sala: loc === "giardino" ? "evento_in_giardino" : isFullVillaGCal ? "esclusiva_villa" : loc,
-      note: fullGcalNote,
-      isSigned: !isAppointment && !isInternal && !isTrueOption,
-      isPending: isTrueOption,
-      tipoEsclusiva: isFullVillaGCal ? "esclusiva" : "semi_esclusiva",
-      isGCal: true,
-      gcalId: g.gcal_id || String(g.id).replace(/^gcal-/, ""),
-      gcalCalendarId: g.calendar_id,
-      isVerbalOption: false,
-      awaitingDeposit,
-      isOptionDeadline,
-      optionTargetDate: linkedTargetIso,
-      isInternalMemo: isInternal,
-      hasIncompleteData: Boolean(g.has_incomplete_data),
-      isAmici: Boolean(g.is_amici),
-      location: loc,
-      telefono: g.client_telefono,
-      telefoniSecondari: Array.isArray(g.all_phones)
-        ? g.all_phones.map(String).filter((p: string) => p && p !== String(g.client_telefono || ""))
-        : undefined,
-      email: g.client_email,
-    };
+    const gcalEventObj: CalendarEvent = applySchedaDisplay(
+      {
+        id: String(g.id),
+        quoteId: gcalQuoteId,
+        clientId: g.client_id ? String(g.client_id) : undefined,
+        sottoTipo: subLabel,
+        contractCode: g.contract_code,
+        gcalRawSummary: g.summary,
+        title: displayTitle,
+        clientName: cleanName,
+        tipo: isAppointment ? "visita" : loc === "villa_pagodina" ? "villa_pagodina" : (isWedding ? "wedding" : "privato"),
+        status: isAppointment ? "visita" : isTrueOption ? "opzione" : "firmato",
+        data,
+        ora,
+        oraFine,
+        turno,
+        siglaSala: gcalBadge.sigla,
+        salaFullLabel: gcalBadge.fullLabel,
+        isConteggioChiuso,
+        isSemiExclusive: gcalBadge.isSemiExclusive,
+        dataEventoPresunta: g.data_evento_presunta,
+        ritoNota: g.rito_nota,
+        invitati: Number(g.ospiti_previsti || 0),
+        importo: 0,
+        sala: loc === "giardino" ? "evento_in_giardino" : isFullVillaGCal ? "esclusiva_villa" : loc,
+        note: fullGcalNote,
+        isSigned: !isAppointment && !isTrueOption,
+        isPending: isTrueOption,
+        tipoEsclusiva: isFullVillaGCal ? "esclusiva" : "semi_esclusiva",
+        isGCal: true,
+        gcalId: g.gcal_id || String(g.id).replace(/^gcal-/, ""),
+        gcalCalendarId: g.calendar_id,
+        isVerbalOption: false,
+        awaitingDeposit,
+        isOptionDeadline,
+        optionTargetDate: linkedTargetIso,
+        isInternalMemo: false,
+        hasIncompleteData: Boolean(g.has_incomplete_data),
+        isAmici: Boolean(g.is_amici),
+        location: loc,
+        telefono: g.client_telefono,
+        telefoniSecondari: Array.isArray(g.all_phones)
+          ? g.all_phones.map(String).filter((p: string) => p && p !== String(g.client_telefono || ""))
+          : undefined,
+        email: g.client_email,
+      },
+      gcalScheda
+    );
     events.push(gcalEventObj);
 
     // Doppia presenza speculare: una "Scadenza opzione" di Roberto proietta nel gestionale anche lo slot sulla data evento
@@ -1317,39 +1703,47 @@ function buildEvents(
           ? "Effettuato"
           : "Da confermare";
 
-    events.push({
-      id: `appt-${a.id}`,
-      clientId: a.client_id ? String(a.client_id) : undefined,
-      sottoTipo: a.sotto_tipo_evento || (a.tipo === "wedding" ? "Visita Matrimonio" : "Visita Evento Privato"),
-      isGCal: false,
-      title: `Visita Accoglienza ${clientName}`,
-      clientName,
-      tipo: "visita",
-      status: "visita",
-      data: apptDate,
-      ora: apptOra,
-      turno,
-      invitati: Number(a.ospitiPrevisti || 0),
-      importo: 0,
-      sala:
-        loc === "villa_pagodina"
-          ? "villa_pagodina"
-          : a.interesse === "sala_bianca"
-            ? "sala_bianca"
-            : a.interesse === "sala_tufo"
-              ? "sala_tufo"
-              : "esclusiva_villa",
-      note: [
-        `Appuntamento in sede (${statoLabel}${a.canale ? ` · ${a.canale}` : ""})`,
-        a.dataEventoPresunta ? `Periodo evento: ${a.dataEventoPresunta}` : "",
-        a.note ? String(a.note).trim() : "",
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      location: loc,
-      telefono: a.telefono,
-      email: a.email,
-    });
+    const localApptScheda = lookupScheda([`appt-${a.id}`, a.id, (a as any).gcal_id]);
+    events.push(
+      applySchedaDisplay(
+        {
+          id: `appt-${a.id}`,
+          clientId: a.client_id ? String(a.client_id) : undefined,
+          sottoTipo: a.sotto_tipo_evento || (a.tipo === "wedding" ? "Visita Matrimonio" : "Visita Evento Privato"),
+          isGCal: false,
+          title: `Visita Accoglienza ${clientName}`,
+          clientName,
+          tipo: "visita",
+          status: "visita",
+          data: apptDate,
+          ora: apptOra,
+          turno,
+          siglaSala: loc === "villa_pagodina" ? "VP" : "",
+          dataEventoPresunta: a.dataEventoPresunta,
+          invitati: Number(a.ospitiPrevisti || 0),
+          importo: 0,
+          sala:
+            loc === "villa_pagodina"
+              ? "villa_pagodina"
+              : a.interesse === "sala_bianca"
+                ? "sala_bianca"
+                : a.interesse === "sala_tufo"
+                  ? "sala_tufo"
+                  : "esclusiva_villa",
+          note: [
+            `Appuntamento in sede (${statoLabel}${a.canale ? ` · ${a.canale}` : ""})`,
+            a.dataEventoPresunta ? `Periodo evento: ${a.dataEventoPresunta}` : "",
+            a.note ? String(a.note).trim() : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          location: loc,
+          telefono: a.telefono,
+          email: a.email,
+        },
+        localApptScheda
+      )
+    );
   });
 
   // Nessuna iniezione di eventi demo: solo dati reali di preventivi e appuntamenti
@@ -1904,15 +2298,19 @@ export default function CalendarioClient({
   paidQuoteIds = [],
   loadedWindow,
   calendarRev,
+  schedaOverrides = {},
+  currentStaffName,
   roleMode = "admin",
   onFocusAppointmentDate,
 }: CalendarioClientProps) {
   const isSegreteria = roleMode === "segreteria";
+  const defaultStaffName = currentStaffName || (isSegreteria ? "Simona" : "Roberto Sola");
   const router = useRouter();
   const [activeQuotes, setActiveQuotes] = useState<any[]>(quotes);
   const [activeGcalEvents, setActiveGcalEvents] = useState<GoogleCalendarEvent[]>(gcalEvents);
   const [activeAppointments, setActiveAppointments] = useState<Appointment[]>(localAppointments);
   const [activePaidQuoteIds, setActivePaidQuoteIds] = useState<string[]>(paidQuoteIds);
+  const [activeSchedaOverrides, setActiveSchedaOverrides] = useState<Record<string, CalendarSchedaUnica>>(schedaOverrides);
   const [currentWindow, setCurrentWindow] = useState<{ start: string; end: string } | undefined>(
     loadedWindow
   );
@@ -1925,9 +2323,10 @@ export default function CalendarioClient({
     setActiveGcalEvents(gcalEvents);
     setActiveAppointments(localAppointments);
     setActivePaidQuoteIds(paidQuoteIds);
+    setActiveSchedaOverrides(schedaOverrides);
     setCurrentWindow(loadedWindow);
     setWindowError(null);
-  }, [quotes, gcalEvents, localAppointments, paidQuoteIds, loadedWindow]);
+  }, [quotes, gcalEvents, localAppointments, paidQuoteIds, schedaOverrides, loadedWindow]);
 
   // Supporta parametro mese iniziale (es. 2027-07) o fallback mese corrente.
   const [currentMonth, setCurrentMonth] = useState<Date>(() => {
@@ -1970,6 +2369,9 @@ export default function CalendarioClient({
         if (Array.isArray(data.gcalEvents)) setActiveGcalEvents(data.gcalEvents);
         if (Array.isArray(data.localAppointments)) setActiveAppointments(data.localAppointments);
         if (Array.isArray(data.paidQuoteIds)) setActivePaidQuoteIds(data.paidQuoteIds);
+        if (data.schedaOverrides && typeof data.schedaOverrides === "object") {
+          setActiveSchedaOverrides(data.schedaOverrides);
+        }
         if (data.loadedWindow) setCurrentWindow(data.loadedWindow);
         setWindowError(null);
       })
@@ -1999,16 +2401,35 @@ export default function CalendarioClient({
   const [locationFilter, setLocationFilter] = useState<LocationKey>("tutte");
   const [expandedMobileDays, setExpandedMobileDays] = useState<Record<string, boolean>>({});
   const [eventsList, setEventsList] = useState<CalendarEvent[]>(() =>
-    buildEvents(activeQuotes, signedPdfs, pendingContracts, new Date(), quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds)
+    buildEvents(activeQuotes, signedPdfs, pendingContracts, new Date(), quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds, activeSchedaOverrides)
   );
   useEffect(() => {
     setEventsList(
-      buildEvents(activeQuotes, signedPdfs, pendingContracts, new Date(), quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds)
+      buildEvents(activeQuotes, signedPdfs, pendingContracts, new Date(), quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds, activeSchedaOverrides)
     );
-  }, [activeQuotes, signedPdfs, pendingContracts, quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds]);
+  }, [activeQuotes, signedPdfs, pendingContracts, quickOptions, activeGcalEvents, activeAppointments, activePaidQuoteIds, activeSchedaOverrides]);
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [editForm, setEditForm] = useState<CalendarEvent | null>(null);
+  const [schedaForm, setSchedaForm] = useState<CalendarSchedaUnica | null>(null);
+  const [schedaSaving, setSchedaSaving] = useState(false);
+  const [schedaFeedback, setSchedaFeedback] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const modalPressedOutsideRef = useRef(false);
+
+  // Chiusura sicura da tastiera (Esc) sul modal Scheda Unica
+  useEffect(() => {
+    if (!selectedEvent) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedEvent(null);
+        setEditForm(null);
+        setSchedaForm(null);
+        setSchedaFeedback(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedEvent]);
 
   // Modale Associazione CRM per eventi Google Calendar
   const [associateModalOpen, setAssociateModalOpen] = useState(false);
@@ -2247,6 +2668,9 @@ export default function CalendarioClient({
           if (Array.isArray(data.gcalEvents)) setActiveGcalEvents(data.gcalEvents);
           if (Array.isArray(data.localAppointments)) setActiveAppointments(data.localAppointments);
           if (Array.isArray(data.paidQuoteIds)) setActivePaidQuoteIds(data.paidQuoteIds);
+          if (data.schedaOverrides && typeof data.schedaOverrides === "object") {
+            setActiveSchedaOverrides(data.schedaOverrides);
+          }
           if (data.loadedWindow) setCurrentWindow(data.loadedWindow);
           setToast("🔄 Calendario aggiornato da Google Calendar");
           window.setTimeout(() => setToast(""), 3500);
@@ -2678,16 +3102,81 @@ export default function CalendarioClient({
   const handleOpenEdit = (evt: CalendarEvent) => {
     setSelectedEvent(evt);
     setEditForm({ ...evt });
+    setSchedaForm(buildInitialSchedaForm(evt, activeAppointments, defaultStaffName));
+    setSchedaFeedback(null);
     setCancelConfirmOpen(false);
     setCancelReason("");
     setCancelError("");
   };
 
+  const handleCloseSchedaModal = () => {
+    setSelectedEvent(null);
+    setEditForm(null);
+    setSchedaForm(null);
+    setSchedaFeedback(null);
+  };
+
+  const handleSaveSchedaUnica = async () => {
+    if (!selectedEvent || !schedaForm || schedaSaving) return;
+    setSchedaSaving(true);
+    setSchedaFeedback(null);
+    try {
+      const res = await saveCalendarSchedaUnicaAction({
+        eventId: selectedEvent.id,
+        gcalId: selectedEvent.gcalId,
+        quoteId: selectedEvent.quoteId,
+        clientId: selectedEvent.clientId,
+        isVisita: selectedEvent.tipo === "visita",
+        scheda: schedaForm,
+      });
+      if (!res.success) {
+        setSchedaFeedback({ tone: "err", text: res.error || "Errore durante il salvataggio." });
+        return;
+      }
+      setActiveSchedaOverrides((prev) => ({
+        ...prev,
+        [res.overrideKey]: res.scheda,
+      }));
+      const primary = [res.scheda.nome, res.scheda.cognome].filter(Boolean).join(" ").trim();
+      const updatedClientName =
+        primary && res.scheda.partner
+          ? `${primary} & ${res.scheda.partner}`
+          : primary || selectedEvent.clientName;
+      const totalPax = (res.scheda.adulti || 0) + (res.scheda.bambini || 0);
+      setSelectedEvent((prev) =>
+        prev
+          ? {
+              ...prev,
+              clientId: res.clientId || prev.clientId,
+              clientName: updatedClientName,
+              telefono: res.scheda.telefono || prev.telefono,
+              email: res.scheda.email || prev.email,
+              sottoTipo: res.scheda.sottoTipoEvento || prev.sottoTipo,
+              invitati: totalPax > 0 ? totalPax : prev.invitati,
+              schedaUnica: res.scheda,
+            }
+          : null
+      );
+      setSchedaFeedback({
+        tone: "ok",
+        text: "Scheda Unica salvata nel gestionale (Google Calendar non alterato).",
+      });
+      setToast(`✅ Scheda Unica aggiornata per ${updatedClientName}`);
+      window.setTimeout(() => setToast(""), 4000);
+    } catch (err: any) {
+      setSchedaFeedback({
+        tone: "err",
+        text: err?.message || "Errore di connessione durante il salvataggio.",
+      });
+    } finally {
+      setSchedaSaving(false);
+    }
+  };
+
   const handleSaveEdit = () => {
     if (!editForm) return;
     setEventsList(prev => prev.map(e => e.id === editForm.id ? editForm : e));
-    setSelectedEvent(null);
-    setEditForm(null);
+    handleCloseSchedaModal();
   };
 
   const handleCopyLink = async (evt: CalendarEvent) => {
@@ -2906,9 +3395,42 @@ export default function CalendarioClient({
           fontFamily: "inherit",
         }}
       >
-        <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.92 }}>
-          {badgeText} · {eventCat.icon} {eventCat.label}{occ.ora && occ.ora !== "Intera giornata" ? ` · Ore ${occ.ora}` : ""}
-          {occ.awaitingDeposit ? " · ? Senza acconto" : ""}
+        <span style={{ fontSize: "0.66rem", fontWeight: 800, opacity: 0.94, display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+          {occ.siglaSala && (
+            <span
+              style={{
+                padding: "0 4px",
+                borderRadius: "4px",
+                background: "rgba(0,0,0,0.22)",
+                color: "#ffffff",
+                fontWeight: 900,
+                fontSize: "0.6rem",
+                letterSpacing: "0.3px",
+              }}
+            >
+              {occ.siglaSala}
+            </span>
+          )}
+          {occ.isConteggioChiuso && (
+            <span
+              title="X · Conteggio ripartizioni chiuso"
+              style={{
+                padding: "0 4px",
+                borderRadius: "4px",
+                background: "#0f172a",
+                color: "#f8fafc",
+                fontWeight: 900,
+                fontSize: "0.6rem",
+              }}
+            >
+              X
+            </span>
+          )}
+          <span>
+            {badgeText} · {eventCat.icon} {eventCat.label}
+            {formatEventTimeRange(occ) ? ` · ${formatEventTimeRange(occ)}` : ""}
+            {occ.awaitingDeposit ? " · ? Senza acconto" : ""}
+          </span>
         </span>
         <span style={{ fontSize: "0.8rem", fontWeight: 800, lineHeight: 1.25 }}>
           {occ.awaitingDeposit && (
@@ -2928,7 +3450,7 @@ export default function CalendarioClient({
               ?
             </span>
           )}
-          {occ.isAmici ? "🏷️ " : ""}{occ.clientName}
+          {occ.isAmici ? "🏷️ " : ""}{occ.isOptionDeadline ? formatOptionDeadlinePreview(occ) : occ.clientName}
         </span>
       </button>
     );
@@ -3944,81 +4466,142 @@ export default function CalendarioClient({
                               };
                             }
 
-                            const turnoGlyph =
-                              turnoKey === "cena"
-                                ? "🌙 "
-                                : turnoKey === "intera_giornata"
-                                  ? "👑 "
-                                  : "☀️ ";
-
-                            const prefix = isInternal
-                              ? "📝 "
-                              : isVisita
-                                ? `${evt.ora && evt.ora !== "Intera giornata" ? evt.ora + " " : "🕒 "}`
-                                : isVP
-                                  ? `${isPending ? "⏳ " : turnoGlyph}VP · `
-                                  : isGarden
-                                    ? `${turnoGlyph}🌿 `
-                                    : isAmici
-                                      ? `${turnoGlyph}🏷️ `
-                                      : isPending
-                                        ? `${evt.isOptionDeadline ? "⏳ Scad. " : "⏳ "}`
-                                        : turnoGlyph;
+                            const timeRangeStr = formatEventTimeRange(evt);
+                            const isOptDl = Boolean(evt.isOptionDeadline);
+                            const esitoKey = evt.schedaUnica?.esitoVisita;
+                            const esitoBadge = esitoKey && esitoKey !== "da_valutare" ? ESITO_META[esitoKey] : null;
+                            const pillLabelText = isOptDl
+                              ? formatOptionDeadlinePreview(evt)
+                              : evt.clientName;
+                            const tooltipParts = [
+                              evt.title,
+                              evt.siglaSala ? `[${evt.siglaSala}] ${evt.salaFullLabel || ""}` : "",
+                              eventCat?.label || "",
+                              timeRangeStr ? `Orario ${timeRangeStr}` : "Intera giornata",
+                              evt.isConteggioChiuso ? "X · Conteggio ripartizioni chiuso" : "",
+                              evt.awaitingDeposit ? "? · Conferma senza acconto" : "",
+                              isOptDl && evt.optionTargetDate ? `Data evento: ${formatDateOnly(evt.optionTargetDate)}` : "",
+                              isVisita ? (isVP ? "Villa Pagodina" : "La Terra degli Aranci") : "",
+                            ].filter(Boolean);
 
                             return (
                               <button
                                 key={evt.id}
                                 type="button"
                                 data-event-category={eventCat?.key}
+                                data-hall-sigla={evt.siglaSala || undefined}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setSelectedDayIso(plan.iso);
                                   handleOpenEdit(evt);
                                 }}
-                                title={`${evt.title}${eventCat ? ` · ${eventCat.label}` : ""}${evt.ora ? ` (${evt.ora})` : ""}${evt.awaitingDeposit ? " · Conferma senza acconto (?)" : ""}${isVisita ? ` · ${isVP ? "Villa Pagodina" : "La Terra degli Aranci"}` : ""}`}
-                                style={pillStyle}
+                                title={tooltipParts.join(" · ")}
+                                style={{
+                                  ...pillStyle,
+                                  whiteSpace: "normal",
+                                  alignItems: "flex-start",
+                                  flexDirection: "column",
+                                  gap: "1px",
+                                  lineHeight: 1.2,
+                                  padding: "3px 5px",
+                                }}
                               >
-                                {isVisita && (
-                                  <span
-                                    aria-hidden="true"
-                                    data-visit-location={isVP ? "villa_pagodina" : "laterradegliaranci"}
-                                    style={{
-                                      width: "8px",
-                                      height: "8px",
-                                      borderRadius: "999px",
-                                      flexShrink: 0,
-                                      background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
-                                      border: "1px solid rgba(255,255,255,0.9)",
-                                    }}
-                                  />
-                                )}
                                 <span
-                                  style={
-                                    isVisita
-                                      ? { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }
-                                      : undefined
-                                  }
+                                  style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: "3px",
+                                    flexWrap: "wrap",
+                                    width: "100%",
+                                    fontSize: "0.58rem",
+                                    fontWeight: 800,
+                                    opacity: 0.96,
+                                  }}
                                 >
-                                  {prefix}
+                                  {isVisita && (
+                                    <span
+                                      aria-hidden="true"
+                                      data-visit-location={isVP ? "villa_pagodina" : "laterradegliaranci"}
+                                      style={{
+                                        width: "7px",
+                                        height: "7px",
+                                        borderRadius: "999px",
+                                        flexShrink: 0,
+                                        background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
+                                        border: "1px solid rgba(255,255,255,0.9)",
+                                      }}
+                                    />
+                                  )}
+                                  {isPending && !evt.awaitingDeposit && (
+                                    <span aria-hidden="true">⏳</span>
+                                  )}
+                                  {isGarden && !isPending && <span aria-hidden="true">🌿</span>}
+                                  {isAmici && !isPending && <span aria-hidden="true">🏷️</span>}
+                                  {timeRangeStr && (
+                                    <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                                      {timeRangeStr}
+                                    </span>
+                                  )}
+                                  {evt.siglaSala && (
+                                    <span
+                                      style={{
+                                        padding: "0 3px",
+                                        borderRadius: "3px",
+                                        background: isPending ? "rgba(107,33,168,0.16)" : "rgba(0,0,0,0.24)",
+                                        color: isPending ? OPTION_LIGHT_TEXT : "#ffffff",
+                                        fontWeight: 900,
+                                        fontSize: "0.56rem",
+                                        letterSpacing: "0.2px",
+                                      }}
+                                    >
+                                      {evt.siglaSala}
+                                    </span>
+                                  )}
+                                  {evt.isConteggioChiuso && (
+                                    <span
+                                      title="X · Conteggio ripartizioni chiuso"
+                                      style={{
+                                        padding: "0 3px",
+                                        borderRadius: "3px",
+                                        background: "#0f172a",
+                                        color: "#f8fafc",
+                                        fontWeight: 900,
+                                        fontSize: "0.56rem",
+                                      }}
+                                    >
+                                      X
+                                    </span>
+                                  )}
                                   {evt.awaitingDeposit && (
                                     <span
-                                      title="Data confermata senza acconto — registra l'acconto nella scheda evento per rimuovere il ?"
+                                      title="Data confermata senza acconto (?)"
                                       style={{
-                                        display: "inline-block",
-                                        background: "rgba(255,255,255,0.95)",
+                                        padding: "0 3px",
+                                        borderRadius: "3px",
+                                        background: "rgba(255,255,255,0.96)",
                                         color: "#9a3412",
                                         fontWeight: 900,
-                                        fontSize: "0.62rem",
-                                        lineHeight: 1.15,
-                                        padding: "0 4px",
-                                        borderRadius: "4px",
-                                        marginRight: "4px",
+                                        fontSize: "0.56rem",
                                       }}
                                     >
                                       ?
                                     </span>
                                   )}
-                                  {evt.clientName}
+                                  {esitoBadge?.shortIcon && (
+                                    <span title={esitoBadge.label} style={{ fontSize: "0.58rem" }}>
+                                      {esitoBadge.shortIcon}
+                                    </span>
+                                  )}
+                                </span>
+                                <span
+                                  style={{
+                                    width: "100%",
+                                    overflowWrap: "anywhere",
+                                    fontSize: isOptDl ? "0.61rem" : "0.65rem",
+                                    fontWeight: 800,
+                                  }}
+                                >
+                                  {pillLabelText}
                                 </span>
                               </button>
                             );
@@ -4283,27 +4866,17 @@ export default function CalendarioClient({
                             rowColor = "#ffffff";
                           }
 
-                          const turnoGlyph =
-                            turnoKey === "cena" ? "🌙 " : turnoKey === "intera_giornata" ? "👑 " : "☀️ ";
-                          const prefix = isInternal
-                            ? "📝 "
-                            : isVisita
-                              ? `${evt.ora && evt.ora !== "Intera giornata" ? evt.ora + " " : "🕒 "}`
-                              : isVP
-                                ? `${isPending ? "⏳ " : turnoGlyph}VP · `
-                                : isGarden
-                                  ? `${turnoGlyph}🌿 `
-                                  : isAmici
-                                    ? `${turnoGlyph}🏷️ `
-                                    : isPending
-                                      ? `${evt.isOptionDeadline ? "⏳ Scad. " : "⏳ "}`
-                                      : turnoGlyph;
+                          const timeRangeStr = formatEventTimeRange(evt);
+                          const isOptDl = Boolean(evt.isOptionDeadline);
+                          const esitoKey = evt.schedaUnica?.esitoVisita;
+                          const esitoBadge = esitoKey && esitoKey !== "da_valutare" ? ESITO_META[esitoKey] : null;
 
                           return (
                             <button
                               key={`mob-evt-${evt.id}`}
                               type="button"
                               data-event-category={eventCat?.key}
+                              data-hall-sigla={evt.siglaSala || undefined}
                               onClick={() => {
                                 setSelectedDayIso(plan.iso);
                                 handleOpenEdit(evt);
@@ -4314,7 +4887,7 @@ export default function CalendarioClient({
                                 alignItems: "center",
                                 justifyContent: "space-between",
                                 gap: "0.45rem",
-                                padding: "0.45rem 0.65rem",
+                                padding: "0.48rem 0.65rem",
                                 borderRadius: "8px",
                                 background: rowBg,
                                 border: rowBorder,
@@ -4327,41 +4900,71 @@ export default function CalendarioClient({
                                 fontFamily: "inherit",
                               }}
                             >
-                              <span style={{ display: "flex", alignItems: "center", gap: "0.4rem", minWidth: 0, flex: 1 }}>
-                                {isVisita && (
-                                  <span
-                                    aria-hidden="true"
-                                    style={{
-                                      width: "8px",
-                                      height: "8px",
-                                      borderRadius: "999px",
-                                      flexShrink: 0,
-                                      background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
-                                      border: "1px solid rgba(255,255,255,0.9)",
-                                    }}
-                                  />
-                                )}
-                                <span style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-                                  {prefix}
+                              <span style={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0, flex: 1 }}>
+                                <span style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap", fontSize: "0.68rem", fontWeight: 800, opacity: 0.94 }}>
+                                  {isVisita && (
+                                    <span
+                                      aria-hidden="true"
+                                      style={{
+                                        width: "8px",
+                                        height: "8px",
+                                        borderRadius: "999px",
+                                        flexShrink: 0,
+                                        background: isVP ? PAGODINA_BG : TDA_CONFIRMED_BG,
+                                        border: "1px solid rgba(255,255,255,0.9)",
+                                      }}
+                                    />
+                                  )}
+                                  {isPending && !evt.awaitingDeposit && <span>⏳</span>}
+                                  {timeRangeStr && <span style={{ fontVariantNumeric: "tabular-nums" }}>{timeRangeStr}</span>}
+                                  {evt.siglaSala && (
+                                    <span
+                                      style={{
+                                        padding: "0 4px",
+                                        borderRadius: "4px",
+                                        background: isPending ? "rgba(107,33,168,0.16)" : "rgba(0,0,0,0.24)",
+                                        color: isPending ? OPTION_LIGHT_TEXT : "#ffffff",
+                                        fontWeight: 900,
+                                        fontSize: "0.64rem",
+                                      }}
+                                    >
+                                      {evt.siglaSala}
+                                    </span>
+                                  )}
+                                  {evt.isConteggioChiuso && (
+                                    <span
+                                      title="X · Conteggio ripartizioni chiuso"
+                                      style={{
+                                        padding: "0 4px",
+                                        borderRadius: "4px",
+                                        background: "#0f172a",
+                                        color: "#f8fafc",
+                                        fontWeight: 900,
+                                        fontSize: "0.64rem",
+                                      }}
+                                    >
+                                      X
+                                    </span>
+                                  )}
                                   {evt.awaitingDeposit && (
                                     <span
                                       title="Conferma senza acconto"
                                       style={{
-                                        display: "inline-block",
-                                        background: "rgba(255,255,255,0.95)",
-                                        color: "#9a3412",
-                                        fontWeight: 900,
-                                        fontSize: "0.7rem",
-                                        lineHeight: 1.15,
                                         padding: "0 5px",
                                         borderRadius: "4px",
-                                        marginRight: "5px",
+                                        background: "rgba(255,255,255,0.96)",
+                                        color: "#9a3412",
+                                        fontWeight: 900,
+                                        fontSize: "0.66rem",
                                       }}
                                     >
                                       ?
                                     </span>
                                   )}
-                                  {evt.clientName}
+                                  {esitoBadge?.shortIcon && <span>{esitoBadge.shortIcon} {esitoBadge.label}</span>}
+                                </span>
+                                <span style={{ minWidth: 0, overflowWrap: "anywhere", fontWeight: 800 }}>
+                                  {isOptDl ? formatOptionDeadlinePreview(evt) : `${isGarden ? "🌿 " : isAmici ? "🏷️ " : ""}${evt.clientName}`}
                                 </span>
                               </span>
                               {eventCat && (
@@ -4479,8 +5082,23 @@ export default function CalendarioClient({
                         fontWeight: 800,
                       }}
                     >
-                      🕒 {v.ora && v.ora !== "Intera giornata" ? v.ora : "Da definire"}
+                      🕒 {formatEventTimeRange(v) || "Da definire"}
                     </span>
+                    {v.schedaUnica?.esitoVisita && v.schedaUnica.esitoVisita !== "da_valutare" && (
+                      <span
+                        style={{
+                          padding: "0.14rem 0.45rem",
+                          borderRadius: "6px",
+                          background: ESITO_META[v.schedaUnica.esitoVisita].bg,
+                          color: ESITO_META[v.schedaUnica.esitoVisita].fg,
+                          border: `1px solid ${ESITO_META[v.schedaUnica.esitoVisita].border}`,
+                          fontSize: "0.68rem",
+                          fontWeight: 800,
+                        }}
+                      >
+                        {ESITO_META[v.schedaUnica.esitoVisita].shortIcon} {ESITO_META[v.schedaUnica.esitoVisita].label}
+                      </span>
+                    )}
                     <span
                       style={{
                         fontSize: "0.72rem",
@@ -5013,52 +5631,12 @@ export default function CalendarioClient({
               </div>
             )}
 
-            {/* Note interne solo quando sono visibili tutte le tipologie */}
-            {activeFilter === "tutti" && filteredDayPlan.internalMemos.length > 0 && (
-              <div
-                style={{
-                  padding: "0.75rem 0.9rem",
-                  borderRadius: "12px",
-                  background: "#f3f4f6",
-                  border: "1px solid #cbd5e1",
-                  display: "flex",
-                  flexDirection: "column",
-                  gap: "0.4rem",
-                }}
-              >
-                <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#475569", textTransform: "uppercase" }}>
-                  📝 Note interne ({filteredDayPlan.internalMemos.length})
-                </span>
-                <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
-                  {filteredDayPlan.internalMemos.map((memo) => (
-                    <button
-                      key={memo.id}
-                      type="button"
-                      onClick={() => handleOpenEdit(memo)}
-                      style={{
-                        background: "#ffffff",
-                        border: "1px solid #e2e8f0",
-                        borderRadius: "8px",
-                        padding: "0.42rem 0.65rem",
-                        fontSize: "0.78rem",
-                        fontWeight: 600,
-                        color: "#334155",
-                        textAlign: "left",
-                        cursor: "pointer",
-                        fontFamily: "inherit",
-                      }}
-                    >
-                      {memo.ora && memo.ora !== "Intera giornata" ? `${memo.ora} · ` : ""}{memo.title}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            {/* Note interne escluse dal calendario condiviso (eventi privati filtrati a monte) */}
           </section>
         );
       })()}
 
-      {/* LEGENDA EVENTI E BORDI CROMATICI SOTTO IL CALENDARIO */}
+      {/* LEGENDA EVENTI, BORDI CROMATICI E SIGLE SOTTO IL CALENDARIO */}
       <section
         aria-label="Legenda Eventi"
         style={{
@@ -5070,15 +5648,15 @@ export default function CalendarioClient({
           boxShadow: "0 6px 20px rgba(0,0,0,0.025)",
           display: "flex",
           flexDirection: "column",
-          gap: "0.7rem",
+          gap: "0.75rem",
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.45rem" }}>
           <h2 style={{ margin: 0, fontSize: "0.96rem", fontFamily: "Georgia, serif", color: "#1e1b18", fontWeight: 700 }}>
-            🎨 Legenda Eventi
+            🎨 Legenda Eventi &amp; Sigle
           </h2>
           <span style={{ fontSize: "0.74rem", color: "#64748b", fontWeight: 600 }}>
-            Lo sfondo distingue la location (La Terra degli Aranci vs Villa Pagodina); il bordo colorato distingue il tipo di evento.
+            Lo sfondo distingue location/stato (Viola = Opzioni); il bordo colorato il tipo di evento; le sigle indicano sala, turno e stato amministrativo.
           </span>
         </div>
 
@@ -5106,10 +5684,56 @@ export default function CalendarioClient({
             </div>
           ))}
         </div>
+
+        <div
+          aria-label="Legenda Sigle e Simboli"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: "0.4rem",
+            paddingTop: "0.65rem",
+            borderTop: "1px solid #f0ece4",
+          }}
+        >
+          {SIGLE_LEGEND_ITEMS.map((item) => (
+            <div
+              key={item.code}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.35rem",
+                fontSize: "0.72rem",
+                fontWeight: 700,
+                color: "#44403c",
+                background: "#faf8f5",
+                border: "1px solid #e7e2d9",
+                borderRadius: "7px",
+                padding: "0.24rem 0.55rem",
+              }}
+            >
+              <span
+                style={{
+                  display: "inline-block",
+                  padding: "0 5px",
+                  borderRadius: "4px",
+                  background: item.bg,
+                  color: item.fg,
+                  border: `1px solid ${item.border}`,
+                  fontWeight: 900,
+                  fontSize: "0.66rem",
+                  letterSpacing: "0.3px",
+                }}
+              >
+                {item.code}
+              </span>
+              <span>{item.desc}</span>
+            </div>
+          ))}
+        </div>
       </section>
 
-      {/* MODALE DETTAGLIO & MODIFICA */}
-      {selectedEvent && editForm && (() => {
+      {/* MODALE SCHEDA UNICA EDITABILE ("DAL CALENDARIO SI FA TUTTO") */}
+      {selectedEvent && editForm && schedaForm && (() => {
         const isReadOnlyGCalEvent = Boolean(selectedEvent.isGCal && !gcalWriteEnabled);
         const gcalEventDeepUrl = buildGoogleCalendarEventUrl({
           gcalId: selectedEvent.gcalId,
@@ -5118,475 +5742,338 @@ export default function CalendarioClient({
           date: selectedEvent.data,
           htmlLink: selectedEvent.gcalHtmlLink,
         });
-        const lockedFieldStyle: CSSProperties = isReadOnlyGCalEvent
-          ? { opacity: 0.78, cursor: "not-allowed", background: "#f5f5f4", borderColor: "#d6d3d1", color: "#57534e" }
-          : {};
+        const cleanDigits = String(schedaForm.telefono || selectedEvent.telefono || "").replace(/\D/g, "");
+        const waDigits = cleanDigits
+          ? cleanDigits.startsWith("39") || cleanDigits.length > 10
+            ? cleanDigits
+            : `39${cleanDigits}`
+          : "";
+        const totalOspitiLive = (schedaForm.adulti || 0) + (schedaForm.bambini || 0);
+        const timeRangeModal = formatEventTimeRange(selectedEvent);
+        const modalHeadline = selectedEvent.isOptionDeadline
+          ? formatOptionDeadlinePreview(selectedEvent)
+          : selectedEvent.title;
 
         return (
-        <div style={{
-          position: "fixed",
-          top: 0,
-          left: 0,
-          width: "100vw",
-          height: "100vh",
-          background: "rgba(0,0,0,0.5)",
-          backdropFilter: "blur(6px)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          zIndex: 1000,
-          padding: "1.5rem"
-        }}>
-          <div style={{
-            background: "#ffffff",
-            width: "100%",
-            maxWidth: "680px",
-            maxHeight: "92vh",
-            overflowY: "auto",
-            borderRadius: "24px",
-            border: "1px solid #e8e2d9",
-            padding: "2rem",
-            boxShadow: "0 20px 50px rgba(0,0,0,0.2)",
-            position: "relative"
-          }}>
-
+        <div
+          onPointerDown={(e) => {
+            modalPressedOutsideRef.current = e.target === e.currentTarget;
+          }}
+          onPointerUp={(e) => {
+            if (modalPressedOutsideRef.current && e.target === e.currentTarget && !schedaSaving) {
+              handleCloseSchedaModal();
+            }
+            modalPressedOutsideRef.current = false;
+          }}
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            width: "100vw",
+            height: "100vh",
+            background: "rgba(24,20,17,0.58)",
+            backdropFilter: "blur(6px)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+            padding: "1rem",
+            overscrollBehavior: "contain",
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tda-cal-modal-title"
+            style={{
+              background: "#ffffff",
+              width: "100%",
+              maxWidth: "760px",
+              maxHeight: "93vh",
+              overflowY: "auto",
+              overscrollBehavior: "contain",
+              borderRadius: "22px",
+              border: "1px solid #e8e2d9",
+              padding: "1.5rem",
+              boxShadow: "0 24px 60px rgba(0,0,0,0.28)",
+              position: "relative",
+            }}
+          >
             <button
               type="button"
-              onClick={() => { setSelectedEvent(null); setEditForm(null); }}
+              aria-label="Chiudi scheda"
+              onClick={handleCloseSchedaModal}
               style={{
                 position: "absolute",
-                top: "1.5rem",
-                right: "1.5rem",
+                top: "1.1rem",
+                right: "1.1rem",
                 background: "#f5f0e8",
-                border: "none",
+                border: "1px solid #e2d7c7",
                 borderRadius: "50%",
                 width: "36px",
                 height: "36px",
                 cursor: "pointer",
                 fontWeight: "bold",
-                fontSize: "1rem"
+                fontSize: "1rem",
+                color: "#1e1b18",
               }}
             >
               ✕
             </button>
 
-            <span style={{ fontSize: "0.75rem", textTransform: "uppercase", letterSpacing: "2px", color: "#e58c2c", fontWeight: 800 }}>
-              {isSegreteria ? "VISTA ACCOGLIENZA · ZERO DATI FINANZIARI" : "GESTIONE DIREZIONALE EVENTO & APPUNTAMENTO"}
+            <span style={{ fontSize: "0.7rem", textTransform: "uppercase", letterSpacing: "1.8px", color: "#c2410c", fontWeight: 800 }}>
+              {isSegreteria ? "SCHEDA UNICA ACCOGLIENZA · ZERO DATI FINANZIARI" : "SCHEDA UNICA CALENDARIO · GESTIONE DIRETTA"}
             </span>
-            <h2 style={{ margin: "0.3rem 0 1rem 0", color: "#1e1b18", fontSize: "1.6rem", fontFamily: "Georgia, serif" }}>
-              {selectedEvent.title}
+            <h2
+              id="tda-cal-modal-title"
+              style={{ margin: "0.25rem 2.6rem 0.65rem 0", color: "#1e1b18", fontSize: "1.45rem", fontFamily: "Georgia, serif", lineHeight: 1.25 }}
+            >
+              {modalHeadline}
             </h2>
 
-            {/* Blocco Evento Amici: slot occupato senza contratto formale */}
-            {!isSegreteria && selectedEvent.isAmici && (
+            {/* BADGE RIEPILOGO IMMEDIATEZZA (ORARIO INIZIO-FINE, SIGLA, X, ?) */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginBottom: "0.95rem" }}>
+              <span style={{ padding: "0.24rem 0.62rem", borderRadius: "999px", background: "#f5f0e8", border: "1px solid #e2d7c7", fontSize: "0.76rem", fontWeight: 800, color: "#1e1b18" }}>
+                📅 {formatDateOnly(selectedEvent.data)}
+              </span>
+              <span style={{ padding: "0.24rem 0.62rem", borderRadius: "999px", background: "#f8fafc", border: "1px solid #cbd5e1", fontSize: "0.76rem", fontWeight: 800, color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                🕒 {timeRangeModal || "Intera giornata"}
+              </span>
+              {selectedEvent.siglaSala && (
+                <span style={{ padding: "0.24rem 0.62rem", borderRadius: "999px", background: "#1e1b18", color: "#ffffff", fontSize: "0.74rem", fontWeight: 900, letterSpacing: "0.3px" }}>
+                  {selectedEvent.siglaSala} · {selectedEvent.salaFullLabel || selectedEvent.sala}
+                </span>
+              )}
+              {selectedEvent.isConteggioChiuso && (
+                <span style={{ padding: "0.24rem 0.62rem", borderRadius: "999px", background: "#0f172a", color: "#f8fafc", fontSize: "0.74rem", fontWeight: 800 }}>
+                  X · Conteggio ripartizioni chiuso
+                </span>
+              )}
+              {selectedEvent.awaitingDeposit && (
+                <span style={{ padding: "0.24rem 0.62rem", borderRadius: "999px", background: "#fff7ed", color: "#9a3412", border: "1.5px solid #e58c2c", fontSize: "0.74rem", fontWeight: 800 }}>
+                  ? · Conferma senza acconto
+                </span>
+              )}
+              {selectedEvent.isOptionDeadline && selectedEvent.optionTargetDate && (
+                <span style={{ padding: "0.24rem 0.62rem", borderRadius: "999px", background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px solid ${OPTION_LIGHT_BORDER}`, fontSize: "0.74rem", fontWeight: 800 }}>
+                  ⏳ Data evento: {formatDateOnly(selectedEvent.optionTargetDate)}
+                </span>
+              )}
+            </div>
+
+            {/* BARRA CONTATTI INTERATTIVA 1-TAP + LINK STORICO CRM */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", marginBottom: "1rem", paddingBottom: "0.85rem", borderBottom: "1px solid #f0ece4" }}>
+              {cleanDigits && (
+                <a
+                  href={`tel:${cleanDigits}`}
+                  style={{ padding: "0.42rem 0.78rem", borderRadius: "9px", background: "#fff7ed", border: "1px solid #fed7aa", color: "#9a3412", fontSize: "0.8rem", fontWeight: 800, textDecoration: "none" }}
+                >
+                  📞 {schedaForm.telefono || selectedEvent.telefono}
+                </a>
+              )}
+              {(selectedEvent.telefoniSecondari || []).map((tel) => (
+                <a
+                  key={tel}
+                  href={`tel:${tel.replace(/\D/g, "")}`}
+                  style={{ padding: "0.42rem 0.72rem", borderRadius: "9px", background: "#fefce8", border: "1px solid #fde047", color: "#854d0e", fontSize: "0.78rem", fontWeight: 700, textDecoration: "none" }}
+                >
+                  📞 Alt: {tel}
+                </a>
+              ))}
+              {waDigits && (
+                <a
+                  href={`https://wa.me/${waDigits}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ padding: "0.42rem 0.78rem", borderRadius: "9px", background: "#f0fdf4", border: "1px solid #bbf7d0", color: "#166534", fontSize: "0.8rem", fontWeight: 800, textDecoration: "none" }}
+                >
+                  💬 WhatsApp
+                </a>
+              )}
+              {(schedaForm.email || selectedEvent.email) && (
+                <a
+                  href={`mailto:${schedaForm.email || selectedEvent.email}`}
+                  style={{ padding: "0.42rem 0.78rem", borderRadius: "9px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "0.8rem", fontWeight: 800, textDecoration: "none" }}
+                >
+                  ✉️ {schedaForm.email || selectedEvent.email}
+                </a>
+              )}
+              {!isSegreteria && selectedEvent.clientId && (
+                <Link
+                  href={`/admin/clienti/${selectedEvent.clientId}`}
+                  style={{ padding: "0.42rem 0.78rem", borderRadius: "9px", background: "#ffffff", border: "1px solid #d6d3d1", color: "#1e1b18", fontSize: "0.78rem", fontWeight: 800, textDecoration: "none" }}
+                >
+                  👤 Storico CRM ({formatClientCode(selectedEvent.clientId)})
+                </Link>
+              )}
+              {!isSegreteria && isReadOnlyGCalEvent && (
+                <a
+                  href={gcalEventDeepUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleOpenGoogleCalendar(
+                      gcalEventDeepUrl,
+                      "📅 Evento aperto su Google Calendar: sposta orario/data direttamente lì."
+                    );
+                  }}
+                  style={{ padding: "0.42rem 0.78rem", borderRadius: "9px", background: "#eff6ff", border: "1px solid #93c5fd", color: "#1e3a8a", fontSize: "0.78rem", fontWeight: 800, textDecoration: "none" }}
+                >
+                  📅 Apri su GCal
+                </a>
+              )}
+            </div>
+
+            {/* SALTO DOPPIA DATA OPZIONE (se presente) */}
+            {selectedEvent.isGCal && (selectedEvent.isOptionDeadline || selectedEvent.isPending) && !selectedEvent.awaitingDeposit && (
               <div
                 style={{
-                  background: "#eef2ff",
-                  border: "1.5px solid #6366f1",
-                  borderRadius: "14px",
-                  padding: "1rem 1.1rem",
-                  marginBottom: "1.4rem",
+                  marginBottom: "0.9rem",
+                  padding: "0.62rem 0.85rem",
+                  borderRadius: "10px",
+                  background: OPTION_LIGHT_BG,
+                  border: `1.5px solid ${OPTION_LIGHT_BORDER}`,
+                  color: OPTION_LIGHT_TEXT,
+                  fontSize: "0.82rem",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.5rem",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.5rem", flexWrap: "wrap" }}>
-                  <AmiciPill />
-                  <span style={{ fontWeight: 800, color: "#4338ca" }}>Evento Amici</span>
-                </div>
-                <div style={{ fontSize: "0.9rem", color: "#2c2a27", lineHeight: 1.6, marginBottom: "0.75rem" }}>
-                  🏷️ Evento Amici (Occupazione slot con Preventivo-Promemoria, no contratto formale)
-                </div>
-                <a
-                  href="/admin/preventivi/nuovo"
-                  style={{
-                    display: "inline-block",
-                    padding: "0.7rem 1.1rem",
-                    borderRadius: "12px",
-                    border: "none",
-                    background: "linear-gradient(135deg, #6366f1 0%, #4338ca 100%)",
-                    color: "#ffffff",
-                    fontFamily: "inherit",
-                    fontSize: "0.9rem",
-                    fontWeight: 800,
-                    textDecoration: "none",
-                    boxShadow: "0 6px 16px rgba(99,102,241,0.28)",
-                  }}
-                >
-                  🧾 Genera Preventivo-Promemoria
-                </a>
-              </div>
-            )}
-
-            {/* Blocco Evento Google Calendar Ibrido */}
-            {selectedEvent.isGCal && (
-              <div style={{
-                background: selectedEvent.location === "villa_pagodina" ? PAGODINA_SOFT_BG : "#fff7ed",
-                border: selectedEvent.location === "villa_pagodina" ? `1.5px solid ${PAGODINA_BORDER}` : `1.5px dashed ${TDA_CONFIRMED_BORDER}`,
-                borderRadius: "14px",
-                padding: "1rem 1.1rem",
-                marginBottom: "1.4rem"
-              }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem", flexWrap: "wrap", gap: "0.4rem" }}>
-                  <span style={{ fontWeight: 800, color: selectedEvent.location === "villa_pagodina" ? PAGODINA_SOFT_TEXT : TDA_SOFT_TEXT }}>
-                    {selectedEvent.location === "villa_pagodina" ? "🏡 VILLA PAGODINA (GCal)" : "📅 SINCRONIZZATO DA GOOGLE CALENDAR"}
-                  </span>
-                  {selectedEvent.awaitingDeposit && (
-                    <span
-                      style={{
-                        background: "#fff",
-                        color: "#9a3412",
-                        border: "1.5px solid #e58c2c",
-                        padding: "2px 9px",
-                        borderRadius: "8px",
-                        fontSize: "0.75rem",
-                        fontWeight: 800,
-                      }}
-                    >
-                      ❓ Conferma senza acconto (?)
-                    </span>
-                  )}
-                  {(selectedEvent.isOptionDeadline || selectedEvent.isPending) && !selectedEvent.awaitingDeposit && (
-                    <span style={{ background: OPTION_LIGHT_BG, color: OPTION_LIGHT_TEXT, border: `1px solid ${OPTION_LIGHT_BORDER}`, padding: "2px 9px", borderRadius: "8px", fontSize: "0.75rem", fontWeight: 800 }}>
-                      {selectedEvent.isOptionDeadline ? "⏳ Scadenza Opzione" : "⏳ Opzione 7gg Attiva"}
-                    </span>
-                  )}
-                </div>
-                {selectedEvent.isGCal && (selectedEvent.isOptionDeadline || selectedEvent.isPending) && !selectedEvent.awaitingDeposit && (
-                  <div
-                    style={{
-                      marginBottom: "0.75rem",
-                      padding: "0.65rem 0.85rem",
-                      borderRadius: "10px",
-                      background: OPTION_LIGHT_BG,
-                      border: `1.5px solid ${OPTION_LIGHT_BORDER}`,
-                      color: OPTION_LIGHT_TEXT,
-                      fontSize: "0.82rem",
-                      display: "flex",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "0.5rem",
-                    }}
-                  >
-                    {selectedEvent.isOptionDeadline && selectedEvent.optionTargetDate ? (
-                      <>
-                        <span>
-                          <strong>⏳ Doppia Data Opzione Collegata:</strong> data evento opzionata{" "}
-                          <strong>{formatDateOnly(selectedEvent.optionTargetDate)}</strong>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = selectedEvent.optionTargetDate!;
-                            const [y, m] = target.split("-").map(Number);
-                            if (y && m) setCurrentMonth(new Date(y, m - 1, 1));
-                            setSelectedDayIso(target);
-                            setSelectedEvent(null);
-                            setEditForm(null);
-                          }}
-                          style={{
-                            padding: "0.38rem 0.78rem",
-                            borderRadius: "8px",
-                            border: "none",
-                            background: OPTION_LIGHT_BORDER,
-                            color: "#ffffff",
-                            fontSize: "0.76rem",
-                            fontWeight: 800,
-                            cursor: "pointer",
-                            whiteSpace: "nowrap",
-                            fontFamily: "inherit",
-                          }}
-                        >
-                          📅 Vai alla data evento →
-                        </button>
-                      </>
-                    ) : !selectedEvent.isOptionDeadline && selectedEvent.scadenza ? (
-                      <>
-                        <span>
-                          <strong>⏳ Doppia Data Opzione Collegata:</strong> scadenza fissata al{" "}
-                          <strong>{formatDateOnly(selectedEvent.scadenza)}</strong>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = selectedEvent.scadenza!;
-                            const [y, m] = target.split("-").map(Number);
-                            if (y && m) setCurrentMonth(new Date(y, m - 1, 1));
-                            setSelectedDayIso(target);
-                            setSelectedEvent(null);
-                            setEditForm(null);
-                          }}
-                          style={{
-                            padding: "0.38rem 0.78rem",
-                            borderRadius: "8px",
-                            border: "none",
-                            background: OPTION_LIGHT_BORDER,
-                            color: "#ffffff",
-                            fontSize: "0.76rem",
-                            fontWeight: 800,
-                            cursor: "pointer",
-                            whiteSpace: "nowrap",
-                            fontFamily: "inherit",
-                          }}
-                        >
-                          ⏳ Vai alla scadenza →
-                        </button>
-                      </>
-                    ) : (
-                      <span>
-                        <strong>⏳ Opzione 7gg gestita da Google Calendar:</strong> nessuna data evento collegata riconosciuta nel titolo.
-                      </span>
-                    )}
-                  </div>
-                )}
-                {selectedEvent.awaitingDeposit && (
-                  <div
-                    style={{
-                      marginBottom: "0.75rem",
-                      padding: "0.65rem 0.85rem",
-                      borderRadius: "10px",
-                      background: "#ffffff",
-                      border: "1px solid #fed7aa",
-                      fontSize: "0.8rem",
-                      color: "#7c2d12",
-                      display: "flex",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "0.5rem",
-                    }}
-                  >
+                {selectedEvent.isOptionDeadline && selectedEvent.optionTargetDate ? (
+                  <>
                     <span>
-                      <strong>Data certa senza acconto registrato:</strong> appena registri l&apos;acconto nella scheda evento il <strong>?</strong> scompare automaticamente.
+                      <strong>⏳ Doppia Data Opzione:</strong> evento opzionato il{" "}
+                      <strong>{formatDateOnly(selectedEvent.optionTargetDate)}</strong>
                     </span>
-                    {!isSegreteria && selectedEvent.quoteId && (
-                      <Link
-                        href={`/admin/eventi/${selectedEvent.quoteId}?tab=cassa`}
-                        style={{
-                          padding: "0.4rem 0.75rem",
-                          borderRadius: "8px",
-                          background: "#e58c2c",
-                          color: "#ffffff",
-                          fontSize: "0.76rem",
-                          fontWeight: 800,
-                          textDecoration: "none",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        💶 Registra Acconto →
-                      </Link>
-                    )}
-                  </div>
-                )}
-
-                {!isSegreteria && isReadOnlyGCalEvent && (
-                  <div
-                    style={{
-                      marginBottom: "0.85rem",
-                      padding: "0.75rem 0.9rem",
-                      borderRadius: "10px",
-                      background: "#ffffff",
-                      border: "1.5px solid #93c5fd",
-                      display: "flex",
-                      flexWrap: "wrap",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: "0.65rem",
-                    }}
-                  >
-                    <div style={{ flex: "1 1 250px", fontSize: "0.8rem", color: "#1e3a8a", lineHeight: 1.45 }}>
-                      🔒 <strong>Fonte Unica Google Calendar (Sola Lettura):</strong> per modificare data, orario, sala o annullare questo evento agisci direttamente su Google Calendar. Al rientro il gestionale si riallinea in automatico.
-                    </div>
-                    <a
-                      href={gcalEventDeepUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleOpenGoogleCalendar(
-                          gcalEventDeepUrl,
-                          "📅 Evento aperto su Google Calendar: dopo aver salvato lì, rientra qui per sincronizzare."
-                        );
-                      }}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "0.4rem",
-                        padding: "0.55rem 0.95rem",
-                        borderRadius: "9px",
-                        background: "linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)",
-                        color: "#ffffff",
-                        fontSize: "0.8rem",
-                        fontWeight: 800,
-                        textDecoration: "none",
-                        whiteSpace: "nowrap",
-                        boxShadow: "0 4px 12px rgba(37,99,235,0.22)",
-                      }}
-                    >
-                      📅 Apri Evento su Google Calendar
-                    </a>
-                  </div>
-                )}
-
-                <div style={{ fontSize: "0.88rem", color: "#2c2a27", lineHeight: 1.5, marginBottom: "0.8rem" }}>
-                  <div><strong>Cliente:</strong> {selectedEvent.clientName}</div>
-                  {selectedEvent.sottoTipo && (
-                    <div><strong>Tipologia:</strong> {selectedEvent.sottoTipo}</div>
-                  )}
-                  {selectedEvent.telefono && (
-                    <div><strong>Telefono:</strong> <a href={`tel:${selectedEvent.telefono}`} style={{ color: "#ea580c" }}>{selectedEvent.telefono}</a></div>
-                  )}
-                  {(selectedEvent.telefoniSecondari || []).length > 0 && (
-                    <div>
-                      <strong>Telefoni alt.:</strong>{" "}
-                      {(selectedEvent.telefoniSecondari || []).map((tel, idx) => (
-                        <React.Fragment key={tel}>
-                          {idx > 0 ? " · " : ""}
-                          <a href={`tel:${tel}`} style={{ color: "#b45309", fontWeight: 700 }}>📞 Alt: {tel}</a>
-                        </React.Fragment>
-                      ))}
-                    </div>
-                  )}
-                  {selectedEvent.email && (
-                    <div><strong>Email:</strong> <a href={`mailto:${selectedEvent.email}`} style={{ color: "#2563eb" }}>{selectedEvent.email}</a></div>
-                  )}
-                  {selectedEvent.gcalRawSummary && (
-                    <div style={{ marginTop: "4px", fontSize: "0.78rem", color: "#78716c" }}>
-                      <strong>Titolo originale GCal:</strong> {selectedEvent.gcalRawSummary}
-                    </div>
-                  )}
-                  {selectedEvent.note && (
-                    <div style={{ marginTop: "4px", fontStyle: "italic", color: "#57534e" }}>
-                      &ldquo;{selectedEvent.note}&rdquo;
-                    </div>
-                  )}
-                  {!isSegreteria && (selectedEvent.clientId || selectedEvent.quoteId) && !selectedEvent.isInternalMemo && (
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", marginTop: "0.65rem" }}>
-                      {selectedEvent.clientId && (
-                        <Link
-                          href={`/admin/clienti/${selectedEvent.clientId}`}
-                          style={{
-                            padding: "0.42rem 0.78rem",
-                            borderRadius: "8px",
-                            background: "#fff",
-                            border: "1px solid #fed7aa",
-                            color: "#9a3412",
-                            fontSize: "0.78rem",
-                            fontWeight: 700,
-                            textDecoration: "none",
-                          }}
-                        >
-                          👤 Scheda Cliente ({formatClientCode(selectedEvent.clientId)})
-                        </Link>
-                      )}
-                      {selectedEvent.quoteId && (
-                        <Link
-                          href={`/admin/eventi/${selectedEvent.quoteId}`}
-                          style={{
-                            padding: "0.42rem 0.78rem",
-                            borderRadius: "8px",
-                            background: "#1e1b18",
-                            color: "#f6c177",
-                            fontSize: "0.78rem",
-                            fontWeight: 700,
-                            textDecoration: "none",
-                          }}
-                        >
-                          💍 Dettaglio Evento ({formatEventCode(selectedEvent.quoteId, selectedEvent.contractCode)})
-                        </Link>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {!isSegreteria && (selectedEvent.hasIncompleteData ? (
-                  <div style={{ background: "#fff", border: "1px solid #fed7aa", borderRadius: "10px", padding: "0.75rem", marginTop: "0.5rem" }}>
-                    <div style={{ fontSize: "0.82rem", color: "#c2410c", fontWeight: 700, marginBottom: "0.4rem" }}>
-                      ⚠️ Dati anagrafici CRM incompleti
-                    </div>
-                    <p style={{ margin: "0 0 0.6rem 0", fontSize: "0.8rem", color: "#78716c" }}>
-                      L&apos;evento blocca la data a calendario, ma non è ancora associato a una scheda cliente completa nel CRM.
-                    </p>
                     <button
                       type="button"
-                      onClick={() => handleOpenAssociateModal(selectedEvent)}
+                      onClick={() => {
+                        const target = selectedEvent.optionTargetDate!;
+                        const [y, m] = target.split("-").map(Number);
+                        if (y && m) setCurrentMonth(new Date(y, m - 1, 1));
+                        setSelectedDayIso(target);
+                        handleCloseSchedaModal();
+                      }}
                       style={{
-                        padding: "0.6rem 1rem",
-                        borderRadius: "10px",
+                        padding: "0.38rem 0.78rem",
+                        borderRadius: "8px",
                         border: "none",
-                        background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)",
-                        color: "#fff",
-                        fontWeight: 700,
-                        fontSize: "0.85rem",
+                        background: OPTION_LIGHT_BORDER,
+                        color: "#ffffff",
+                        fontSize: "0.76rem",
+                        fontWeight: 800,
                         cursor: "pointer",
+                        whiteSpace: "nowrap",
+                        fontFamily: "inherit",
                       }}
                     >
-                      ⚡ Associa / Crea Scheda Cliente CRM
+                      📅 Vai alla data evento →
                     </button>
-                  </div>
+                  </>
+                ) : !selectedEvent.isOptionDeadline && selectedEvent.scadenza ? (
+                  <>
+                    <span>
+                      <strong>⏳ Doppia Data Opzione:</strong> scadenza il{" "}
+                      <strong>{formatDateOnly(selectedEvent.scadenza)}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = selectedEvent.scadenza!;
+                        const [y, m] = target.split("-").map(Number);
+                        if (y && m) setCurrentMonth(new Date(y, m - 1, 1));
+                        setSelectedDayIso(target);
+                        handleCloseSchedaModal();
+                      }}
+                      style={{
+                        padding: "0.38rem 0.78rem",
+                        borderRadius: "8px",
+                        border: "none",
+                        background: OPTION_LIGHT_BORDER,
+                        color: "#ffffff",
+                        fontSize: "0.76rem",
+                        fontWeight: 800,
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      ⏳ Vai alla scadenza →
+                    </button>
+                  </>
                 ) : (
-                  <div style={{ fontSize: "0.82rem", color: "#166534", fontWeight: 700 }}>
-                    ✓ Scheda cliente CRM associata e validata.
-                  </div>
-                ))}
+                  <span>
+                    <strong>⏳ Opzione 7gg:</strong> nessuna data evento collegata riconosciuta nel titolo.
+                  </span>
+                )}
               </div>
             )}
 
-            {/* Blocco opzione veloce 7gg da calendario: conversione in contratto con 1 click (solo Admin) */}
-            {!isSegreteria && selectedEvent.isQuickOption && (
-              <div style={{
-                background: "#fffbeb",
-                border: `1.5px solid ${COLOR_PENDING}`,
-                borderRadius: "14px",
-                padding: "1rem 1.1rem",
-                marginBottom: "1.4rem"
-              }}>
-                <div style={{ fontWeight: 800, color: "#b45f0c", marginBottom: "0.5rem" }}>
-                  {optionStatusLabel(selectedEvent)}
-                </div>
-                <div style={{ fontSize: "0.9rem", color: "#2c2a27", lineHeight: 1.6, marginBottom: "0.75rem" }}>
-                  <div>
-                    <strong>{selectedEvent.clientName}</strong>
-                    {selectedEvent.telefono && (
-                      <> · <a href={`tel:${selectedEvent.telefono}`} style={{ color: "#b45f0c", fontWeight: 700, textDecoration: "none" }}>📞 {selectedEvent.telefono}</a></>
-                    )}
-                    {(selectedEvent.telefoniSecondari || []).map((tel) => (
-                      <React.Fragment key={tel}>
-                        {" · "}
-                        <a href={`tel:${tel}`} style={{ color: "#b45f0c", fontWeight: 700, textDecoration: "none" }}>📞 Alt: {tel}</a>
-                      </React.Fragment>
-                    ))}
-                    {selectedEvent.email && <> · ✉️ {selectedEvent.email}</>}
-                  </div>
-                  <div>
-                    📅 {formatDateOnly(selectedEvent.data)} · {selectedEvent.turno === "cena" ? "🌙 Cena" : "☀️ Pranzo"} ·{" "}
-                    {selectedEvent.formulaOpzione ? OPTION_FORMULA_LABEL[selectedEvent.formulaOpzione] : "Formula da definire"}
-                  </div>
-                  <div>
-                    {selectedEvent.scadenza && (
-                      <>Data scadenza opzione: <strong>{formatDateOnly(selectedEvent.scadenza)}</strong> · </>
-                    )}
-                    {selectedEvent.scaduta
-                      ? <strong style={{ color: "#b91c1c" }}>SCADUTA</strong>
-                      : <>Mancano <strong>{selectedEvent.giorniRimanenti ?? 0} giorni</strong></>}
-                  </div>
-                  <div style={{ fontSize: "0.8rem", color: "#78716c" }}>
-                    Se arriva un&apos;altra richiesta per questa data, il cliente ha 24 ore di prelazione per confermare.
-                  </div>
-                </div>
+            {/* BLOCCO CONFERMA SENZA ACCONTO (?) */}
+            {selectedEvent.awaitingDeposit && (
+              <div
+                style={{
+                  marginBottom: "0.9rem",
+                  padding: "0.62rem 0.85rem",
+                  borderRadius: "10px",
+                  background: "#fff7ed",
+                  border: "1px solid #fed7aa",
+                  fontSize: "0.8rem",
+                  color: "#7c2d12",
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.5rem",
+                }}
+              >
+                <span>
+                  <strong>Data confermata senza acconto (?):</strong> registrando l&apos;acconto in Cassa il <strong>?</strong> scompare automaticamente.
+                </span>
+                {!isSegreteria && selectedEvent.quoteId && (
+                  <Link
+                    href={`/admin/eventi/${selectedEvent.quoteId}?tab=cassa`}
+                    style={{
+                      padding: "0.38rem 0.72rem",
+                      borderRadius: "8px",
+                      background: "#e58c2c",
+                      color: "#ffffff",
+                      fontSize: "0.76rem",
+                      fontWeight: 800,
+                      textDecoration: "none",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    💶 Registra Acconto →
+                  </Link>
+                )}
+              </div>
+            )}
 
-                <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap", alignItems: "center" }}>
+            {/* BLOCCO OPZIONE RAPIDA 7GG ESISTENTE (proroga/rilascio/contratto — solo Admin) */}
+            {!isSegreteria && selectedEvent.isQuickOption && (
+              <div style={{ background: "#fffbeb", border: `1.5px solid ${COLOR_PENDING}`, borderRadius: "14px", padding: "0.85rem 1rem", marginBottom: "1rem" }}>
+                <div style={{ fontWeight: 800, color: "#b45f0c", marginBottom: "0.4rem", fontSize: "0.88rem" }}>
+                  {optionStatusLabel(selectedEvent)}
+                  {selectedEvent.scadenza ? ` · Scade il ${formatDateOnly(selectedEvent.scadenza)}` : ""}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
                   <button
                     type="button"
                     onClick={() => router.push(buildContractFromOptionHref(selectedEvent))}
-                    style={{ padding: "0.7rem 1.1rem", borderRadius: "12px", border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff", fontFamily: "inherit", fontSize: "0.92rem", fontWeight: 800, cursor: "pointer", boxShadow: "0 6px 16px rgba(229,140,44,0.3)" }}
+                    style={{ padding: "0.52rem 0.9rem", borderRadius: "10px", border: "none", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", color: "#ffffff", fontFamily: "inherit", fontSize: "0.82rem", fontWeight: 800, cursor: "pointer" }}
                   >
-                    ⚡ Emetti Contratto da questa Opzione
+                    ⚡ Emetti Contratto da Opzione
                   </button>
                   <button
                     type="button"
                     disabled={optExtending}
                     onClick={() => handleExtendQuickOption(selectedEvent, { addDays: 7 })}
-                    style={{ padding: "0.7rem 0.95rem", borderRadius: "12px", border: "1px solid #d8b4fe", background: "#f3e8ff", color: "#6b21a8", fontFamily: "inherit", fontSize: "0.88rem", fontWeight: 800, cursor: optExtending ? "wait" : "pointer" }}
+                    style={{ padding: "0.52rem 0.85rem", borderRadius: "10px", border: "1px solid #d8b4fe", background: "#f3e8ff", color: "#6b21a8", fontFamily: "inherit", fontSize: "0.82rem", fontWeight: 800, cursor: optExtending ? "wait" : "pointer" }}
                   >
                     ⏳ Proroga +7gg
                   </button>
@@ -5594,33 +6081,32 @@ export default function CalendarioClient({
                     type="button"
                     disabled={optExtending}
                     onClick={() => handleExtendQuickOption(selectedEvent, { addDays: 15 })}
-                    style={{ padding: "0.7rem 0.85rem", borderRadius: "12px", border: "1px solid #e9d5ff", background: "#ffffff", color: "#6b21a8", fontFamily: "inherit", fontSize: "0.84rem", fontWeight: 700, cursor: optExtending ? "wait" : "pointer" }}
+                    style={{ padding: "0.52rem 0.72rem", borderRadius: "10px", border: "1px solid #e9d5ff", background: "#ffffff", color: "#6b21a8", fontFamily: "inherit", fontSize: "0.8rem", fontWeight: 700, cursor: optExtending ? "wait" : "pointer" }}
                   >
                     +15gg
                   </button>
                   <button
                     type="button"
                     onClick={() => handleReleaseQuickOption(selectedEvent)}
-                    style={{ padding: "0.7rem 1rem", borderRadius: "12px", border: "1px solid #fecaca", background: "#ffffff", color: "#b91c1c", fontFamily: "inherit", fontSize: "0.88rem", fontWeight: 700, cursor: "pointer" }}
+                    style={{ padding: "0.52rem 0.82rem", borderRadius: "10px", border: "1px solid #fecaca", background: "#ffffff", color: "#b91c1c", fontFamily: "inherit", fontSize: "0.8rem", fontWeight: 700, cursor: "pointer" }}
                   >
                     🗑️ Rilascia Opzione
                   </button>
                 </div>
-
-                <div style={{ marginTop: "0.75rem", display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
-                  <span style={{ fontSize: "0.78rem", color: "#78716c", fontWeight: 700 }}>Oppure imposta scadenza esatta:</span>
+                <div style={{ marginTop: "0.55rem", display: "flex", gap: "0.45rem", alignItems: "center", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "0.74rem", color: "#78716c", fontWeight: 700 }}>Scadenza esatta:</span>
                   <input
                     type="date"
                     value={optCustomExpiry}
                     onChange={(e) => setOptCustomExpiry(e.target.value)}
-                    style={{ padding: "0.35rem 0.55rem", borderRadius: "8px", border: "1px solid #d6d3d1", fontSize: "0.82rem", background: "#fff" }}
+                    style={{ padding: "0.3rem 0.5rem", borderRadius: "8px", border: "1px solid #d6d3d1", fontSize: "0.8rem", background: "#fff" }}
                   />
                   {optCustomExpiry && (
                     <button
                       type="button"
                       disabled={optExtending}
                       onClick={() => handleExtendQuickOption(selectedEvent, { newExpiryIso: optCustomExpiry })}
-                      style={{ padding: "0.35rem 0.7rem", borderRadius: "8px", border: "1px solid #6b21a8", background: "#6b21a8", color: "#fff", fontSize: "0.8rem", fontWeight: 700, cursor: "pointer" }}
+                      style={{ padding: "0.3rem 0.65rem", borderRadius: "8px", border: "1px solid #6b21a8", background: "#6b21a8", color: "#fff", fontSize: "0.78rem", fontWeight: 700, cursor: "pointer" }}
                     >
                       Applica
                     </button>
@@ -5629,34 +6115,33 @@ export default function CalendarioClient({
               </div>
             )}
 
-            {/* Blocco ciclo di vita: opzione pending con azioni rapide (solo Admin) */}
-            {!isSegreteria && selectedEvent.isPending && !selectedEvent.isQuickOption && !selectedEvent.isGCal && (
-              <div style={{
-                background: "#fff7ed",
-                border: `1px solid ${COLOR_PENDING}`,
-                borderRadius: "14px",
-                padding: "1rem 1.1rem",
-                marginBottom: "1.4rem"
-              }}>
-                <div style={{ fontWeight: 800, color: "#b45f0c", marginBottom: "0.5rem" }}>
-                  🟡 OPZIONE 7GG (Pending){selectedEvent.preventivo ? ` · Preventivo ${selectedEvent.preventivo}` : ""}
+            {/* BLOCCO AMICI (solo Admin) */}
+            {!isSegreteria && selectedEvent.isAmici && (
+              <div style={{ background: "#eef2ff", border: "1.5px solid #6366f1", borderRadius: "12px", padding: "0.75rem 0.95rem", marginBottom: "0.95rem", display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                <div style={{ fontSize: "0.82rem", color: "#312e81", fontWeight: 700 }}>
+                  <AmiciPill /> Evento Amici (preventivo-promemoria, no contratto formale)
                 </div>
-                <div style={{ fontSize: "0.9rem", color: "#2c2a27", marginBottom: "0.75rem" }}>
-                  {selectedEvent.scadenza && (
-                    <>Scadenza opzione (7gg): <strong>{formatDateOnly(selectedEvent.scadenza)}</strong> · </>
-                  )}
-                  {typeof selectedEvent.giorniRimanenti === "number" && (
-                    selectedEvent.scaduta
-                      ? <strong style={{ color: "#b91c1c" }}>OPZIONE SCADUTA</strong>
-                      : <>Mancano <strong>{selectedEvent.giorniRimanenti} giorni</strong> alla scadenza</>
-                  )}
-                </div>
+                <a
+                  href="/admin/preventivi/nuovo"
+                  style={{ padding: "0.45rem 0.85rem", borderRadius: "9px", background: "#4338ca", color: "#ffffff", fontSize: "0.78rem", fontWeight: 800, textDecoration: "none" }}
+                >
+                  🧾 Preventivo-Promemoria
+                </a>
+              </div>
+            )}
 
-                <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
+            {/* BLOCCO OPZIONE PENDING ESISTENTE (copia link contratto — solo Admin) */}
+            {!isSegreteria && selectedEvent.isPending && !selectedEvent.isQuickOption && !selectedEvent.isGCal && (
+              <div style={{ background: "#f3e8ff", border: `1px solid ${OPTION_LIGHT_BORDER}`, borderRadius: "12px", padding: "0.78rem 0.95rem", marginBottom: "0.95rem" }}>
+                <div style={{ fontWeight: 800, color: OPTION_LIGHT_TEXT, fontSize: "0.84rem", marginBottom: "0.45rem" }}>
+                  ⏳ OPZIONE 7GG{selectedEvent.preventivo ? ` · Preventivo ${selectedEvent.preventivo}` : ""}
+                  {selectedEvent.scadenza ? ` · Scade ${formatDateOnly(selectedEvent.scadenza)}` : ""}
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
                   <button
                     type="button"
                     onClick={() => handleCopyLink(selectedEvent)}
-                    style={{ padding: "0.55rem 0.95rem", borderRadius: "10px", border: "1px solid #e0ddd9", background: copiedId === selectedEvent.id ? "#f0fdf4" : "#ffffff", color: copiedId === selectedEvent.id ? "#15803d" : "#1e1b18", fontFamily: "inherit", fontSize: "0.88rem", fontWeight: 600, cursor: "pointer" }}
+                    style={{ padding: "0.45rem 0.82rem", borderRadius: "9px", border: "1px solid #d8b4fe", background: copiedId === selectedEvent.id ? "#f0fdf4" : "#ffffff", color: copiedId === selectedEvent.id ? "#15803d" : "#1e1b18", fontFamily: "inherit", fontSize: "0.8rem", fontWeight: 700, cursor: "pointer" }}
                   >
                     {copiedId === selectedEvent.id ? "Copiato! ✓" : "📋 Copia Link Contratto"}
                   </button>
@@ -5664,7 +6149,7 @@ export default function CalendarioClient({
                     href={`https://wa.me/?text=${encodeURIComponent(selectedEvent.whatsappText || "")}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    style={{ padding: "0.55rem 0.95rem", borderRadius: "10px", border: "1px solid #e0ddd9", background: "#ffffff", color: "#1e1b18", fontSize: "0.88rem", fontWeight: 600, textDecoration: "none" }}
+                    style={{ padding: "0.45rem 0.82rem", borderRadius: "9px", border: "1px solid #d8b4fe", background: "#ffffff", color: "#1e1b18", fontSize: "0.8rem", fontWeight: 700, textDecoration: "none" }}
                   >
                     💬 Invia WhatsApp
                   </a>
@@ -5672,275 +6157,561 @@ export default function CalendarioClient({
                     href={selectedEvent.contractUrl || selectedEvent.absoluteUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    style={{ padding: "0.55rem 0.95rem", borderRadius: "10px", border: "1px solid #e0ddd9", background: "#ffffff", color: "#1e1b18", fontSize: "0.88rem", fontWeight: 600, textDecoration: "none" }}
+                    style={{ padding: "0.45rem 0.82rem", borderRadius: "9px", border: "1px solid #d8b4fe", background: "#ffffff", color: "#1e1b18", fontSize: "0.8rem", fontWeight: 700, textDecoration: "none" }}
                   >
-                    👁️ Apri Contratto Sposi
+                    👁️ Apri Contratto
                   </a>
                 </div>
               </div>
             )}
 
-            {/* Blocco ciclo di vita: contratto firmato (in Segreteria zero PDF/link economici) */}
-            {selectedEvent.isSigned && (
-              <div style={{
-                background: "#f0fdf4",
-                border: `1px solid ${COLOR_SIGNED_SEMI}`,
-                borderRadius: "14px",
-                padding: "1rem 1.1rem",
-                marginBottom: "1.4rem"
-              }}>
-                <div style={{ fontWeight: 800, color: "#15803d", marginBottom: "0.5rem" }}>
-                  ✅ {isSegreteria ? "DATA CONFERMATA — Occupazione Location" : "CONTRATTO FIRMATO — Data bloccata"}
-                </div>
-                <div style={{ fontSize: "0.9rem", color: "#2c2a27", marginBottom: !isSegreteria && selectedEvent.signedPdfUrl ? "0.75rem" : 0 }}>
-                  {selectedEvent.tipoEsclusiva === "esclusiva"
-                    ? `Formula: Esclusiva villa — riservata SOLO per ${exclusiveTurnoLabel(selectedEvent, selectedEvent.turno === "cena" ? "cena" : "pranzo")}. L'altro turno resta libero e prenotabile.`
-                    : `Formula: Semi-esclusiva (turno ${selectedEvent.turno === "cena" ? "cena" : "pranzo"}).`}
-                </div>
-                {!isSegreteria && (selectedEvent.signedPdfUrl ? (
-                  <a
-                    href={selectedEvent.signedPdfUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ display: "inline-block", padding: "0.55rem 0.95rem", borderRadius: "10px", border: "1px solid #bbf7d0", background: "#ffffff", color: "#15803d", fontSize: "0.88rem", fontWeight: 700, textDecoration: "none" }}
-                  >
-                    📄 Apri PDF Contratto Firmato
-                  </a>
-                ) : (
-                  <span style={{ fontSize: "0.85rem", color: "#78716c" }}>
-                    Stato confermato (PDF firmato non ancora archiviato su storage).
+            {/* BLOCCO PDF CONTRATTO FIRMATO (solo Admin) */}
+            {!isSegreteria && selectedEvent.isSigned && selectedEvent.signedPdfUrl && (
+              <div style={{ background: "#f0fdf4", border: `1px solid ${COLOR_SIGNED_SEMI}`, borderRadius: "12px", padding: "0.65rem 0.9rem", marginBottom: "0.95rem", display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
+                <span style={{ fontSize: "0.82rem", fontWeight: 800, color: "#15803d" }}>
+                  ✅ Contratto firmato archiviato
+                </span>
+                <a
+                  href={selectedEvent.signedPdfUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ padding: "0.38rem 0.78rem", borderRadius: "8px", border: "1px solid #bbf7d0", background: "#ffffff", color: "#15803d", fontSize: "0.78rem", fontWeight: 800, textDecoration: "none" }}
+                >
+                  📄 Apri PDF Firmato
+                </a>
+              </div>
+            )}
+
+            {/* ================================================================= */}
+            {/* FORM SCHEDA UNICA (14 CAMPI EDITABILI IN-PLACE — ADMIN & SEGRETERIA) */}
+            {/* ================================================================= */}
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.95rem" }}>
+              {/* Sezione 1: Dati Cliente & Evento */}
+              <div style={{ background: "#faf8f5", border: "1px solid #e7e0d4", borderRadius: "14px", padding: "0.95rem", display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.4rem" }}>
+                  <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.6px" }}>
+                    1. Dati Cliente &amp; Evento
                   </span>
-                ))}
-              </div>
-            )}
-
-            {isSegreteria ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-                <div style={{ background: "#faf8f5", border: "1px solid #e8e2d9", borderRadius: "14px", padding: "1rem 1.1rem", display: "grid", gap: "0.45rem", fontSize: "0.9rem" }}>
-                  <div><strong>📅 Data:</strong> {formatDateOnly(selectedEvent.data)}</div>
-                  <div><strong>🕒 Ora / Turno:</strong> {selectedEvent.ora || selectedEvent.turno || "Da definire"}</div>
-                  <div><strong>🏷️ Tipologia:</strong> {selectedEvent.sottoTipo || selectedEvent.tipo}</div>
-                  <div><strong>🏛️ Sala / Location:</strong> {selectedEvent.location === "villa_pagodina" ? "Villa Pagodina" : selectedEvent.sala === "sala_bianca" ? "Sala Bianca e giardini" : selectedEvent.sala === "sala_tufo" ? "Sala Tufo e giardini" : selectedEvent.sala === "evento_in_giardino" ? "Evento in giardino" : "Esclusiva Intera Location"}</div>
-                  {selectedEvent.note && (
-                    <div><strong>📝 Note:</strong> {selectedEvent.note}</div>
-                  )}
+                  <div style={{ display: "inline-flex", gap: "0.3rem" }}>
+                    {(["privato", "azienda"] as const).map((tc) => (
+                      <button
+                        key={tc}
+                        type="button"
+                        aria-pressed={schedaForm.tipoCliente === tc}
+                        onClick={() => setSchedaForm({ ...schedaForm, tipoCliente: tc })}
+                        style={{
+                          padding: "0.26rem 0.62rem",
+                          borderRadius: "999px",
+                          border: schedaForm.tipoCliente === tc ? "1.5px solid #1e1b18" : "1px solid #d6d3d1",
+                          background: schedaForm.tipoCliente === tc ? "#1e1b18" : "#ffffff",
+                          color: schedaForm.tipoCliente === tc ? "#ffffff" : "#57534e",
+                          fontSize: "0.72rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        {tc === "privato" ? "👤 Privato" : "🏢 Azienda"}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.65rem", flexWrap: "wrap" }}>
-                  {onFocusAppointmentDate && selectedEvent.data && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const iso = selectedEvent.data;
-                        setSelectedEvent(null);
-                        setEditForm(null);
-                        onFocusAppointmentDate(iso);
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.65rem" }}>
+                  <div>
+                    <label htmlFor="su-nome" style={MODAL_LABEL}>Nome *</label>
+                    <input
+                      id="su-nome"
+                      type="text"
+                      value={schedaForm.nome || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, nome: e.target.value })}
+                      placeholder="Nome o coppia"
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="su-cognome" style={MODAL_LABEL}>Cognome</label>
+                    <input
+                      id="su-cognome"
+                      type="text"
+                      value={schedaForm.cognome || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, cognome: e.target.value })}
+                      placeholder="Cognome"
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="su-partner" style={MODAL_LABEL}>Partner / 2° Nominativo</label>
+                    <input
+                      id="su-partner"
+                      type="text"
+                      value={schedaForm.partner || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, partner: e.target.value })}
+                      placeholder="Opzionale"
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                </div>
+
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.65rem" }}>
+                  <div>
+                    <label htmlFor="su-tel" style={MODAL_LABEL}>Telefono</label>
+                    <input
+                      id="su-tel"
+                      type="tel"
+                      inputMode="tel"
+                      value={schedaForm.telefono || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, telefono: e.target.value })}
+                      placeholder="+39 333..."
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="su-email" style={MODAL_LABEL}>Email</label>
+                    <input
+                      id="su-email"
+                      type="email"
+                      value={schedaForm.email || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, email: e.target.value })}
+                      placeholder="nome@email.it"
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="su-tipo" style={MODAL_LABEL}>Tipo Evento</label>
+                    <select
+                      id="su-tipo"
+                      value={schedaForm.sottoTipoEvento || "Evento Privato"}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSchedaForm({
+                          ...schedaForm,
+                          sottoTipoEvento: val,
+                          tipoEvento: val === "Matrimonio" ? "wedding" : "privato",
+                        });
                       }}
-                      style={{ padding: "0.75rem 1.15rem", background: "#1e3a2f", border: "none", borderRadius: "10px", fontWeight: 800, color: "#ffffff", cursor: "pointer" }}
+                      style={MODAL_INPUT}
                     >
-                      🎯 Apri Visite del Giorno in Focus
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedEvent(null); setEditForm(null); }}
-                    style={{ padding: "0.75rem 1.1rem", background: "#f5f0e8", border: "none", borderRadius: "10px", fontWeight: 700, color: "#78716c", cursor: "pointer" }}
-                  >
-                    Chiudi
-                  </button>
+                      {SCHEDA_EVENT_TYPES.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr 1.2fr", gap: "0.65rem" }}>
+                  <div>
+                    <label htmlFor="su-data-ev" style={MODAL_LABEL}>Data Evento</label>
+                    <input
+                      id="su-data-ev"
+                      type="date"
+                      value={schedaForm.dataEvento || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, dataEvento: e.target.value })}
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="su-periodo" style={MODAL_LABEL}>Oppure Periodo Indicativo</label>
+                    <input
+                      id="su-periodo"
+                      type="text"
+                      value={schedaForm.periodoIndicativo || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, periodoIndicativo: e.target.value })}
+                      placeholder="Es. Venerdì di dicembre, Autunno 2027"
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="su-sala" style={MODAL_LABEL}>Preferenza Sala &amp; Turno</label>
+                    <select
+                      id="su-sala"
+                      value={schedaForm.preferenzaSalaTurno || "da_definire"}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, preferenzaSalaTurno: e.target.value })}
+                      style={MODAL_INPUT}
+                    >
+                      {SCHEDA_SALA_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.65rem", alignItems: "end" }}>
+                  <div>
+                    <label htmlFor="su-adulti" style={MODAL_LABEL}>Adulti Previsti</label>
+                    <input
+                      id="su-adulti"
+                      type="number"
+                      min={0}
+                      max={2000}
+                      value={schedaForm.adulti ?? ""}
+                      onChange={(e) =>
+                        setSchedaForm({
+                          ...schedaForm,
+                          adulti: e.target.value === "" ? undefined : Math.max(0, Number(e.target.value)),
+                        })
+                      }
+                      placeholder="0"
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="su-bambini" style={MODAL_LABEL}>Bambini Previsti</label>
+                    <input
+                      id="su-bambini"
+                      type="number"
+                      min={0}
+                      max={500}
+                      value={schedaForm.bambini ?? ""}
+                      onChange={(e) =>
+                        setSchedaForm({
+                          ...schedaForm,
+                          bambini: e.target.value === "" ? undefined : Math.max(0, Number(e.target.value)),
+                        })
+                      }
+                      placeholder="0"
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div style={{ padding: "0.65rem 0.75rem", borderRadius: "10px", background: "#ffffff", border: "1px dashed #d6cebf", fontSize: "0.84rem", fontWeight: 800, color: "#1e1b18", textAlign: "center" }}>
+                    Totale Ospiti: {totalOspitiLive || "—"}
+                  </div>
                 </div>
               </div>
-            ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "1.2rem" }}>
 
-              {isReadOnlyGCalEvent && (
-                <div style={{ fontSize: "0.78rem", color: "#78716c", background: "#f5f5f4", border: "1px solid #e7e5e4", borderRadius: "10px", padding: "0.6rem 0.85rem", fontWeight: 600 }}>
-                  🔒 Campi in sola consultazione da Google Calendar. Per cambiare la categoria statistica o collegare il cliente usa <strong>📋 Dettaglio Evento</strong>.
+              {/* Sezione 2: Stile, Rito in Villa, Questionario & Note */}
+              <div style={{ background: "#faf8f5", border: "1px solid #e7e0d4", borderRadius: "14px", padding: "0.95rem", display: "flex", flexDirection: "column", gap: "0.7rem" }}>
+                <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.6px" }}>
+                  2. Accoglienza, Stile, Rito &amp; Questionario
+                </span>
+
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                  {SCHEDA_STILI.map((st) => {
+                    const active = schedaForm.stile === st;
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSchedaForm({ ...schedaForm, stile: active ? "" : st })}
+                        style={{
+                          padding: "0.34rem 0.68rem",
+                          borderRadius: "999px",
+                          border: active ? "1.5px solid #e58c2c" : "1px solid #d6cebf",
+                          background: active ? "#fff7ed" : "#ffffff",
+                          color: active ? "#9a3412" : "#57534e",
+                          fontSize: "0.75rem",
+                          fontWeight: 700,
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        {st}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.65rem" }}>
+                  <div>
+                    <label htmlFor="su-stile" style={MODAL_LABEL}>Stile / Atmosfera</label>
+                    <input
+                      id="su-stile"
+                      type="text"
+                      value={schedaForm.stile || ""}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, stile: e.target.value })}
+                      placeholder="Es. Romantico, colori chiari..."
+                      style={MODAL_INPUT}
+                    />
+                  </div>
+                  <div>
+                    <span style={MODAL_LABEL}>Rito in Villa</span>
+                    <div style={{ display: "flex", gap: "0.35rem" }}>
+                      {([
+                        { v: "si", l: "💍 Sì" },
+                        { v: "no", l: "No" },
+                        { v: "da_definire", l: "Da def." },
+                      ] as const).map((opt) => (
+                        <button
+                          key={opt.v}
+                          type="button"
+                          aria-pressed={schedaForm.ritoInVilla === opt.v}
+                          onClick={() => setSchedaForm({ ...schedaForm, ritoInVilla: opt.v })}
+                          style={{
+                            flex: 1,
+                            padding: "0.58rem 0.45rem",
+                            borderRadius: "10px",
+                            border: schedaForm.ritoInVilla === opt.v ? "1.5px solid #1e1b18" : "1px solid #e2d7c7",
+                            background: schedaForm.ritoInVilla === opt.v ? "#1e1b18" : "#ffffff",
+                            color: schedaForm.ritoInVilla === opt.v ? "#ffffff" : "#57534e",
+                            fontSize: "0.8rem",
+                            fontWeight: 800,
+                            cursor: "pointer",
+                            fontFamily: "inherit",
+                          }}
+                        >
+                          {opt.l}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="su-note" style={MODAL_LABEL}>Note Libere &amp; Desideri (mago, colori, preferenze alimentari)</label>
+                  <textarea
+                    id="su-note"
+                    value={schedaForm.noteLibere || ""}
+                    onChange={(e) => setSchedaForm({ ...schedaForm, noteLibere: e.target.value })}
+                    placeholder="Annotazioni emerse durante la telefonata o la visita..."
+                    style={{ ...MODAL_INPUT, minHeight: "68px", resize: "vertical", fontWeight: 500 }}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="su-quest" style={MODAL_LABEL}>Questionario Visita / Preferenze Cliente</label>
+                  <textarea
+                    id="su-quest"
+                    value={schedaForm.questionarioNote || ""}
+                    onChange={(e) => setSchedaForm({ ...schedaForm, questionarioNote: e.target.value })}
+                    placeholder="Risposte del questionario cliente o richieste specifiche raccolte in sede..."
+                    style={{ ...MODAL_INPUT, minHeight: "56px", resize: "vertical", fontWeight: 500 }}
+                  />
+                </div>
+              </div>
+
+              {/* Sezione 3: Esito Post-Visita & Referente Interno */}
+              <div style={{ background: "#faf8f5", border: "1px solid #e7e0d4", borderRadius: "14px", padding: "0.95rem", display: "flex", flexDirection: "column", gap: "0.7rem" }}>
+                <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.6px" }}>
+                  3. Stato Post-Visita &amp; Referente Interno
+                </span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem" }}>
+                  {(["opzionato", "confermato", "rimandato_hot", "rimandato_cold", "da_valutare"] as const).map((es) => {
+                    const meta = ESITO_META[es];
+                    const active = schedaForm.esitoVisita === es;
+                    return (
+                      <button
+                        key={es}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setSchedaForm({ ...schedaForm, esitoVisita: es })}
+                        style={{
+                          padding: "0.48rem 0.78rem",
+                          borderRadius: "10px",
+                          border: active ? `2px solid ${meta.border}` : "1px solid #d6cebf",
+                          background: active ? meta.bg : "#ffffff",
+                          color: active ? meta.fg : "#57534e",
+                          fontSize: "0.8rem",
+                          fontWeight: 800,
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        {meta.shortIcon ? `${meta.shortIcon} ` : ""}{meta.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1.5fr", gap: "0.65rem", alignItems: "center" }}>
+                  <div>
+                    <label htmlFor="su-ref" style={MODAL_LABEL}>Referente Interno</label>
+                    <select
+                      id="su-ref"
+                      value={schedaForm.referenteInterno || defaultStaffName}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, referenteInterno: e.target.value })}
+                      style={MODAL_INPUT}
+                    >
+                      {Array.from(new Set([...REFERENTI_INTERNI, defaultStaffName])).map((r) => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.8rem", fontWeight: 700, color: "#44403c", cursor: "pointer", paddingTop: "1rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(schedaForm.consensoEcosistema)}
+                      onChange={(e) => setSchedaForm({ ...schedaForm, consensoEcosistema: e.target.checked })}
+                      style={{ width: "16px", height: "16px" }}
+                    />
+                    Consenso privacy per il nostro ecosistema (conservazione oltre 3 mesi)
+                  </label>
+                </div>
+              </div>
+
+              {/* Riferimento originale Google Calendar (compatto e chiaro) */}
+              {selectedEvent.gcalRawSummary && (
+                <div style={{ fontSize: "0.75rem", color: "#64748b", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "9px", padding: "0.5rem 0.75rem", lineHeight: 1.4 }}>
+                  <strong>Titolo originale GCal:</strong> {selectedEvent.gcalRawSummary}
+                  {selectedEvent.isGCal && (
+                    <span> · Salva Scheda Unica aggiorna il gestionale senza alterare Google Calendar.</span>
+                  )}
                 </div>
               )}
 
-              {/* Riga 1: Data Evento & Orario */}
-              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
-                <div>
-                  <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
-                    Data Evento / Appuntamento:
-                  </label>
-                  <input
-                    type="date"
-                    disabled={isReadOnlyGCalEvent}
-                    value={editForm.data || ""}
-                    onChange={(e) => setEditForm({ ...editForm, data: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e58c2c", background: "#fff7ed", color: "#1e1b18", fontWeight: 700, outline: "none", ...lockedFieldStyle }}
-                  />
+              {/* Feedback inline salvataggio */}
+              {schedaFeedback && (
+                <div
+                  role="status"
+                  style={{
+                    padding: "0.62rem 0.85rem",
+                    borderRadius: "10px",
+                    fontSize: "0.84rem",
+                    fontWeight: 800,
+                    background: schedaFeedback.tone === "ok" ? "#f0fdf4" : "#fef2f2",
+                    color: schedaFeedback.tone === "ok" ? "#166534" : "#991b1b",
+                    border: `1px solid ${schedaFeedback.tone === "ok" ? "#bbf7d0" : "#fecaca"}`,
+                  }}
+                >
+                  {schedaFeedback.tone === "ok" ? "✅ " : "⚠️ "}
+                  {schedaFeedback.text}
                 </div>
+              )}
 
-                <div>
-                  <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
-                    Ora / Turno:
-                  </label>
-                  <input
-                    type="text"
-                    disabled={isReadOnlyGCalEvent}
-                    value={editForm.ora || ""}
-                    onChange={(e) => setEditForm({ ...editForm, ora: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none", ...lockedFieldStyle }}
-                  />
-                </div>
-              </div>
-
-              {/* Riga 2: Tipologia & Assegnazione Sale */}
-              <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "1rem" }}>
-                <div>
-                  <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
-                    Tipologia Evento:
-                  </label>
-                  <select
-                    disabled={isReadOnlyGCalEvent}
-                    value={editForm.tipo || "wedding"}
-                    onChange={(e) => setEditForm({ ...editForm, tipo: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none", ...lockedFieldStyle }}
-                  >
-                    <option value="wedding">💍 Matrimonio</option>
-                    <option value="privato">🎉 Evento Privato (Battesimo/Comunione/Festa)</option>
-                    <option value="visita">🕒 Visita Accoglienza Segreteria</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
-                    Occupazione Sale &amp; Esclusività:
-                  </label>
-                  <select
-                    disabled={isReadOnlyGCalEvent}
-                    value={editForm.sala || "esclusiva_villa"}
-                    onChange={(e) => setEditForm({ ...editForm, sala: e.target.value })}
-                    style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fdfbf7", color: "#1e1b18", fontWeight: 600, outline: "none", ...lockedFieldStyle }}
-                  >
-                    <option value="esclusiva_villa">👑 Esclusiva Intera Villa (6.000 mq)</option>
-                    <option value="sala_bianca">🏛️ Sala Bianca e relativi giardini</option>
-                    <option value="sala_tufo">🏛️ Sala Tufo e relativi giardini</option>
-                    <option value="evento_in_giardino">🌿 Evento in giardino (non esclusivo · max 3)</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Riga 3: Note & Istruzioni */}
-              <div>
-                <label style={{ fontSize: "0.78rem", fontWeight: 700, color: "#78716c", display: "block", marginBottom: "0.4rem" }}>
-                  {isReadOnlyGCalEvent
-                    ? "Note sincronizzate da Google Calendar (Sola Lettura):"
-                    : "Note Direzionali per lo Staff / Motivo Spostamento:"}
-                </label>
-                <textarea
-                  disabled={isReadOnlyGCalEvent}
-                  value={editForm.note || ""}
-                  onChange={(e) => setEditForm({ ...editForm, note: e.target.value })}
-                  style={{ width: "100%", padding: "0.7rem", borderRadius: "10px", border: "1px solid #e2d7c7", background: "#fffefb", color: "#2c2a27", fontSize: "0.88rem", minHeight: "80px", ...lockedFieldStyle }}
-                />
-              </div>
-
-              {/* Conferma Esplicita Annullamento Evento (Call 05/11) — solo entità locali/scrivibili */}
-              {!isReadOnlyGCalEvent && cancelConfirmOpen && (
-                <div style={{ background: "#fef2f2", border: "1.5px solid #fca5a5", borderRadius: "14px", padding: "1rem", display: "flex", flexDirection: "column", gap: "0.65rem" }}>
-                  <div style={{ fontWeight: 800, color: "#991b1b", fontSize: "0.92rem" }}>
+              {/* Conferma Esplicita Annullamento Evento (solo entità locali scrivibili — Admin) */}
+              {!isSegreteria && !isReadOnlyGCalEvent && cancelConfirmOpen && (
+                <div style={{ background: "#fef2f2", border: "1.5px solid #fca5a5", borderRadius: "12px", padding: "0.85rem", display: "flex", flexDirection: "column", gap: "0.55rem" }}>
+                  <div style={{ fontWeight: 800, color: "#991b1b", fontSize: "0.88rem" }}>
                     ⚠️ Confermi l&apos;annullamento di &ldquo;{selectedEvent.clientName}&rdquo;?
                   </div>
-                  <p style={{ margin: 0, fontSize: "0.82rem", color: "#7f1d1d", lineHeight: 1.5 }}>
-                    Lo slot del {formatDateOnly(selectedEvent.data)} tornerà libero sul calendario. Il cliente resta comunque archiviato nella rubrica CRM.
-                  </p>
                   <input
                     type="text"
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
-                    placeholder="Motivo annullamento (opzionale, es. spostato ad altra data)..."
-                    style={{ width: "100%", padding: "0.55rem 0.75rem", borderRadius: "8px", border: "1px solid #fca5a5", background: "#ffffff", fontSize: "0.85rem" }}
+                    placeholder="Motivo annullamento (opzionale)..."
+                    style={{ width: "100%", padding: "0.5rem 0.7rem", borderRadius: "8px", border: "1px solid #fca5a5", background: "#ffffff", fontSize: "0.84rem", boxSizing: "border-box" }}
                   />
                   {cancelError && (
                     <div style={{ fontSize: "0.8rem", fontWeight: 700, color: "#b91c1c" }}>{cancelError}</div>
                   )}
-                  <div style={{ display: "flex", gap: "0.6rem", justifyContent: "flex-end", flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      onClick={() => { setCancelConfirmOpen(false); setCancelError(""); }}
-                      disabled={cancelPending}
-                      style={{ padding: "0.5rem 0.9rem", borderRadius: "9px", border: "1px solid #d1d5db", background: "#ffffff", color: "#374151", fontWeight: 700, fontSize: "0.82rem", cursor: "pointer" }}
-                    >
+                  <div style={{ display: "flex", gap: "0.5rem", justifyContent: "flex-end" }}>
+                    <button type="button" onClick={() => { setCancelConfirmOpen(false); setCancelError(""); }} disabled={cancelPending} style={{ padding: "0.45rem 0.8rem", borderRadius: "8px", border: "1px solid #d1d5db", background: "#ffffff", color: "#374151", fontWeight: 700, fontSize: "0.8rem", cursor: "pointer" }}>
                       Torna indietro
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmCancelEvent}
-                      disabled={cancelPending}
-                      style={{ padding: "0.5rem 1rem", borderRadius: "9px", border: "none", background: "#dc2626", color: "#ffffff", fontWeight: 800, fontSize: "0.82rem", cursor: cancelPending ? "wait" : "pointer" }}
-                    >
-                      {cancelPending ? "Annullamento..." : "🚫 Sì, Annulla Evento"}
+                    <button type="button" onClick={handleConfirmCancelEvent} disabled={cancelPending} style={{ padding: "0.45rem 0.9rem", borderRadius: "8px", border: "none", background: "#dc2626", color: "#ffffff", fontWeight: 800, fontSize: "0.8rem", cursor: cancelPending ? "wait" : "pointer" }}>
+                      {cancelPending ? "Annullamento..." : "🚫 Sì, Annulla"}
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Footer Azioni: Dettaglio Evento + GCal (se Sola Lettura) o Annulla/Salva */}
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", marginTop: "0.5rem", flexWrap: "wrap" }}>
-                <div style={{ display: "flex", gap: "0.55rem", flexWrap: "wrap" }}>
-                  {selectedEvent.tipo !== "visita" && (selectedEvent.quoteId || selectedEvent.id) && (
-                    <Link
-                      href={`/admin/eventi/${encodeURIComponent(selectedEvent.quoteId || selectedEvent.id.replace(/^(pending|quick)-/, ""))}`}
-                      style={{ padding: "0.7rem 1rem", background: "#1e1b18", color: "#f6c177", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", textDecoration: "none" }}
-                    >
-                      📋 Dettaglio Evento
-                    </Link>
-                  )}
-                  {isReadOnlyGCalEvent ? (
-                    <a
-                      href={gcalEventDeepUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleOpenGoogleCalendar(
-                          gcalEventDeepUrl,
-                          "📅 Evento aperto su Google Calendar: sposta, modifica o annulla direttamente lì."
-                        );
-                      }}
-                      style={{ padding: "0.7rem 1rem", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", color: "#1d4ed8", textDecoration: "none" }}
-                    >
-                      📅 Modifica / Annulla su GCal
-                    </a>
-                  ) : (
-                    !cancelConfirmOpen && selectedEvent.tipo !== "visita" && (
+              {/* BARRA AZIONI OPERATIVE DIRETTE ("DAL CALENDARIO SI FA TUTTO") */}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.65rem", flexWrap: "wrap", paddingTop: "0.4rem", borderTop: "1px solid #f0ece4" }}>
+                <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                  {!isSegreteria ? (
+                    <>
+                      <Link
+                        href={buildPreventivoHrefFromScheda(selectedEvent, schedaForm)}
+                        style={{ padding: "0.58rem 0.88rem", borderRadius: "10px", background: "#ffffff", border: "1.5px solid #1e1b18", color: "#1e1b18", fontWeight: 800, fontSize: "0.8rem", textDecoration: "none" }}
+                      >
+                        🧾 Preventivo PDF
+                      </Link>
                       <button
                         type="button"
-                        onClick={() => setCancelConfirmOpen(true)}
-                        style={{ padding: "0.7rem 1rem", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "10px", fontWeight: 800, fontSize: "0.84rem", color: "#b91c1c", cursor: "pointer" }}
+                        onClick={() => {
+                          const optSpec = salaSelectToOptionFields(schedaForm.preferenzaSalaTurno);
+                          const targetDate = schedaForm.dataEvento || selectedEvent.optionTargetDate || (selectedEvent.tipo !== "visita" ? selectedEvent.data : "");
+                          const fullDisplay = [schedaForm.nome, schedaForm.cognome].filter(Boolean).join(" ").trim();
+                          const preNome = fullDisplay && schedaForm.partner ? `${fullDisplay} & ${schedaForm.partner}` : fullDisplay || selectedEvent.clientName;
+                          handleCloseSchedaModal();
+                          setOptClientMode("new");
+                          setOptSelectedClient(null);
+                          setOptNome(preNome);
+                          setOptTelefono(schedaForm.telefono || selectedEvent.telefono || "");
+                          setOptEmail(schedaForm.email || selectedEvent.email || "");
+                          setOptData(targetDate);
+                          setOptFormula(optSpec.formula);
+                          setOptTurno(optSpec.turno);
+                          setOptScadenzaGiorni(7);
+                          setOptNote(schedaForm.noteLibere || "");
+                          setOptError("");
+                          setOptionModalOpen(true);
+                        }}
+                        style={{ padding: "0.58rem 0.88rem", borderRadius: "10px", background: OPTION_LIGHT_BG, border: `1.5px solid ${OPTION_LIGHT_BORDER}`, color: OPTION_LIGHT_TEXT, fontWeight: 800, fontSize: "0.8rem", cursor: "pointer", fontFamily: "inherit" }}
                       >
-                        🚫 Annulla Evento
+                        ⏳ Fissa Opzione 7gg
+                      </button>
+                      {selectedEvent.contractUrl || selectedEvent.absoluteUrl ? (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyLink(selectedEvent)}
+                          style={{ padding: "0.58rem 0.88rem", borderRadius: "10px", background: "#f0fdf4", border: "1px solid #86efac", color: "#166534", fontWeight: 800, fontSize: "0.8rem", cursor: "pointer", fontFamily: "inherit" }}
+                        >
+                          {copiedId === selectedEvent.id ? "Link Copiato! ✓" : "📋 Copia Link Contratto"}
+                        </button>
+                      ) : (
+                        <Link
+                          href={buildContractHrefFromScheda(selectedEvent, schedaForm)}
+                          style={{ padding: "0.58rem 0.88rem", borderRadius: "10px", background: "#1e1b18", color: "#f6c177", fontWeight: 800, fontSize: "0.8rem", textDecoration: "none" }}
+                        >
+                          ✉️ Link Contratto
+                        </Link>
+                      )}
+                      {selectedEvent.tipo !== "visita" && (selectedEvent.quoteId || selectedEvent.id) && (
+                        <Link
+                          href={`/admin/eventi/${encodeURIComponent(selectedEvent.quoteId || selectedEvent.id.replace(/^(pending|quick)-/, ""))}`}
+                          style={{ padding: "0.58rem 0.82rem", borderRadius: "10px", background: "#f5f0e8", border: "1px solid #e2d7c7", color: "#44403c", fontWeight: 700, fontSize: "0.78rem", textDecoration: "none" }}
+                        >
+                          📋 Evento ({formatEventCode(selectedEvent.quoteId || selectedEvent.id, selectedEvent.contractCode)})
+                        </Link>
+                      )}
+                      {!isReadOnlyGCalEvent && !cancelConfirmOpen && selectedEvent.tipo !== "visita" && (
+                        <button
+                          type="button"
+                          onClick={() => setCancelConfirmOpen(true)}
+                          style={{ padding: "0.58rem 0.8rem", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "10px", fontWeight: 800, fontSize: "0.78rem", color: "#b91c1c", cursor: "pointer", fontFamily: "inherit" }}
+                        >
+                          🚫 Annulla
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    onFocusAppointmentDate && selectedEvent.data && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const iso = selectedEvent.data;
+                          handleCloseSchedaModal();
+                          onFocusAppointmentDate(iso);
+                        }}
+                        style={{ padding: "0.58rem 0.92rem", background: "#1e3a2f", border: "none", borderRadius: "10px", fontWeight: 800, fontSize: "0.8rem", color: "#ffffff", cursor: "pointer", fontFamily: "inherit" }}
+                      >
+                        🎯 Visite del Giorno
                       </button>
                     )
                   )}
                 </div>
 
-                <div style={{ display: "flex", gap: "0.65rem" }}>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
                   <button
                     type="button"
-                    onClick={() => { setSelectedEvent(null); setEditForm(null); }}
-                    style={{ padding: "0.75rem 1.1rem", background: "#f5f0e8", border: "none", borderRadius: "10px", fontWeight: 700, color: "#78716c", cursor: "pointer" }}
+                    onClick={handleCloseSchedaModal}
+                    style={{ padding: "0.65rem 1rem", background: "#f5f0e8", border: "none", borderRadius: "10px", fontWeight: 700, fontSize: "0.84rem", color: "#57534e", cursor: "pointer", fontFamily: "inherit" }}
                   >
                     Chiudi
                   </button>
-                  {!isReadOnlyGCalEvent && (
-                    <button
-                      type="button"
-                      onClick={handleSaveEdit}
-                      style={{ padding: "0.75rem 1.4rem", background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)", border: "none", borderRadius: "10px", fontWeight: 800, color: "#ffffff", cursor: "pointer", boxShadow: "0 4px 14px rgba(229,140,44,0.3)" }}
-                    >
-                      💾 Salva Modifiche
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={schedaSaving}
+                    onClick={handleSaveSchedaUnica}
+                    style={{
+                      padding: "0.65rem 1.25rem",
+                      background: "linear-gradient(135deg, #e58c2c 0%, #c2410c 100%)",
+                      border: "none",
+                      borderRadius: "10px",
+                      fontWeight: 800,
+                      fontSize: "0.86rem",
+                      color: "#ffffff",
+                      cursor: schedaSaving ? "wait" : "pointer",
+                      boxShadow: "0 4px 14px rgba(229,140,44,0.3)",
+                      fontFamily: "inherit",
+                    }}
+                  >
+                    {schedaSaving ? "Salvataggio..." : "💾 Salva Scheda Unica"}
+                  </button>
                 </div>
               </div>
-
             </div>
-            )}
 
           </div>
         </div>

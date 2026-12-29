@@ -8,6 +8,7 @@ import {
   fetchPaidPaymentStatusFromSupabase,
   isSupabasePrimaryEnabled,
   readCalendarRevisionFromSupabase,
+  readManualEventOverridesFromSupabase,
   readMetaPayloadFromSupabase,
 } from "@/lib/supabaseDb";
 import { buildPaidQuoteIdsSet, mergePaymentsDeduplicated } from "@/lib/gcalSmartParser";
@@ -27,7 +28,7 @@ import {
   triggerGCalIncrementalSyncIfStale,
 } from "@/lib/calendarSyncEngine";
 import { hydrateStoreFromCloud } from "@/lib/cloudStoreSync";
-import { getGCalSyncStateCloud } from "@/lib/gcalCloudStore";
+import { getGCalSyncStateCloud, type CalendarSchedaUnica } from "@/lib/gcalCloudStore";
 import { addSafeContractKey, isDemoEntity, isQuoteIdMatch } from "@/lib/demoRolePlay";
 import type { RegisteredClientOption } from "@/app/admin/calendario/CalendarioClient";
 
@@ -82,6 +83,7 @@ export interface CalendarioPagePayload {
   paidQuoteIds: string[];
   loadedWindow: { start: string; end: string };
   calendarRev: string | null;
+  schedaOverrides: Record<string, CalendarSchedaUnica>;
 }
 
 /** Allega il record cliente a una quote proveniente da `store.quotes` (che non lo contiene). */
@@ -146,7 +148,7 @@ export async function loadCalendarioPageData(options: {
   const signedContracts = (store.signed_contracts || []).filter(Boolean);
   const sbPrimary = isSupabasePrimaryEnabled();
 
-  const [quotesRaw, signedPdfs, openDayData, sbGCalWindow, triggerRes, fullFallbackGCal, sbPaymentStatus, sbAnomalies, sbWindowAppointments, sbCalendarRev] =
+  const [quotesRaw, signedPdfs, openDayData, sbGCalWindow, triggerRes, fullFallbackGCal, sbPaymentStatus, sbAnomalies, sbWindowAppointments, sbCalendarRev, sbManualOverrides] =
     await Promise.all([
       sbPrimary
         ? fetchCalendarQuotesWindowFromSupabase(loadedWindow.start, loadedWindow.end, forceFresh).catch(() => [])
@@ -173,6 +175,7 @@ export async function loadCalendarioPageData(options: {
         ? fetchAppointmentsWindowFromSupabase(loadedWindow.start, loadedWindow.end, forceFresh).catch(() => null)
         : Promise.resolve(null),
       sbPrimary ? readCalendarRevisionFromSupabase().catch(() => null) : Promise.resolve(null),
+      sbPrimary ? readManualEventOverridesFromSupabase().catch(() => null) : Promise.resolve(null),
     ]);
 
   const isStandaloneDemoPreventivo = (q: any): boolean => {
@@ -401,6 +404,16 @@ export async function loadCalendarioPageData(options: {
   const mergedPayments = mergePaymentsDeduplicated(store.payments, sbPaymentStatus);
   const paidQuoteIdsSet = buildPaidQuoteIdsSet(mergedPayments);
 
+  const rawOverridesSource = sbPrimary
+    ? (sbManualOverrides && typeof sbManualOverrides === "object" ? sbManualOverrides : {})
+    : (fullFallbackGCal?.state?.manualOverrides || {});
+  const schedaOverrides: Record<string, CalendarSchedaUnica> = {};
+  for (const [k, ov] of Object.entries(rawOverridesSource)) {
+    if (ov && typeof ov === "object" && (ov as any).schedaUnica) {
+      schedaOverrides[k] = (ov as any).schedaUnica as CalendarSchedaUnica;
+    }
+  }
+
   return {
     quotes: includeFinancials ? quotes : quotes.map(stripQuoteFinancials),
     signedPdfs: includeFinancials ? signedPdfs : [],
@@ -417,5 +430,6 @@ export async function loadCalendarioPageData(options: {
     paidQuoteIds: Array.from(paidQuoteIdsSet),
     loadedWindow,
     calendarRev: sbCalendarRev || gcalAuthRaw.last_synced_at || null,
+    schedaOverrides,
   };
 }

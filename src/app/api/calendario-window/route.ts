@@ -51,6 +51,7 @@ export async function GET(req: NextRequest) {
         localAppointments: payload.localAppointments,
         paidQuoteIds: payload.paidQuoteIds,
         loadedWindow: payload.loadedWindow,
+        schedaOverrides: payload.schedaOverrides,
       });
     }
 
@@ -66,6 +67,7 @@ export async function GET(req: NextRequest) {
       localAppointments: payload.localAppointments,
       paidQuoteIds: payload.paidQuoteIds,
       loadedWindow: payload.loadedWindow,
+      schedaOverrides: payload.schedaOverrides,
     });
   } catch (err: any) {
     console.error("[api/calendario-window] Errore:", err);

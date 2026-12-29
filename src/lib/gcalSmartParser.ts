@@ -21,6 +21,16 @@ export type SmartLocation =
   | "sala_tufo"
   | "giardino";
 export type SmartTipoEvento = "wedding" | "privato" | "villa_pagodina";
+export type HallSigla = "SBC" | "SBP" | "SB" | "STC" | "STP" | "ST" | "ESCL" | "SEMI" | "GIARD" | "VP" | "";
+
+export interface HallCoverageBadge {
+  sigla: HallSigla;
+  fullLabel: string;
+  location: SmartLocation;
+  turnoHint?: "pranzo" | "cena" | "intera_giornata";
+  isFullLocation: boolean;
+  isSemiExclusive: boolean;
+}
 
 export interface SmartGCalParseInput {
   summary: string;
@@ -76,6 +86,12 @@ export interface SmartGCalParseResult {
   /** Flag CRM extra (es. già cliente o Open Day). */
   is_returning_client?: boolean;
   is_open_day_lead?: boolean;
+  /** true se l'evento ha la sigla operativa `X` (conteggio/ripartizioni chiuse tra Roberto e Rosaria). */
+  is_conteggio_chiuso?: boolean;
+  /** Sigla compatta di sala/turno/copertura (SBC, SBP, SB, STC, STP, ST, ESCL, SEMI, GIARD, VP). */
+  hall_sigla?: HallSigla;
+  is_semiesclusiva?: boolean;
+  is_esclusiva_esplicita?: boolean;
 }
 
 const INTERNAL_EMAIL_DOMAINS = ["calendar.google.com", "laterradegliaranci.it"];
@@ -133,6 +149,315 @@ export function isQuestionMarkUnpaidEvent(
     return true;
   }
   return false;
+}
+
+const REAL_CUSTOMER_EVENT_GUARD_RE =
+  /\b(?:matrimoni[oa]|matr\.?|nozze|wedding|battesim[oi]|batt\.?|comunion[ei]|cresim[ae]|laure[ae]|compleann[oi]|compl\.?|18\s*(?:°|º|mo|esimo|anni)|anniversari[oi]|evento\s+aziendal[ei]|riceviment[oi]|burraco|concerto|aperitivo)\b/i;
+
+const PRIVATE_OR_PERSONAL_EXTRA_RE =
+  /\b(?:energy\s+flows|chiusura\s+segreteria|prove\s+stefania|visite\s+mediche)\b/i;
+
+const CONDOMINIO_ALONE_RE = /^\s*[?xX]?\s*riunione\s+(?:di\s+)?cond(?:ominio|\.)?\b/i;
+
+/**
+ * Rileva se un evento Google Calendar porta la sigla operativa `X` (conteggio/ripartizioni
+ * amministrative chiuse tra Santo Stefano S.r.l. e Iovino Banqueting S.r.l. — Call 23/12/2026).
+ * Supporta sia il formato 2024–2026 (`X ...` / `? X ...`) sia il formato storico 2023 (`... X`).
+ * Esclude sempre note interne (es. `X Bni`), appuntamenti e scadenze opzione.
+ */
+export function isConteggioChiusoEvent(
+  record:
+    | {
+        event_kind?: string | null;
+        tipo?: string | null;
+        isInternalMemo?: boolean | null;
+        is_option_deadline?: boolean | null;
+        isOptionDeadline?: boolean | null;
+        summary?: string | null;
+        gcal_raw_summary?: string | null;
+        gcalRawSummary?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!record) return false;
+  if (record.isInternalMemo) return false;
+  if (record.is_option_deadline || record.isOptionDeadline) return false;
+  const kind = String(record.event_kind || "").trim().toLowerCase();
+  const tipo = String(record.tipo || "").trim().toLowerCase();
+  if (kind === "interno" || kind === "appuntamento" || tipo === "visita") return false;
+  const summary = String(record.gcalRawSummary || record.gcal_raw_summary || record.summary || "").trim();
+  if (!summary) return false;
+  if (/\bscad(?:enza|\.)?\s+op[zt]ion/i.test(summary)) return false;
+  // Evita falsi positivi su note interne che iniziano con X (es. "X Bni", "X Riunione di cond")
+  if (/^\s*(?:\?\s*)?x\s+(?:bni\b|riunione\s+(?:di\s+)?cond)/i.test(summary)) return false;
+  // Formato 2024-2026: "X ..." oppure "? X ..." oppure formato storico 2023: "... X"
+  return /^\s*(?:\?\s*)?x(?:\s+|[-–—:])/i.test(summary) || /\s+x\s*$/i.test(summary);
+}
+
+/**
+ * Determina in modo deterministico se un record è un evento privato/personale o promemoria interno
+ * dello staff che NON deve essere mostrato nel Calendario condiviso (es. `X Bni`, `Visite mediche`,
+ * `Energy flows where attention goes`, `App dentista`, `No simona`, `Metti macchina in carica`).
+ * Protegge sempre gli eventi cliente reali (es. `"Sala Tufo riunione condominio con aperitivo"`,
+ * `"Sala Bianca Compleanno Dott.ssa Salerno-Sicoli"`).
+ */
+export function isPrivateOrPersonalGCalEvent(
+  record:
+    | {
+        event_kind?: string | null;
+        isInternalMemo?: boolean | null;
+        contract_code?: string | null;
+        contractCode?: string | null;
+        is_option_deadline?: boolean | null;
+        isOptionDeadline?: boolean | null;
+        summary?: string | null;
+        gcal_raw_summary?: string | null;
+        gcalRawSummary?: string | null;
+        description?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!record) return false;
+  if (record.isInternalMemo) return true;
+  if (String(record.event_kind || "").trim().toLowerCase() === "interno") return true;
+
+  const summary = String(record.gcalRawSummary || record.gcal_raw_summary || record.summary || "").trim();
+  if (!summary) return false;
+  const description = String(record.description || "").trim();
+
+  // Protegge contratti, scadenze opzione e veri eventi cliente (anche se nominano "riunione condominio con aperitivo" o "Dott.ssa")
+  if (record.contract_code || record.contractCode) return false;
+  if (record.is_option_deadline || record.isOptionDeadline) return false;
+  if (/\bscad(?:enza|\.)?\s+op[zt]ion/i.test(summary)) return false;
+  if (REAL_CUSTOMER_EVENT_GUARD_RE.test(summary)) return false;
+
+  const cleanSummary = summary.replace(/^\?+\s*/, "").trim();
+  if (isInternalStaffMemo(cleanSummary, description)) return true;
+  if (PRIVATE_OR_PERSONAL_EXTRA_RE.test(cleanSummary)) return true;
+  if (CONDOMINIO_ALONE_RE.test(summary) && !/\b(?:sala\s+(?:bianca|tufo)|aperitivo|pax|persone)\b/i.test(summary)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Risolve in modo deterministico sigla sala/turno/copertura (nuove sigle `SBC`/`STC`/`SBP`/`STP`
+ * unite a tutte le espressioni storiche `Sala Bianca`, `Sala Tufo`, `(ST sera)`, `(SB sera)`, `VP`,
+ * `Pagodina`, `Giardino`, `Semiesclusiva`, `Esclusiva`/`tutta la struttura`).
+ */
+export function resolveHallAndCoverageBadge(
+  record:
+    | {
+        summary?: string | null;
+        gcal_raw_summary?: string | null;
+        gcalRawSummary?: string | null;
+        note_pulite?: string | null;
+        note?: string | null;
+        description?: string | null;
+        location?: string | null;
+        sala?: string | null;
+        turno?: string | null;
+        ora?: string | null;
+        start?: string | null;
+        start_at?: string | null;
+        event_kind?: string | null;
+        tipo?: string | null;
+        tipo_evento?: string | null;
+        tipoEsclusiva?: string | null;
+        tipo_esclusiva?: string | null;
+        is_option_deadline?: boolean | null;
+        isOptionDeadline?: boolean | null;
+      }
+    | null
+    | undefined
+): HallCoverageBadge {
+  const defaultLoc: SmartLocation = "laterradegliaranci";
+  if (!record) {
+    return { sigla: "", fullLabel: "La Terra degli Aranci", location: defaultLoc, isFullLocation: false, isSemiExclusive: false };
+  }
+
+  const titleText = String(record.gcalRawSummary || record.gcal_raw_summary || record.summary || "").trim();
+  const combined = `${titleText} ${record.note_pulite || record.note || ""} ${record.description || ""}`;
+  const kind = String(record.event_kind || "").trim().toLowerCase();
+  const tipo = String(record.tipo || "").trim().toLowerCase();
+  const locProp = String(record.location || "").trim().toLowerCase();
+  const salaProp = String(record.sala || "").trim().toLowerCase();
+
+  // Riconoscimento Villa Pagodina
+  const isVP =
+    locProp === "villa_pagodina" ||
+    salaProp === "villa_pagodina" ||
+    tipo === "villa_pagodina" ||
+    /\b(?:villa\s+pagodina|pagodina)\b/i.test(titleText) ||
+    /^\s*(?:\?\s*|x\s+)?VP\b/i.test(titleText) ||
+    /\bVP\b/.test(titleText);
+
+  if (kind === "appuntamento" || tipo === "visita") {
+    return isVP
+      ? { sigla: "VP", fullLabel: "Villa Pagodina", location: "villa_pagodina", isFullLocation: false, isSemiExclusive: false }
+      : { sigla: "", fullLabel: "La Terra degli Aranci", location: "laterradegliaranci", isFullLocation: false, isSemiExclusive: false };
+  }
+
+  // Nuove sigle compatte Call 23/12/2026 (priorità massima, case-insensitive)
+  const hasSBC = /\bsbc\b/i.test(titleText);
+  const hasSBP = /\bsbp\b/i.test(titleText);
+  const hasSTC = /\bstc\b/i.test(titleText);
+  const hasSTP = /\bstp\b/i.test(titleText);
+
+  // Espressioni storiche (mantenute integralmente senza rimozioni)
+  const hasSalaBianca =
+    hasSBC ||
+    hasSBP ||
+    locProp === "sala_bianca" ||
+    salaProp === "sala_bianca" ||
+    /\bsala\s+bianca\b/i.test(titleText) ||
+    /\(\s*s\.?b\.?\b/i.test(titleText) ||
+    /\bS\.B\./.test(titleText) ||
+    /\bSB\b/.test(titleText);
+
+  const hasSalaTufo =
+    hasSTC ||
+    hasSTP ||
+    locProp === "sala_tufo" ||
+    salaProp === "sala_tufo" ||
+    /\bsala\s+tufo\b/i.test(titleText) ||
+    /\(\s*s\.?t\.?\b/i.test(titleText) ||
+    /\bS\.T\./.test(titleText) ||
+    /\bST\b/.test(titleText);
+
+  const hasGiardino =
+    locProp === "giardino" ||
+    salaProp === "evento_in_giardino" ||
+    /\bevento\s+in\s+giardino\b/i.test(combined);
+
+  const isSemiExclusive =
+    /\bsemi[-\s]?esclusiv[aoe]?\b/i.test(combined) ||
+    String(record.tipoEsclusiva || record.tipo_esclusiva || "").toLowerCase() === "semi_esclusiva";
+
+  // "esclusiva" solo se NON preceduta da "semi-"
+  const cleanedForExcl = combined.replace(/\bsemi[-\s]?esclusiv[aoe]?\b/gi, " ");
+  const isEsclusivaExplicit = /\b(?:tutta\s+la\s+(?:struttura|villa|location)|intera\s+(?:struttura|villa|location)|esclusiva(?:\s+villa|\s+location)?)\b/i.test(
+    cleanedForExcl
+  );
+
+  // Turno (priorità: sigla compatta -> parole chiave titolo -> prop turno -> orario start)
+  let turnoHint: "pranzo" | "cena" | "intera_giornata" | undefined;
+  if (hasSBC || hasSTC) {
+    turnoHint = "cena";
+  } else if (hasSBP || hasSTP) {
+    turnoHint = "pranzo";
+  } else if (/\b(?:sera|serale|serali|cena|vigilia)\b/i.test(titleText)) {
+    turnoHint = "cena";
+  } else if (/\b(?:pranzo|mattina|brunch)\b/i.test(titleText)) {
+    turnoHint = "pranzo";
+  } else {
+    const startStr = String(record.start || record.start_at || "");
+    const oraStr = String(record.ora || "");
+    const timeMatch = /T(\d{2}):/.exec(startStr) || /^(\d{2}):/.exec(oraStr);
+    if (timeMatch) {
+      turnoHint = Number(timeMatch[1]) >= 16 ? "cena" : "pranzo";
+    } else if (record.turno === "cena" || record.turno === "pranzo" || record.turno === "intera_giornata") {
+      turnoHint = record.turno;
+    }
+  }
+
+  const turnoSuffix = turnoHint === "cena" ? " · Cena" : turnoHint === "pranzo" ? " · Pranzo" : "";
+  const semiSuffix = isSemiExclusive ? " (Semiesclusiva)" : "";
+
+  if (isVP) {
+    return {
+      sigla: "VP",
+      fullLabel: `Villa Pagodina${turnoSuffix}`,
+      location: "villa_pagodina",
+      turnoHint,
+      isFullLocation: false,
+      isSemiExclusive,
+    };
+  }
+
+  // Se compaiono entrambe le sale nel titolo, privilegia l'indicazione esplicita della location prop se presente
+  const preferBianca =
+    hasSalaBianca && (!hasSalaTufo || locProp === "sala_bianca" || salaProp === "sala_bianca" || hasSBC || hasSBP);
+  if (preferBianca) {
+    const sigla: HallSigla =
+      hasSBC ? "SBC" : hasSBP ? "SBP" : turnoHint === "cena" ? "SBC" : turnoHint === "pranzo" ? "SBP" : "SB";
+    return {
+      sigla,
+      fullLabel: `Sala Bianca${turnoSuffix}${semiSuffix}`,
+      location: "sala_bianca",
+      turnoHint,
+      isFullLocation: false,
+      isSemiExclusive: true,
+    };
+  }
+
+  if (hasSalaTufo) {
+    const sigla: HallSigla =
+      hasSTC ? "STC" : hasSTP ? "STP" : turnoHint === "cena" ? "STC" : turnoHint === "pranzo" ? "STP" : "ST";
+    return {
+      sigla,
+      fullLabel: `Sala Tufo${turnoSuffix}${semiSuffix}`,
+      location: "sala_tufo",
+      turnoHint,
+      isFullLocation: false,
+      isSemiExclusive: true,
+    };
+  }
+
+  if (hasGiardino && !isEsclusivaExplicit) {
+    return {
+      sigla: "GIARD",
+      fullLabel: `Evento in Giardino${turnoSuffix}`,
+      location: "giardino",
+      turnoHint,
+      isFullLocation: false,
+      isSemiExclusive: true,
+    };
+  }
+
+  if (isSemiExclusive && !isEsclusivaExplicit) {
+    return {
+      sigla: "SEMI",
+      fullLabel: `Semiesclusiva${turnoSuffix}`,
+      location: "laterradegliaranci",
+      turnoHint,
+      isFullLocation: false,
+      isSemiExclusive: true,
+    };
+  }
+
+  const isWedding =
+    tipo === "wedding" ||
+    String(record.tipo_evento || "").toLowerCase() === "wedding" ||
+    /\b(?:matrimonio|sposi|nozze|wedding|ricevimento(?:\s+di\s+matrimonio)?\s+prenotato)\b/i.test(combined);
+  const isOptDeadline = Boolean(record.is_option_deadline || record.isOptionDeadline);
+  const isFullVilla =
+    isEsclusivaExplicit ||
+    salaProp === "esclusiva_villa" ||
+    String(record.tipoEsclusiva || record.tipo_esclusiva || "").toLowerCase() === "esclusiva" ||
+    (!isOptDeadline && isWedding && !isSemiExclusive);
+
+  if (isFullVilla) {
+    return {
+      sigla: "ESCL",
+      fullLabel: `Esclusiva Intera Location${turnoSuffix}`,
+      location: "laterradegliaranci",
+      turnoHint,
+      isFullLocation: true,
+      isSemiExclusive: false,
+    };
+  }
+
+  return {
+    sigla: "",
+    fullLabel: `La Terra degli Aranci${turnoSuffix}`,
+    location: "laterradegliaranci",
+    turnoHint,
+    isFullLocation: false,
+    isSemiExclusive: false,
+  };
 }
 
 /**
@@ -580,14 +905,19 @@ function extractPhones(text: string): { primary?: string; allNormalized: string[
 function isInternalStaffMemo(cleanSummary: string, descText: string): boolean {
   const s = cleanSummary.replace(/^x\s+/i, "").trim();
   if (!s) return false;
+  // Salvaguarda veri eventi cliente (es. "Sala Tufo riunione condominio con aperitivo")
+  if (REAL_CUSTOMER_EVENT_GUARD_RE.test(s)) return false;
   if (/^bni\b/i.test(s)) return true;
   if (/^no\s+(?:eventi|simona|antonio|rosaria|roberto)\b/i.test(s)) return true;
   if (/^rosaria\s+(?:app\.?\s*dentista|assente)\b/i.test(s)) return true;
   if (
-    /\b(?:app\.?\s*dentista|visite\s+mediche|metti\s+macchina\s+in\s+carica|sistema\s+nuovi\s+link|riunione\s+di\s+cond(?:ominio)?|app\.?\s*commercialista|app\.?\s*rappresentante|app\.?\s*agenzia\s+musicale|lezione\s+dominic|20\s+anni\s+de\s+la\s+terra\s+degli\s+aranci)\b/i.test(
+    /\b(?:app\.?\s*dentista|visite\s+mediche|metti\s+macchina\s+in\s+carica|sistema\s+nuovi\s+link|riunione\s+di\s+cond(?:ominio)?|app\.?\s*commercialista|app\.?\s*rappresentante|app\.?\s*agenzia\s+musicale|lezione\s+dominic|20\s+anni\s+de\s+la\s+terra\s+degli\s+aranci|energy\s+flows|chiusura\s+segreteria|prove\s+stefania)\b/i.test(
       s
     )
   ) {
+    return true;
+  }
+  if (CONDOMINIO_ALONE_RE.test(s) && !/\b(?:sala\s+(?:bianca|tufo)|aperitivo|pax|persone)\b/i.test(s)) {
     return true;
   }
   if (/^open\s*day$/i.test(s) && !descText) return true;
@@ -730,6 +1060,11 @@ const NOISE_ONLY_TOKENS = new Set([
   "tda",
   "st",
   "sb",
+  "sbc",
+  "sbp",
+  "stc",
+  "stp",
+  "ore",
   "sera",
   "serale",
   "pranzo",
@@ -792,10 +1127,11 @@ function cleanFreeformSummaryToName(summaryAfterPhones: string): string {
   const parenContents = [...s.matchAll(/\(([^()]*)\)/g)].map((m) => m[1].trim());
   s = s.replace(/\([^()]*\)/g, " ").replace(/\([^()]*$/g, " ");
 
-  // 3. Rimuovi marcatori iniziali (?, X, VP), numeri contratto incollati (es. "20.27Cilio") e causali incollate a cifre (es. "batte13")
+  // 3. Rimuovi marcatori iniziali (?, X, VP), `X` finale storico 2023, numeri contratto incollati (es. "20.27Cilio") e causali incollate a cifre (es. "batte13")
   s = s
     .replace(/^\?+\s*/g, "")
     .replace(/^x\s+/i, "")
+    .replace(/\s+x\s*$/i, "")
     .replace(/^VP\s*[-:]?\s*/i, "")
     .replace(/(?<![\d.])\b\d{1,3}\.(?:25|26|27|28|29)(?=[A-Za-zÀ-ÿ])/g, " ")
     .replace(/(?<![\d.])\b\d{1,3}\.(?:25|26|27|28|29)\b(?!\.\d)/g, " ")
@@ -821,11 +1157,13 @@ function cleanFreeformSummaryToName(summaryAfterPhones: string): string {
     .replace(/\bsala\s+tufo(?:\s*\d)?\b/gi, " ")
     .replace(/\bevento\s+in\s+giardino\b/gi, " ")
     .replace(/\bgiardino\s+degli\s+agrumi\b/gi, " ")
-    .replace(/\btutta\s+la\s+struttura\b/gi, " ")
+    .replace(/\b(?:tutta|intera)\s+la\s+(?:struttura|villa|location)\b/gi, " ")
     .replace(/\bchiesa\s+san\s*benedetto\b/gi, " ")
     .replace(/\besclusiva\s+location\b/gi, " ")
-    .replace(/\bsemi\s*-?\s*esclusiva\b/gi, " ")
+    .replace(/\bsemi\s*-?\s*esclusiv[aoe]?\b/gi, " ")
     .replace(/\besclusiva\b/gi, " ")
+    .replace(/\b(?:sbc|sbp|stc|stp)\b/gi, " ")
+    .replace(/\b(?:S\.B\.|S\.T\.|SB|ST)\b/g, " ")
     .replace(/\b(?:no\s+)?rito\s+in\s+villa\b/gi, " ")
     .replace(/\bno\s+rito\b/gi, " ")
     .replace(/\bscadenza\s+op[zt]ione\b/gi, " ")
@@ -885,6 +1223,7 @@ function cleanFreeformSummaryToName(summaryAfterPhones: string): string {
     .replace(/\b(?:primavera|estate|autunno|inverno)\b/gi, " ")
     .replace(/\b(?:luned[iì]|marted[iì]|mercoled[iì]|gioved[iì]|venerd[iì]|sabato|domenica)\b/gi, " ")
     .replace(/\b(?:ore|h\.?)\s*\d{1,2}(?:[:.,]\d{2})?\b/gi, " ")
+    .replace(/\bore\b/gi, " ")
     .replace(/\b\d{1,2}:\d{2}\b/g, " ")
     .replace(/\b(?:202[4-9])\b/g, " ");
 
@@ -1271,7 +1610,7 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
           ? "appuntamento"
           : "evento";
 
-  // 4. Riconoscimento Location / Spazio
+  // 4. Riconoscimento Location / Spazio (nuove sigle SBC/SBP/STC/STP + espressioni storiche)
   let location: SmartLocation = "laterradegliaranci";
   if (
     input.calendarRole === "villa_pagodina" ||
@@ -1280,9 +1619,15 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     /^VP\b/i.test(cleanSummary)
   ) {
     location = "villa_pagodina";
-  } else if (/\bsala\s+tufo\b|\btufo\b|\(st\b/i.test(rawLoc)) {
+  } else if (
+    /\b(?:stc|stp)\b|\bsala\s+tufo\b|\btufo\b|\(\s*s\.?t\.?\b/i.test(rawLoc) ||
+    /\b(?:S\.T\.|ST)\b/.test(cleanSummary)
+  ) {
     location = "sala_tufo";
-  } else if (/\bsala\s+bianca\b|\bbianca\b|\(sb\b/i.test(rawLoc)) {
+  } else if (
+    /\b(?:sbc|sbp)\b|\bsala\s+bianca\b|\bbianca\b|\(\s*s\.?b\.?\b/i.test(rawLoc) ||
+    /\b(?:S\.B\.|SB)\b/.test(cleanSummary)
+  ) {
     location = "sala_bianca";
   } else if (
     (rawLoc.includes("evento in giardino") || rawLoc.includes("giardino degli agrumi")) &&
@@ -1366,9 +1711,13 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     /\bpax\s*(\d{2,3})\b/i.exec(haystack);
   const ospitiPrevisti = paxMatch ? Number(paxMatch[1]) : undefined;
 
-  // 7. Suggerimento turno (pranzo / cena / intera_giornata)
+  // 7. Suggerimento turno (nuove sigle SBC/STC/SBP/STP + parole chiave + orario start)
   let turnoHint: "pranzo" | "cena" | "intera_giornata" | undefined;
-  if (/\b(?:sera|serale|cena)\b/i.test(summary)) {
+  if (/\b(?:sbc|stc)\b/i.test(summary)) {
+    turnoHint = "cena";
+  } else if (/\b(?:sbp|stp)\b/i.test(summary)) {
+    turnoHint = "pranzo";
+  } else if (/\b(?:sera|serale|cena)\b/i.test(summary)) {
     turnoHint = "cena";
   } else if (/\b(?:pranzo|mattina|brunch)\b/i.test(summary)) {
     turnoHint = "pranzo";
@@ -1377,6 +1726,23 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     if (!m) turnoHint = "intera_giornata";
     else turnoHint = Number(m[1]) >= 16 ? "cena" : "pranzo";
   }
+
+  const badge = resolveHallAndCoverageBadge({
+    summary,
+    description: descText,
+    location,
+    turno: turnoHint,
+    start: input.start,
+    event_kind: eventKind,
+    tipo_evento: tipoEvento,
+    is_option_deadline: isOptionDeadline,
+  });
+  const isConteggioChiuso = isConteggioChiusoEvent({
+    summary,
+    event_kind: eventKind,
+    is_option_deadline: isOptionDeadline,
+    isInternalMemo: isInternal,
+  });
 
   // 7b. Estrazione campi operativi extra dalle nomenclature della segreteria (acconto, rito, data presunta, modalità, note)
   let accontoNota: string | undefined;
@@ -1536,5 +1902,9 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
     note_pulite: notePulite,
     is_returning_client: isReturningClient,
     is_open_day_lead: isOpenDayLead,
+    is_conteggio_chiuso: isConteggioChiuso,
+    hall_sigla: badge.sigla,
+    is_semiesclusiva: badge.isSemiExclusive,
+    is_esclusiva_esplicita: badge.isFullLocation,
   };
 }

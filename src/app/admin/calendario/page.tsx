@@ -1,4 +1,6 @@
+import { cookies } from "next/headers";
 import { loadCalendarioPageData } from "@/lib/calendarioLoader";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/session";
 import CalendarioClient from "./CalendarioClient";
 
 export const dynamic = "force-dynamic";
@@ -45,6 +47,18 @@ export default async function CalendarioPage({
     centerMonth: initialMonth,
   });
 
+  let currentStaffName = "Roberto Sola";
+  try {
+    const cookieStore = await cookies();
+    const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    if (token) {
+      const sess = await verifySessionToken(token).catch(() => null);
+      if (sess?.displayName) currentStaffName = sess.displayName;
+    }
+  } catch {
+    // fallback sicuro
+  }
+
   return (
     <CalendarioClient
       quotes={data.quotes}
@@ -64,6 +78,8 @@ export default async function CalendarioPage({
       paidQuoteIds={data.paidQuoteIds}
       loadedWindow={data.loadedWindow}
       calendarRev={data.calendarRev}
+      schedaOverrides={data.schedaOverrides}
+      currentStaffName={currentStaffName}
     />
   );
 }
