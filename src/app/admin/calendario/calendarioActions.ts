@@ -119,6 +119,8 @@ function normalizeSchedaUnica(
     scheda: {
       nome: str(raw?.nome, 120),
       cognome: str(raw?.cognome, 120),
+      ragioneSociale: str(raw?.ragioneSociale, 160),
+      referenteAziendale: str(raw?.referenteAziendale, 140),
       partner: str(raw?.partner, 140),
       email,
       telefono: str(raw?.telefono, 60),
@@ -204,19 +206,41 @@ export async function saveCalendarSchedaUnicaAction(input: {
           )
         : undefined);
 
-    const hasIdentity = Boolean(savedScheda.nome || savedScheda.cognome || savedScheda.telefono || savedScheda.email);
+    const isAzienda = savedScheda.tipoCliente === "azienda";
+    const hasIdentity = Boolean(
+      savedScheda.ragioneSociale ||
+        savedScheda.referenteAziendale ||
+        savedScheda.nome ||
+        savedScheda.cognome ||
+        savedScheda.telefono ||
+        savedScheda.email
+    );
     let resolvedClientId = requestedClientId || (matchedClient?.id ? String(matchedClient.id) : "");
 
     if (matchedClient) {
-      if (savedScheda.nome) matchedClient.nome = savedScheda.nome;
-      if (savedScheda.cognome) matchedClient.cognome = savedScheda.cognome;
-      if (savedScheda.partner) {
-        matchedClient.partner = savedScheda.partner;
-        matchedClient.sposera_nome = savedScheda.partner;
+      if (isAzienda) {
+        matchedClient.tipo_cliente = "azienda";
+        if (savedScheda.ragioneSociale) {
+          matchedClient.ragione_sociale = savedScheda.ragioneSociale;
+          matchedClient.nome = savedScheda.ragioneSociale;
+        }
+        if (savedScheda.ragioneSociale || savedScheda.referenteAziendale !== undefined) {
+          matchedClient.cognome = savedScheda.referenteAziendale || "";
+        }
+      } else {
+        matchedClient.tipo_cliente = "privato";
+        matchedClient.ragione_sociale = "";
+        if (savedScheda.nome || savedScheda.cognome) {
+          matchedClient.nome = savedScheda.nome || "";
+          matchedClient.cognome = savedScheda.cognome || "";
+        }
+        if (savedScheda.partner) {
+          matchedClient.partner = savedScheda.partner;
+          matchedClient.sposera_nome = savedScheda.partner;
+        }
       }
       if (savedScheda.email) matchedClient.email = savedScheda.email;
       if (savedScheda.telefono) matchedClient.telefono = savedScheda.telefono;
-      if (savedScheda.tipoCliente) matchedClient.tipo_cliente = savedScheda.tipoCliente;
       if (savedScheda.noteLibere) {
         matchedClient.note = savedScheda.noteLibere;
       }
@@ -226,13 +250,14 @@ export async function saveCalendarSchedaUnicaAction(input: {
       resolvedClientId = requestedClientId || `cli-cal-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       matchedClient = {
         id: resolvedClientId,
-        nome: savedScheda.nome || "Cliente",
-        cognome: savedScheda.cognome || "",
-        partner: savedScheda.partner || undefined,
-        sposera_nome: savedScheda.partner || undefined,
+        nome: isAzienda ? savedScheda.ragioneSociale || "Azienda" : savedScheda.nome || "",
+        cognome: isAzienda ? savedScheda.referenteAziendale || "" : savedScheda.cognome || "",
+        ragione_sociale: isAzienda ? savedScheda.ragioneSociale || undefined : undefined,
+        partner: !isAzienda ? savedScheda.partner || undefined : undefined,
+        sposera_nome: !isAzienda ? savedScheda.partner || undefined : undefined,
         email: savedScheda.email || "",
         telefono: savedScheda.telefono || "",
-        tipo_cliente: savedScheda.tipoCliente || "privato",
+        tipo_cliente: isAzienda ? "azienda" : "privato",
         provenienza: "Calendario · Scheda Unica",
         tags: [],
         note: savedScheda.noteLibere || "",
@@ -261,14 +286,23 @@ export async function saveCalendarSchedaUnicaAction(input: {
           : savedScheda.ritoInVilla === "no"
             ? "Solo Ricevimento"
             : existingAppt.preferenze?.tipoCerimonia || "";
+      const isWeddingSaved = !isAzienda && savedScheda.tipoEvento === "wedding";
       updateAppointmentLocal(existingAppt.id, {
         client_id: resolvedClientId || existingAppt.client_id,
-        nome: savedScheda.nome || existingAppt.nome,
-        cognome: savedScheda.cognome || existingAppt.cognome,
-        partnerNome: savedScheda.partner || existingAppt.partnerNome,
+        nome: isAzienda
+          ? savedScheda.ragioneSociale || existingAppt.nome
+          : savedScheda.nome || savedScheda.cognome
+            ? savedScheda.nome || ""
+            : existingAppt.nome,
+        cognome: isAzienda
+          ? savedScheda.referenteAziendale ?? ""
+          : savedScheda.nome || savedScheda.cognome
+            ? savedScheda.cognome || ""
+            : existingAppt.cognome,
+        partnerNome: !isAzienda ? savedScheda.partner || existingAppt.partnerNome : "",
         telefono: savedScheda.telefono || existingAppt.telefono,
         email: savedScheda.email || existingAppt.email,
-        tipo: savedScheda.tipoEvento === "wedding" ? "wedding" : "privato",
+        tipo: isWeddingSaved ? "wedding" : "privato",
         sotto_tipo_evento: savedScheda.sottoTipoEvento || existingAppt.sotto_tipo_evento,
         dataEventoPresunta:
           savedScheda.dataEvento || savedScheda.periodoIndicativo || existingAppt.dataEventoPresunta,
@@ -330,9 +364,18 @@ export async function saveCalendarSchedaUnicaAction(input: {
           has_incomplete_data: false,
         };
         if (resolvedClientId) gcalPatch.client_id = resolvedClientId;
-        if (savedScheda.nome) gcalPatch.client_nome = savedScheda.nome;
-        if (savedScheda.cognome) gcalPatch.client_cognome = savedScheda.cognome;
-        if (savedScheda.partner) gcalPatch.client_partner = savedScheda.partner;
+        if (isAzienda) {
+          if (savedScheda.ragioneSociale) {
+            gcalPatch.client_nome = savedScheda.ragioneSociale;
+            gcalPatch.client_cognome = savedScheda.referenteAziendale || "";
+          }
+        } else {
+          if (savedScheda.nome || savedScheda.cognome) {
+            gcalPatch.client_nome = savedScheda.nome || "";
+            gcalPatch.client_cognome = savedScheda.cognome || "";
+          }
+          if (savedScheda.partner) gcalPatch.client_partner = savedScheda.partner;
+        }
         if (savedScheda.telefono) gcalPatch.client_telefono = savedScheda.telefono;
         if (savedScheda.email) gcalPatch.client_email = savedScheda.email;
         if (savedScheda.sottoTipoEvento) gcalPatch.sotto_tipo_evento = savedScheda.sottoTipoEvento;
@@ -378,11 +421,14 @@ export async function saveCalendarSchedaUnicaAction(input: {
     invalidateDataCache();
     invalidateGCalProjectionCache();
 
+    const logDisplayTarget = isAzienda
+      ? savedScheda.ragioneSociale || savedScheda.referenteAziendale || eventId
+      : [savedScheda.nome, savedScheda.cognome].filter(Boolean).join(" ") || eventId;
     logActivity({
       category: "EVENTI",
       actor: auth.displayName,
       action: "SCHEDA_UNICA_CALENDARIO_SALVATA",
-      message: `Scheda Unica salvata dal Calendario per ${[savedScheda.nome, savedScheda.cognome].filter(Boolean).join(" ") || eventId} (esito: ${savedScheda.esitoVisita})`,
+      message: `Scheda Unica salvata dal Calendario per ${logDisplayTarget} (esito: ${savedScheda.esitoVisita})`,
       metadata: {
         eventId,
         overrideKey,

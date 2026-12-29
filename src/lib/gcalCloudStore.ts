@@ -61,6 +61,8 @@ export type PostVisitOutcome =
 export interface CalendarSchedaUnica {
   nome?: string;
   cognome?: string;
+  ragioneSociale?: string;
+  referenteAziendale?: string;
   partner?: string;
   email?: string;
   telefono?: string;

@@ -779,6 +779,304 @@ export function splitCleanClientName(fullName?: string | null): {
   };
 }
 
+export interface ClassifiedClientIdentity {
+  tipoCliente: "privato" | "azienda";
+  ragioneSociale: string;
+  referenteAziendale: string;
+  nome: string;
+  cognome: string;
+  partner: string;
+}
+
+/**
+ * Dizionario rigoroso di nomi di battesimo italiani e internazionali NON ambigui.
+ * Esclude volutamente parole che in Italia sono cognomi frequenti (es. Romano, Marino,
+ * Bruno, Natale, Franco, Orlando, Donato, Gallo, Leone, Testa, Conte, Vitale, Pellegrino,
+ * Gentile, Martino, Roberti, Moschini, Esposito, Russo, Lombardi, Borrelli, ecc.).
+ */
+const UNAMBIGUOUS_SINGLE_GIVEN_NAMES: ReadonlySet<string> = new Set([
+  // Femminili italiani & internazionali non ambigui
+  "ada", "adele", "adriana", "agata", "agnese", "alessandra", "alessia", "alice",
+  "alysha", "amalia", "amelia", "angela", "angelica", "anna", "annachiara", "annalisa",
+  "annamaria", "annapaola", "annarita", "annunziata", "antonella", "antonia", "arianna",
+  "assunta", "aurora", "azzurra", "barbara", "beatrice", "benedetta", "camilla", "carla",
+  "carlotta", "carmela", "carolina", "caterina", "cecilia", "chiara", "cinzia", "claire",
+  "clara", "claudia", "clelia", "concetta", "costanza", "cristiana", "cristina", "daniela",
+  "debora", "deborah", "denise", "desiree", "diana", "domenica", "donatella", "elena",
+  "eleonora", "elisa", "elisabetta", "emanuela", "emily", "emma", "enrica", "erica",
+  "erika", "ester", "eva", "fabiana", "fabiola", "federica", "filomena", "fiorella",
+  "flavia", "francesca", "gaia", "gelsomina", "giada", "ginevra", "giorgia", "giovanna",
+  "gisela", "giulia", "giuliana", "giuseppina", "giusy", "grazia", "graziella", "greta",
+  "hannah", "ida", "ilaria", "immacolata", "irene", "isabella", "jessica", "katia",
+  "laura", "lauren", "letizia", "lidia", "liliana", "loredana", "lorena", "luana",
+  "lucia", "luciana", "lucrezia", "ludovica", "luisa", "maddalena", "manuela", "marcella",
+  "margherita", "maria", "mariaantonietta", "mariacristina", "mariagrazia", "marianna",
+  "marilena", "marina", "marta", "martina", "marzia", "mathilde", "matilde", "melania",
+  "michela", "milena", "miriam", "miriana", "monica", "nadia", "naike", "nicole",
+  "nicoletta", "noemi", "nunzia", "olga", "ornella", "pamela", "paola", "patrizia",
+  "rachel", "raffaella", "rebecca", "renata", "rita", "roberta", "rosalba", "rosanna",
+  "rosaria", "rossella", "sabrina", "sara", "sarah", "serena", "silvana", "silvia",
+  "simona", "sofia", "sonia", "sophie", "stefania", "susanna", "tamara", "teresa",
+  "tiziana", "valentina", "valeria", "vanessa", "veronica", "viola", "vittoria",
+  "viviana", "weronika", "zaira", "zoe", "mia",
+  // Maschili italiani & internazionali non ambigui
+  "achille", "adriano", "alberto", "alessandro", "alessio", "alex", "alfonso", "alfredo",
+  "amedeo", "andrea", "andrew", "angelo", "antonio", "armando", "arturo", "aurelio",
+  "biagio", "brian", "carmine", "cesare", "christian", "ciro", "claudio", "corrado",
+  "cristian", "daniele", "dario", "david", "davide", "diego", "domenico", "edoardo",
+  "emanuele", "emilio", "enrico", "enzo", "ernesto", "ettore", "ezio", "fabio",
+  "fabrizio", "fausto", "federico", "ferdinando", "filippo", "flavio", "francesco",
+  "gabriele", "gaetano", "gennaro", "giacomo", "giampiero", "giancarlo", "gianluca",
+  "gianmarco", "gianpaolo", "giovanni", "giulio", "giuseppe", "guido", "hiten", "ivan",
+  "ivano", "jacopo", "john", "kevin", "lorenzo", "luca", "luigi", "manuel", "marcello",
+  "marco", "mario", "mark", "massimiliano", "massimo", "matteo", "mattia", "maurizio",
+  "michael", "michele", "mirko", "nicola", "nicolo", "omar", "oscar", "paolo", "pasquale",
+  "paul", "peter", "pierluigi", "piero", "pietro", "raffaele", "renato", "riccardo",
+  "roberto", "rodolfo", "ruggero", "salvatore", "samuele", "sandro", "sebastiano",
+  "sergio", "silvio", "simone", "stefano", "tim", "tommaso", "umberto", "valerio",
+  "vincenzo", "vittorio", "walter", "yuri",
+]);
+
+const CORPORATE_LEGAL_FORM_RE =
+  /\b(?:s\.?r\.?l\.?s?\.?|s\.?p\.?a\.?|s\.?n\.?c\.?|s\.?a\.?s\.?|coop(?:erativa)?|onlus|a\.?s\.?d\.?)\b/i;
+
+const CORPORATE_STRONG_EVENT_RE =
+  /\b(?:evento\s+aziendal[ei]|aziendal[ei]|corporate|b2b)\b/i;
+
+const CORPORATE_ORG_NAME_RE =
+  /\b(?:agritalia|cisalpina|tim\s+motorola|progetto\s+acque|napoli\s+woman|memodo|first\s+class|nuove\s+frontiere|partner[-\s]?graf|micron|medical\s+net|atis|cfa|cipe|bottega\s+noce|aaroi|emac|sacs|cariparma|iniziativa|studio\s+notarile|studio\s+legale|studio\s+medico|assicurazioni|banca|confindustria|fondazione|associazione|comune\s+di|camera\s+di\s+commercio|universit[àa]|scuola|ospedale|farmacia|clinica|hotel|gruppo\s+[a-z]{3,})\b/i;
+
+const PERSONAL_EVENT_GUARD_FOR_CORP_RE =
+  /\b(?:matrimoni[oa]|matr\.?|nozze|wedding|battesim[oi]|batt\.?|comunion[ei]|cresim[ae]|laure[ae]|18\s*(?:°|º|mo|esimo|anni)|anniversari[oi])\b/i;
+
+const PAREN_OPERATIONAL_NOISE_RE =
+  /\b(?:acc|rob|anto|ssn|rosaria|roberto|pax|sala|tufo|bianca|pagodina|wedding|open|wapp|chiedere|preventivo|cliente|amici|amica|zia|figlia|cugina|festeggiata|germania|marano|ruesch|unione|nov|mar|lug|serali|st\b|sb\b|sbc|sbp|stc|stp|scad|opzione)\b/i;
+
+function normalizeNameToken(token?: string | null): string {
+  return String(token || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-zA-Z]/g, "")
+    .toLowerCase();
+}
+
+function isUnambiguousGivenNameToken(token?: string | null): boolean {
+  const norm = normalizeNameToken(token);
+  return norm.length >= 2 && UNAMBIGUOUS_SINGLE_GIVEN_NAMES.has(norm);
+}
+
+/**
+ * Riconosce in modo deterministico se un evento/nominativo appartiene a un'Azienda o Ente
+ * (es. Agritalia, Cisalpina, TIM Motorola, Progetto Acque, Memodo srl, Partner-Graf Srl),
+ * proteggendo eventi personali che citano nomi brevi (es. "App conferma matr Tim").
+ */
+export function isCorporateEntityName(input: {
+  name?: string | null;
+  sottoTipo?: string | null;
+  gcalRawSummary?: string | null;
+  email?: string | null;
+}): boolean {
+  const name = String(input?.name || "").trim();
+  const sottoTipo = String(input?.sottoTipo || "").trim();
+  const summary = String(input?.gcalRawSummary || "").trim();
+  const combined = `${name} ${sottoTipo} ${summary}`.trim();
+  if (!combined) return false;
+
+  const hasLegalForm = CORPORATE_LEGAL_FORM_RE.test(combined);
+  const hasStrongCorpLabel = CORPORATE_STRONG_EVENT_RE.test(combined);
+  const hasPersonalGuard = PERSONAL_EVENT_GUARD_FOR_CORP_RE.test(`${sottoTipo} ${summary}`);
+
+  if (hasPersonalGuard && !hasLegalForm && !hasStrongCorpLabel) {
+    return false;
+  }
+
+  if (hasLegalForm || hasStrongCorpLabel) return true;
+  if (CORPORATE_ORG_NAME_RE.test(`${name} ${summary}`)) return true;
+  return false;
+}
+
+function stripSchedaNoiseFromName(input?: string | null): string {
+  let s = String(input || "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  // Rimuove badge demo/test tra parentesi quadre o a fine stringa (es. "[DEMO]", "[DEMO LIVE]", "Demo")
+  s = s
+    .replace(/\[\s*demo(?:\s+live)?\s*\]/gi, " ")
+    .replace(/\s*\(\s*demo(?:\s+live)?\s*\)\s*/gi, " ")
+    .replace(/\s+demo(?:\s+live)?$/i, " ")
+    .trim();
+  // Rimuove suffissi evento dopo trattino lungo/medio/corto (es. "— Battesimo Sara", "- Comunione Giulia")
+  s = s
+    .replace(
+      /\s*[—–-]\s*(?:battesimo|comunione|cresima|compleanno|18\s*(?:°|º|mo|esimo|anni)|laurea|matrimonio|anniversario|evento\s+(?:aziendale|privato)|festa\s+privata)\b.*$/i,
+      " "
+    )
+    .trim();
+  // Rimuove anche suffissi evento inline senza trattino (es. "Famiglia Ferretti Battesimo Sara")
+  s = s
+    .replace(/^(.{2,}?)\s+(?:battesimo|comunione|cresima)\s+[A-Za-zÀ-ÿ']+$/i, "$1")
+    .trim();
+  // Rimuove prefissi "Famiglia " / "Fam. " (non sono mai un nome di battesimo)
+  s = s.replace(/^\s*(?:famiglia|fam\.)\s+/i, "");
+  return s.replace(/^[-—–\s]+|[-—–\s]+$/g, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Classifica l'identità per la Scheda Unica del Calendario secondo la regola italiana di Roberto:
+ * - Aziende / Enti -> `tipoCliente: "azienda"`, `ragioneSociale` (+ eventuale `referenteAziendale`), mai Nome/Cognome.
+ * - Rimuove sempre rumore da nome (`Famiglia`, `[DEMO]`, `— Battesimo Sara`, ecc.) prima di dividere.
+ * - Privato a 1 sola parola -> se è un nome proprio certo va in `nome`, altrimenti va in `cognome` (es. Roberti, Moschini, Ferretti).
+ * - Cognomi composti italiani (De Peppo, Di Palo, De Rosa) e coppie di cognomi (Borrelli Esposito) -> `cognome`.
+ * - Nome + Cognome/i (Erica Rampini Borghese, Maria Giulia) -> `nome` + `cognome` (con inversione automatica se Cognome Nome).
+ */
+export function classifyClientIdentityForScheda(input: {
+  fullName?: string | null;
+  sottoTipo?: string | null;
+  gcalRawSummary?: string | null;
+  email?: string | null;
+  savedTipoCliente?: "privato" | "azienda";
+  ragioneSocialeHint?: string | null;
+}): ClassifiedClientIdentity {
+  const rawOriginal = String(input?.fullName || "").replace(/\s+/g, " ").trim();
+  const raw = stripSchedaNoiseFromName(rawOriginal);
+  const isUnknown = !raw || raw.toLowerCase() === DEFAULT_UNKNOWN_CLIENT_NAME.toLowerCase();
+  const summary = String(input?.gcalRawSummary || "").trim();
+  const ragioneHint = stripSchedaNoiseFromName(input?.ragioneSocialeHint);
+
+  const isAzienda =
+    input?.savedTipoCliente === "azienda" ||
+    Boolean(ragioneHint) ||
+    isCorporateEntityName({
+      name: isUnknown ? "" : raw,
+      sottoTipo: input?.sottoTipo,
+      gcalRawSummary: summary,
+      email: input?.email,
+    });
+
+  if (isAzienda) {
+    const parens = [...summary.matchAll(/\(([^()]+)\)/g)]
+      .map((m) => m[1].trim())
+      .filter((p) => p.length >= 2 && /[a-zA-ZÀ-ÿ]{2,}/.test(p) && !/\d{4,}/.test(p));
+
+    const corpParen = parens.find(
+      (p) => CORPORATE_LEGAL_FORM_RE.test(p) || CORPORATE_ORG_NAME_RE.test(p)
+    );
+    const personParen = parens.find(
+      (p) =>
+        p !== corpParen &&
+        !PAREN_OPERATIONAL_NOISE_RE.test(p) &&
+        !CORPORATE_LEGAL_FORM_RE.test(p) &&
+        !CORPORATE_ORG_NAME_RE.test(p)
+    );
+
+    const rawClean = isUnknown ? "" : raw;
+    if (ragioneHint) {
+      const refFromRaw =
+        rawClean && rawClean.toLowerCase() !== ragioneHint.toLowerCase() ? rawClean : "";
+      return {
+        tipoCliente: "azienda",
+        ragioneSociale: ragioneHint,
+        referenteAziendale: refFromRaw || (personParen ? smartTitleCase(personParen) : ""),
+        nome: "",
+        cognome: "",
+        partner: "",
+      };
+    }
+
+    const rawTokens = rawClean.split(/\s+/).filter(Boolean);
+    const rawLooksLikePerson =
+      rawTokens.length >= 2 &&
+      !CORPORATE_LEGAL_FORM_RE.test(rawClean) &&
+      !CORPORATE_ORG_NAME_RE.test(rawClean) &&
+      isUnambiguousGivenNameToken(rawTokens[0]);
+
+    if (corpParen && rawLooksLikePerson) {
+      return {
+        tipoCliente: "azienda",
+        ragioneSociale: smartTitleCase(corpParen),
+        referenteAziendale: smartTitleCase(rawClean),
+        nome: "",
+        cognome: "",
+        partner: "",
+      };
+    }
+
+    return {
+      tipoCliente: "azienda",
+      ragioneSociale: rawClean || (corpParen ? smartTitleCase(corpParen) : ""),
+      referenteAziendale: personParen ? smartTitleCase(personParen) : "",
+      nome: "",
+      cognome: "",
+      partner: "",
+    };
+  }
+
+  if (isUnknown) {
+    return {
+      tipoCliente: "privato",
+      ragioneSociale: "",
+      referenteAziendale: "",
+      nome: "",
+      cognome: "",
+      partner: "",
+    };
+  }
+
+  const ampParts = raw
+    .split(/\s+&\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const first = ampParts[0] || "";
+  const partner = ampParts.slice(1).join(" & ");
+  const tokens = first.split(/\s+/).filter(Boolean);
+
+  if (tokens.length === 1) {
+    if (isUnambiguousGivenNameToken(tokens[0])) {
+      return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: tokens[0], cognome: "", partner };
+    }
+    return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: "", cognome: tokens[0], partner };
+  }
+
+  if (tokens.length === 2) {
+    if (COMPOUND_SURNAME_PREFIXES.has(tokens[0].toLowerCase())) {
+      return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: "", cognome: first, partner };
+    }
+    const firstIsGiven = isUnambiguousGivenNameToken(tokens[0]);
+    const secondIsGiven = isUnambiguousGivenNameToken(tokens[1]);
+    if (firstIsGiven) {
+      return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: tokens[0], cognome: tokens[1], partner };
+    }
+    if (secondIsGiven) {
+      return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: tokens[1], cognome: tokens[0], partner };
+    }
+    // Due cognomi affiancati (es. "Borrelli Esposito", "Ciccarelli Arpaia", "Zollo Fantasia")
+    return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: "", cognome: first, partner };
+  }
+
+  // 3+ parole
+  if (COMPOUND_SURNAME_PREFIXES.has(tokens[0].toLowerCase())) {
+    if (tokens.length === 3 && isUnambiguousGivenNameToken(tokens[2])) {
+      return {
+        tipoCliente: "privato",
+        ragioneSociale: "",
+        referenteAziendale: "",
+        nome: tokens[2],
+        cognome: `${tokens[0]} ${tokens[1]}`,
+        partner,
+      };
+    }
+    return { tipoCliente: "privato", ragioneSociale: "", referenteAziendale: "", nome: "", cognome: first, partner };
+  }
+
+  return {
+    tipoCliente: "privato",
+    ragioneSociale: "",
+    referenteAziendale: "",
+    nome: tokens[0],
+    cognome: tokens.slice(1).join(" "),
+    partner,
+  };
+}
+
 /** Estrae tutte le email valide (escludendo segreteria / Google Calendar) da testo + attendees. */
 function extractEmails(
   haystack: string,
@@ -1670,7 +1968,7 @@ export function parseSmartGCalEvent(input: SmartGCalParseInput): SmartGCalParseR
   ) {
     sottoTipo = "Compleanno";
   } else if (
-    /\b(?:evento\s+aziendale|aziendale|corporate|pop\s*up|cisalpina|tim\s+motorola|agritalia|medical\s+net|progetto\s+acque|memodo|atis\s+srls)\b/i.test(
+    /\b(?:evento\s+aziendale|aziendale|corporate|pop\s*up|cisalpina|tim\s+motorola|agritalia|medical\s+net|progetto\s+acque|memodo|atis\s+srls|micron|first\s+class|nuove\s+frontiere|napoli\s+woman|aaroi|emac|bottega\s+noce|cipe|sacs|cariparma|iniziativa|partner[-\s]?graf)\b/i.test(
       typeHaystack
     )
   ) {

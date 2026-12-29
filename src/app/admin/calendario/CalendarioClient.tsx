@@ -23,6 +23,7 @@ import type {
 } from "@/lib/localDb";
 import { normalizeTipoEsclusiva, isTufoSide, SEMI_ESCLUSIVA_FORMULE } from "@/lib/contractMeta";
 import {
+  classifyClientIdentityForScheda,
   formatClientCode,
   formatEventCode,
   hasRecordedPaymentForEvent,
@@ -171,6 +172,8 @@ interface CalendarEvent {
   isInternalMemo?: boolean;
   hasIncompleteData?: boolean;
   clientId?: string;
+  clientTipoCliente?: "privato" | "azienda";
+  clientRagioneSociale?: string;
   sottoTipo?: string;
   contractCode?: string;
   gcalRawSummary?: string;
@@ -551,20 +554,17 @@ function extractTimeHHMM(raw?: string | null): string | undefined {
   return /^\d{2}:\d{2}$/.test(part) ? part : undefined;
 }
 
-function splitNameForScheda(fullName?: string): { nome: string; cognome: string; partner: string } {
-  const raw = String(fullName || "").trim();
-  if (!raw || raw.toLowerCase() === "cliente da definire") {
-    return { nome: "", cognome: "", partner: "" };
+function getSchedaDisplayName(scheda: CalendarSchedaUnica, fallback: string): string {
+  if (scheda.tipoCliente === "azienda") {
+    return (
+      String(scheda.ragioneSociale || "").trim() ||
+      [scheda.nome, scheda.cognome].filter(Boolean).join(" ").trim() ||
+      fallback
+    );
   }
-  const ampParts = raw.split(/\s+&\s+/).map((s) => s.trim()).filter(Boolean);
-  const first = ampParts[0] || "";
-  const partner = ampParts.slice(1).join(" & ");
-  const toks = first.split(/\s+/).filter(Boolean);
-  return {
-    nome: toks[0] || "",
-    cognome: toks.slice(1).join(" "),
-    partner,
-  };
+  const primary = [scheda.nome, scheda.cognome].filter(Boolean).join(" ").trim();
+  if (primary && scheda.partner) return `${primary} & ${scheda.partner}`;
+  return primary || fallback;
 }
 
 function mapSiglaToSalaSelectValue(evt: CalendarEvent): string {
@@ -615,16 +615,38 @@ function buildInitialSchedaForm(
         a.id === evt.id ||
         (evt.gcalId && (a as any).gcal_id === evt.gcalId))
   );
-  const nameSplit = splitNameForScheda(evt.clientName);
-  const isWedding = evt.tipo === "wedding" || /matrimon/i.test(String(evt.sottoTipo || ""));
+  const apptRawCombined = matchedAppt
+    ? [matchedAppt.nome, matchedAppt.cognome].filter(Boolean).join(" ").trim()
+    : "";
+  const apptHasDirtyName =
+    Boolean(apptRawCombined) &&
+    /\[\s*demo|^\s*(?:famiglia|fam\.)\s+|[—–]\s*|\b(?:battesimo|comunione|cresima|compleanno)\b/i.test(
+      apptRawCombined
+    );
+  const classified = classifyClientIdentityForScheda({
+    fullName: apptHasDirtyName ? apptRawCombined : evt.clientName || apptRawCombined,
+    sottoTipo: saved?.sottoTipoEvento || matchedAppt?.sotto_tipo_evento || evt.sottoTipo,
+    gcalRawSummary: evt.gcalRawSummary,
+    email: saved?.email ?? matchedAppt?.email ?? evt.email,
+    savedTipoCliente: saved?.tipoCliente || evt.clientTipoCliente,
+    ragioneSocialeHint: saved?.ragioneSociale || evt.clientRagioneSociale,
+  });
+  const effectiveTipoCliente: "privato" | "azienda" =
+    saved?.tipoCliente || evt.clientTipoCliente || classified.tipoCliente;
+  const isAziendaInit = effectiveTipoCliente === "azienda";
+  const isWedding =
+    !isAziendaInit &&
+    (evt.tipo === "wedding" || /matrimon/i.test(String(saved?.sottoTipoEvento || evt.sottoTipo || "")));
   const defaultSottoTipo =
     saved?.sottoTipoEvento ||
     matchedAppt?.sotto_tipo_evento ||
     (evt.sottoTipo && evt.sottoTipo !== "Visita / Appuntamento" && evt.sottoTipo !== "Evento"
       ? evt.sottoTipo
-      : isWedding
-        ? "Matrimonio"
-        : "Evento Privato");
+      : isAziendaInit
+        ? "Evento Aziendale"
+        : isWedding
+          ? "Matrimonio"
+          : "Evento Privato");
   const rawRito = String(evt.ritoNota || matchedAppt?.preferenze?.tipoCerimonia || "").toLowerCase();
   const inferredRito: "si" | "no" | "da_definire" =
     saved?.ritoInVilla ||
@@ -653,11 +675,22 @@ function buildInitialSchedaForm(
         : matchedAppt?.ospitiPrevisti && matchedAppt.ospitiPrevisti > 0
           ? matchedAppt.ospitiPrevisti
           : undefined;
+  const legacySavedCompany = [saved?.nome, saved?.cognome].filter(Boolean).join(" ").trim();
 
   return {
-    nome: saved?.nome ?? matchedAppt?.nome ?? nameSplit.nome,
-    cognome: saved?.cognome ?? matchedAppt?.cognome ?? nameSplit.cognome,
-    partner: saved?.partner ?? matchedAppt?.partnerNome ?? nameSplit.partner,
+    nome: isAziendaInit
+      ? ""
+      : (saved?.nome ?? (matchedAppt && !apptHasDirtyName ? matchedAppt.nome : undefined) ?? classified.nome),
+    cognome: isAziendaInit
+      ? ""
+      : (saved?.cognome ?? (matchedAppt && !apptHasDirtyName ? matchedAppt.cognome : undefined) ?? classified.cognome),
+    ragioneSociale: isAziendaInit
+      ? (saved?.ragioneSociale ?? (legacySavedCompany || classified.ragioneSociale))
+      : "",
+    referenteAziendale: isAziendaInit
+      ? (saved?.referenteAziendale ?? (saved?.partner || classified.referenteAziendale))
+      : "",
+    partner: isAziendaInit ? "" : (saved?.partner ?? matchedAppt?.partnerNome ?? classified.partner),
     email: saved?.email ?? matchedAppt?.email ?? evt.email ?? "",
     telefono: saved?.telefono ?? matchedAppt?.telefono ?? evt.telefono ?? "",
     tipoEvento: saved?.tipoEvento || (isWedding ? "wedding" : "privato"),
@@ -669,9 +702,7 @@ function buildInitialSchedaForm(
     preferenzaSalaTurno: saved?.preferenzaSalaTurno || mapSiglaToSalaSelectValue(evt),
     stile: saved?.stile ?? matchedAppt?.preferenze?.stileMood ?? "",
     ritoInVilla: inferredRito,
-    tipoCliente:
-      saved?.tipoCliente ||
-      (/aziend/i.test(`${evt.sottoTipo || ""} ${evt.gcalRawSummary || ""}`) ? "azienda" : "privato"),
+    tipoCliente: effectiveTipoCliente,
     noteLibere: saved?.noteLibere ?? matchedAppt?.note ?? "",
     esitoVisita:
       saved?.esitoVisita ||
@@ -692,12 +723,22 @@ function buildInitialSchedaForm(
 function buildPreventivoHrefFromScheda(evt: CalendarEvent, s: CalendarSchedaUnica): string {
   const params = new URLSearchParams();
   if (evt.clientId) params.set("clientId", evt.clientId);
-  if (s.nome) params.set("nome", s.nome);
-  if (s.cognome) params.set("cognome", s.cognome);
-  if (s.partner) params.set("partner", s.partner);
+  if (s.tipoCliente === "azienda") {
+    if (s.ragioneSociale || s.nome) params.set("nome", s.ragioneSociale || s.nome || "");
+    if (s.referenteAziendale) params.set("cognome", s.referenteAziendale);
+  } else {
+    if (s.nome) params.set("nome", s.nome);
+    if (s.cognome) params.set("cognome", s.cognome);
+    if (s.partner) params.set("partner", s.partner);
+  }
   if (s.email) params.set("email", s.email);
   if (s.telefono) params.set("telefono", s.telefono);
-  params.set("tipo", /matrimon/i.test(s.sottoTipoEvento || "") || s.tipoEvento === "wedding" ? "wedding" : "eventi");
+  params.set(
+    "tipo",
+    s.tipoCliente !== "azienda" && (/matrimon/i.test(s.sottoTipoEvento || "") || s.tipoEvento === "wedding")
+      ? "wedding"
+      : "eventi"
+  );
   const targetDate = s.dataEvento || evt.optionTargetDate || (evt.tipo !== "visita" ? evt.data : "");
   if (targetDate) params.set("data", targetDate);
   const total = (s.adulti || 0) + (s.bambini || 0);
@@ -715,9 +756,14 @@ function buildContractHrefFromScheda(evt: CalendarEvent, s: CalendarSchedaUnica)
   params.set("tipo_esclusiva", optSpec.formula === "esclusiva" ? "esclusiva" : "semi_esclusiva");
   if (optSpec.formula !== "esclusiva") params.set("formula", optSpec.formula);
   if (evt.clientId) params.set("client_id", evt.clientId);
-  if (s.nome) params.set("nome", s.nome);
-  if (s.cognome) params.set("cognome", s.cognome);
-  if (s.partner) params.set("partner", s.partner);
+  if (s.tipoCliente === "azienda") {
+    if (s.ragioneSociale || s.nome) params.set("nome", s.ragioneSociale || s.nome || "");
+    if (s.referenteAziendale) params.set("cognome", s.referenteAziendale);
+  } else {
+    if (s.nome) params.set("nome", s.nome);
+    if (s.cognome) params.set("cognome", s.cognome);
+    if (s.partner) params.set("partner", s.partner);
+  }
   if (s.telefono) params.set("telefono", s.telefono);
   if (s.email) params.set("email", s.email);
   if (evt.isQuickOption && evt.quoteId) params.set("opzione", evt.quoteId);
@@ -1225,11 +1271,7 @@ function buildEvents(
 
   const applySchedaDisplay = (ev: CalendarEvent, scheda?: CalendarSchedaUnica): CalendarEvent => {
     if (!scheda) return ev;
-    const primary = [scheda.nome, scheda.cognome].filter(Boolean).join(" ").trim();
-    const displayClient =
-      primary && scheda.partner
-        ? `${primary} & ${scheda.partner}`
-        : primary || ev.clientName;
+    const displayClient = getSchedaDisplayName(scheda, ev.clientName);
     const totalPax = (scheda.adulti || 0) + (scheda.bambini || 0);
     return {
       ...ev,
@@ -1438,6 +1480,8 @@ function buildEvents(
           id: String(q.id),
           quoteId: String(q.id),
           clientId: q.client_id ? String(q.client_id) : undefined,
+          clientTipoCliente: q.clients?.tipo_cliente === "azienda" ? "azienda" : undefined,
+          clientRagioneSociale: q.clients?.ragione_sociale ? String(q.clients.ragione_sociale) : undefined,
           contractCode: q.contract_code || matchedGcal?.contract_code,
           sottoTipo: q.sotto_tipo_evento || matchedGcal?.sotto_tipo_evento,
           isGCal: matchedIsGCal,
@@ -3137,11 +3181,7 @@ export default function CalendarioClient({
         ...prev,
         [res.overrideKey]: res.scheda,
       }));
-      const primary = [res.scheda.nome, res.scheda.cognome].filter(Boolean).join(" ").trim();
-      const updatedClientName =
-        primary && res.scheda.partner
-          ? `${primary} & ${res.scheda.partner}`
-          : primary || selectedEvent.clientName;
+      const updatedClientName = getSchedaDisplayName(res.scheda, selectedEvent.clientName);
       const totalPax = (res.scheda.adulti || 0) + (res.scheda.bambini || 0);
       setSelectedEvent((prev) =>
         prev
@@ -6183,83 +6223,200 @@ export default function CalendarioClient({
             )}
 
             {/* ================================================================= */}
-            {/* FORM SCHEDA UNICA (14 CAMPI EDITABILI IN-PLACE — ADMIN & SEGRETERIA) */}
+            {/* FORM SCHEDA UNICA EDITABILE IN-PLACE (ADMIN & SEGRETERIA)          */}
             {/* ================================================================= */}
+            {(() => {
+              const isAziendaScheda = schedaForm.tipoCliente === "azienda";
+              const isWeddingScheda =
+                !isAziendaScheda &&
+                (schedaForm.sottoTipoEvento === "Matrimonio" ||
+                  (schedaForm.tipoEvento === "wedding" && !schedaForm.sottoTipoEvento));
+              return (
             <div style={{ display: "flex", flexDirection: "column", gap: "0.95rem" }}>
               {/* Sezione 1: Dati Cliente & Evento */}
               <div style={{ background: "#faf8f5", border: "1px solid #e7e0d4", borderRadius: "14px", padding: "0.95rem", display: "flex", flexDirection: "column", gap: "0.75rem" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.4rem" }}>
                   <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.6px" }}>
-                    1. Dati Cliente &amp; Evento
+                    1. {isAziendaScheda ? "Dati Azienda / Ente & Evento" : "Dati Cliente & Evento"}
                   </span>
-                  <div style={{ display: "inline-flex", gap: "0.3rem" }}>
-                    {(["privato", "azienda"] as const).map((tc) => (
+                  <div style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: "0.35rem" }}>
+                    {!isAziendaScheda && (
                       <button
-                        key={tc}
                         type="button"
-                        aria-pressed={schedaForm.tipoCliente === tc}
-                        onClick={() => setSchedaForm({ ...schedaForm, tipoCliente: tc })}
+                        onClick={() =>
+                          setSchedaForm({
+                            ...schedaForm,
+                            nome: schedaForm.cognome || "",
+                            cognome: schedaForm.nome || "",
+                          })
+                        }
+                        title="Scambia istantaneamente Nome e Cognome"
                         style={{
-                          padding: "0.26rem 0.62rem",
+                          padding: "0.26rem 0.58rem",
                           borderRadius: "999px",
-                          border: schedaForm.tipoCliente === tc ? "1.5px solid #1e1b18" : "1px solid #d6d3d1",
-                          background: schedaForm.tipoCliente === tc ? "#1e1b18" : "#ffffff",
-                          color: schedaForm.tipoCliente === tc ? "#ffffff" : "#57534e",
+                          border: "1px solid #d6cebf",
+                          background: "#ffffff",
+                          color: "#57534e",
                           fontSize: "0.72rem",
-                          fontWeight: 800,
+                          fontWeight: 700,
                           cursor: "pointer",
                           fontFamily: "inherit",
                         }}
                       >
-                        {tc === "privato" ? "👤 Privato" : "🏢 Azienda"}
+                        ⇄ Inverti Nome/Cognome
                       </button>
-                    ))}
+                    )}
+                    <div style={{ display: "inline-flex", gap: "0.3rem" }}>
+                      {(["privato", "azienda"] as const).map((tc) => (
+                        <button
+                          key={tc}
+                          type="button"
+                          aria-pressed={schedaForm.tipoCliente === tc}
+                          onClick={() => {
+                            if (tc === schedaForm.tipoCliente) return;
+                            if (tc === "azienda") {
+                              const nextCompany =
+                                schedaForm.ragioneSociale ||
+                                [schedaForm.nome, schedaForm.cognome].filter(Boolean).join(" ").trim();
+                              setSchedaForm({
+                                ...schedaForm,
+                                tipoCliente: "azienda",
+                                ragioneSociale: nextCompany,
+                                referenteAziendale: schedaForm.referenteAziendale || schedaForm.partner || "",
+                                nome: "",
+                                cognome: "",
+                                partner: "",
+                                tipoEvento: "privato",
+                                sottoTipoEvento:
+                                  schedaForm.sottoTipoEvento === "Matrimonio" || !schedaForm.sottoTipoEvento
+                                    ? "Evento Aziendale"
+                                    : schedaForm.sottoTipoEvento,
+                              });
+                            } else {
+                              const candidate =
+                                schedaForm.referenteAziendale || schedaForm.ragioneSociale || "";
+                              const reverted = classifyClientIdentityForScheda({
+                                fullName: candidate,
+                                savedTipoCliente: "privato",
+                              });
+                              setSchedaForm({
+                                ...schedaForm,
+                                tipoCliente: "privato",
+                                ragioneSociale: "",
+                                referenteAziendale: "",
+                                nome: reverted.nome,
+                                cognome: reverted.cognome,
+                                partner: reverted.partner,
+                              });
+                            }
+                          }}
+                          style={{
+                            padding: "0.26rem 0.62rem",
+                            borderRadius: "999px",
+                            border: schedaForm.tipoCliente === tc ? "1.5px solid #1e1b18" : "1px solid #d6d3d1",
+                            background: schedaForm.tipoCliente === tc ? "#1e1b18" : "#ffffff",
+                            color: schedaForm.tipoCliente === tc ? "#ffffff" : "#57534e",
+                            fontSize: "0.72rem",
+                            fontWeight: 800,
+                            cursor: "pointer",
+                            fontFamily: "inherit",
+                          }}
+                        >
+                          {tc === "privato" ? "👤 Privato" : "🏢 Azienda"}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
-                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.65rem" }}>
-                  <div>
-                    <label htmlFor="su-nome" style={MODAL_LABEL}>Nome *</label>
-                    <input
-                      id="su-nome"
-                      type="text"
-                      value={schedaForm.nome || ""}
-                      onChange={(e) => setSchedaForm({ ...schedaForm, nome: e.target.value })}
-                      placeholder="Nome o coppia"
-                      style={MODAL_INPUT}
-                    />
+                {isAziendaScheda ? (
+                  <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: "0.65rem" }}>
+                    <div>
+                      <label htmlFor="su-azienda" style={MODAL_LABEL}>
+                        Nome Azienda / Ente <span aria-hidden="true">*</span>
+                      </label>
+                      <input
+                        id="su-azienda"
+                        name="ragioneSociale"
+                        type="text"
+                        autoComplete="organization"
+                        value={schedaForm.ragioneSociale || ""}
+                        onChange={(e) => setSchedaForm({ ...schedaForm, ragioneSociale: e.target.value })}
+                        placeholder="Es. Agritalia, Cisalpina, Memodo Srl"
+                        aria-describedby="su-azienda-help"
+                        required
+                        style={MODAL_INPUT}
+                      />
+                      <span id="su-azienda-help" style={{ display: "block", marginTop: "0.2rem", fontSize: "0.68rem", color: "#78716c" }}>
+                        Denominazione aziendale o ente intestatario dell&apos;evento.
+                      </span>
+                    </div>
+                    <div>
+                      <label htmlFor="su-ref-azienda" style={MODAL_LABEL}>Referente Aziendale (opzionale)</label>
+                      <input
+                        id="su-ref-azienda"
+                        name="referenteAziendale"
+                        type="text"
+                        autoComplete="name"
+                        value={schedaForm.referenteAziendale || ""}
+                        onChange={(e) => setSchedaForm({ ...schedaForm, referenteAziendale: e.target.value })}
+                        placeholder="Es. Sabrina, Dott. Rossi"
+                        style={MODAL_INPUT}
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label htmlFor="su-cognome" style={MODAL_LABEL}>Cognome</label>
-                    <input
-                      id="su-cognome"
-                      type="text"
-                      value={schedaForm.cognome || ""}
-                      onChange={(e) => setSchedaForm({ ...schedaForm, cognome: e.target.value })}
-                      placeholder="Cognome"
-                      style={MODAL_INPUT}
-                    />
+                ) : (
+                  <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.65rem" }}>
+                    <div>
+                      <label htmlFor="su-nome" style={MODAL_LABEL}>Nome</label>
+                      <input
+                        id="su-nome"
+                        name="nome"
+                        type="text"
+                        autoComplete="given-name"
+                        value={schedaForm.nome || ""}
+                        onChange={(e) => setSchedaForm({ ...schedaForm, nome: e.target.value })}
+                        placeholder="Es. Erica (opzionale se solo cognome)"
+                        style={MODAL_INPUT}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="su-cognome" style={MODAL_LABEL}>Cognome</label>
+                      <input
+                        id="su-cognome"
+                        name="cognome"
+                        type="text"
+                        autoComplete="family-name"
+                        value={schedaForm.cognome || ""}
+                        onChange={(e) => setSchedaForm({ ...schedaForm, cognome: e.target.value })}
+                        placeholder="Es. Roberti, Moschini"
+                        style={MODAL_INPUT}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="su-partner" style={MODAL_LABEL}>Partner / 2° Nominativo</label>
+                      <input
+                        id="su-partner"
+                        name="partner"
+                        type="text"
+                        value={schedaForm.partner || ""}
+                        onChange={(e) => setSchedaForm({ ...schedaForm, partner: e.target.value })}
+                        placeholder="Opzionale"
+                        style={MODAL_INPUT}
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label htmlFor="su-partner" style={MODAL_LABEL}>Partner / 2° Nominativo</label>
-                    <input
-                      id="su-partner"
-                      type="text"
-                      value={schedaForm.partner || ""}
-                      onChange={(e) => setSchedaForm({ ...schedaForm, partner: e.target.value })}
-                      placeholder="Opzionale"
-                      style={MODAL_INPUT}
-                    />
-                  </div>
-                </div>
+                )}
 
                 <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "0.65rem" }}>
                   <div>
                     <label htmlFor="su-tel" style={MODAL_LABEL}>Telefono</label>
                     <input
                       id="su-tel"
+                      name="telefono"
                       type="tel"
                       inputMode="tel"
+                      autoComplete="tel"
                       value={schedaForm.telefono || ""}
                       onChange={(e) => setSchedaForm({ ...schedaForm, telefono: e.target.value })}
                       placeholder="+39 333..."
@@ -6270,7 +6427,9 @@ export default function CalendarioClient({
                     <label htmlFor="su-email" style={MODAL_LABEL}>Email</label>
                     <input
                       id="su-email"
+                      name="email"
                       type="email"
+                      autoComplete="email"
                       value={schedaForm.email || ""}
                       onChange={(e) => setSchedaForm({ ...schedaForm, email: e.target.value })}
                       placeholder="nome@email.it"
@@ -6281,14 +6440,32 @@ export default function CalendarioClient({
                     <label htmlFor="su-tipo" style={MODAL_LABEL}>Tipo Evento</label>
                     <select
                       id="su-tipo"
-                      value={schedaForm.sottoTipoEvento || "Evento Privato"}
+                      name="sottoTipoEvento"
+                      value={schedaForm.sottoTipoEvento || (isAziendaScheda ? "Evento Aziendale" : "Evento Privato")}
                       onChange={(e) => {
                         const val = e.target.value;
-                        setSchedaForm({
-                          ...schedaForm,
-                          sottoTipoEvento: val,
-                          tipoEvento: val === "Matrimonio" ? "wedding" : "privato",
-                        });
+                        if (val === "Evento Aziendale" && schedaForm.tipoCliente !== "azienda") {
+                          const nextCompany =
+                            schedaForm.ragioneSociale ||
+                            [schedaForm.nome, schedaForm.cognome].filter(Boolean).join(" ").trim();
+                          setSchedaForm({
+                            ...schedaForm,
+                            sottoTipoEvento: val,
+                            tipoEvento: "privato",
+                            tipoCliente: "azienda",
+                            ragioneSociale: nextCompany,
+                            referenteAziendale: schedaForm.referenteAziendale || schedaForm.partner || "",
+                            nome: "",
+                            cognome: "",
+                            partner: "",
+                          });
+                        } else {
+                          setSchedaForm({
+                            ...schedaForm,
+                            sottoTipoEvento: val,
+                            tipoEvento: val === "Matrimonio" ? "wedding" : "privato",
+                          });
+                        }
                       }}
                       style={MODAL_INPUT}
                     >
@@ -6379,102 +6556,142 @@ export default function CalendarioClient({
                 </div>
               </div>
 
-              {/* Sezione 2: Stile, Rito in Villa, Questionario & Note */}
+              {/* Sezione 2: Completa SOLO per Matrimoni/Wedding; snella per Azienda ed Eventi (Battesimo, Comunione, ecc.) */}
               <div style={{ background: "#faf8f5", border: "1px solid #e7e0d4", borderRadius: "14px", padding: "0.95rem", display: "flex", flexDirection: "column", gap: "0.7rem" }}>
-                <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.6px" }}>
-                  2. Accoglienza, Stile, Rito &amp; Questionario
-                </span>
-
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
-                  {SCHEDA_STILI.map((st) => {
-                    const active = schedaForm.stile === st;
-                    return (
-                      <button
-                        key={st}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setSchedaForm({ ...schedaForm, stile: active ? "" : st })}
-                        style={{
-                          padding: "0.34rem 0.68rem",
-                          borderRadius: "999px",
-                          border: active ? "1.5px solid #e58c2c" : "1px solid #d6cebf",
-                          background: active ? "#fff7ed" : "#ffffff",
-                          color: active ? "#9a3412" : "#57534e",
-                          fontSize: "0.75rem",
-                          fontWeight: 700,
-                          cursor: "pointer",
-                          fontFamily: "inherit",
-                        }}
-                      >
-                        {st}
-                      </button>
-                    );
-                  })}
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.35rem" }}>
+                  <span style={{ fontSize: "0.74rem", fontWeight: 800, color: "#78716c", textTransform: "uppercase", letterSpacing: "0.6px" }}>
+                    {isWeddingScheda
+                      ? "2. Accoglienza, Stile, Rito & Questionario"
+                      : isAziendaScheda
+                        ? "2. Esigenze Evento Aziendale & Note"
+                        : "2. Note & Dettagli Evento"}
+                  </span>
+                  {!isWeddingScheda && (
+                    <span style={{ fontSize: "0.68rem", fontWeight: 700, color: "#78716c", background: "#f1ede6", borderRadius: "999px", padding: "0.18rem 0.55rem" }}>
+                      {isAziendaScheda
+                        ? "Questionario aziendale snello · campi wedding nascosti"
+                        : "Campi wedding (stile e rito in villa) solo per Matrimoni"}
+                    </span>
+                  )}
                 </div>
 
-                <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.65rem" }}>
-                  <div>
-                    <label htmlFor="su-stile" style={MODAL_LABEL}>Stile / Atmosfera</label>
-                    <input
-                      id="su-stile"
-                      type="text"
-                      value={schedaForm.stile || ""}
-                      onChange={(e) => setSchedaForm({ ...schedaForm, stile: e.target.value })}
-                      placeholder="Es. Romantico, colori chiari..."
-                      style={MODAL_INPUT}
-                    />
-                  </div>
-                  <div>
-                    <span style={MODAL_LABEL}>Rito in Villa</span>
-                    <div style={{ display: "flex", gap: "0.35rem" }}>
-                      {([
-                        { v: "si", l: "💍 Sì" },
-                        { v: "no", l: "No" },
-                        { v: "da_definire", l: "Da def." },
-                      ] as const).map((opt) => (
-                        <button
-                          key={opt.v}
-                          type="button"
-                          aria-pressed={schedaForm.ritoInVilla === opt.v}
-                          onClick={() => setSchedaForm({ ...schedaForm, ritoInVilla: opt.v })}
-                          style={{
-                            flex: 1,
-                            padding: "0.58rem 0.45rem",
-                            borderRadius: "10px",
-                            border: schedaForm.ritoInVilla === opt.v ? "1.5px solid #1e1b18" : "1px solid #e2d7c7",
-                            background: schedaForm.ritoInVilla === opt.v ? "#1e1b18" : "#ffffff",
-                            color: schedaForm.ritoInVilla === opt.v ? "#ffffff" : "#57534e",
-                            fontSize: "0.8rem",
-                            fontWeight: 800,
-                            cursor: "pointer",
-                            fontFamily: "inherit",
-                          }}
-                        >
-                          {opt.l}
-                        </button>
-                      ))}
+                {isWeddingScheda && (
+                  <>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem" }}>
+                      {SCHEDA_STILI.map((st) => {
+                        const active = schedaForm.stile === st;
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setSchedaForm({ ...schedaForm, stile: active ? "" : st })}
+                            style={{
+                              padding: "0.34rem 0.68rem",
+                              borderRadius: "999px",
+                              border: active ? "1.5px solid #e58c2c" : "1px solid #d6cebf",
+                              background: active ? "#fff7ed" : "#ffffff",
+                              color: active ? "#9a3412" : "#57534e",
+                              fontSize: "0.75rem",
+                              fontWeight: 700,
+                              cursor: "pointer",
+                              fontFamily: "inherit",
+                            }}
+                          >
+                            {st}
+                          </button>
+                        );
+                      })}
                     </div>
-                  </div>
-                </div>
+
+                    <div className="tda-mobile-stack-1" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "0.65rem" }}>
+                      <div>
+                        <label htmlFor="su-stile" style={MODAL_LABEL}>Stile / Atmosfera</label>
+                        <input
+                          id="su-stile"
+                          name="stile"
+                          type="text"
+                          value={schedaForm.stile || ""}
+                          onChange={(e) => setSchedaForm({ ...schedaForm, stile: e.target.value })}
+                          placeholder="Es. Romantico, colori chiari..."
+                          style={MODAL_INPUT}
+                        />
+                      </div>
+                      <div>
+                        <span style={MODAL_LABEL}>Rito in Villa</span>
+                        <div style={{ display: "flex", gap: "0.35rem" }}>
+                          {([
+                            { v: "si", l: "💍 Sì" },
+                            { v: "no", l: "No" },
+                            { v: "da_definire", l: "Da def." },
+                          ] as const).map((opt) => (
+                            <button
+                              key={opt.v}
+                              type="button"
+                              aria-pressed={schedaForm.ritoInVilla === opt.v}
+                              onClick={() => setSchedaForm({ ...schedaForm, ritoInVilla: opt.v })}
+                              style={{
+                                flex: 1,
+                                padding: "0.58rem 0.45rem",
+                                borderRadius: "10px",
+                                border: schedaForm.ritoInVilla === opt.v ? "1.5px solid #1e1b18" : "1px solid #e2d7c7",
+                                background: schedaForm.ritoInVilla === opt.v ? "#1e1b18" : "#ffffff",
+                                color: schedaForm.ritoInVilla === opt.v ? "#ffffff" : "#57534e",
+                                fontSize: "0.8rem",
+                                fontWeight: 800,
+                                cursor: "pointer",
+                                fontFamily: "inherit",
+                              }}
+                            >
+                              {opt.l}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <div>
-                  <label htmlFor="su-note" style={MODAL_LABEL}>Note Libere &amp; Desideri (mago, colori, preferenze alimentari)</label>
+                  <label htmlFor="su-note" style={MODAL_LABEL}>
+                    {isAziendaScheda
+                      ? "Note Logistica & Richieste (layout sala, audio/video, coffee break)"
+                      : isWeddingScheda
+                        ? "Note Libere & Desideri (mago, colori, preferenze alimentari)"
+                        : "Note Libere & Richieste (animazione, colori, preferenze alimentari)"}
+                  </label>
                   <textarea
                     id="su-note"
+                    name="noteLibere"
                     value={schedaForm.noteLibere || ""}
                     onChange={(e) => setSchedaForm({ ...schedaForm, noteLibere: e.target.value })}
-                    placeholder="Annotazioni emerse durante la telefonata o la visita..."
+                    placeholder={
+                      isAziendaScheda
+                        ? "Es. disposizione sala, microfoni/proiettore, orari, coffee break o cena aziendale..."
+                        : "Annotazioni emerse durante la telefonata o la visita..."
+                    }
                     style={{ ...MODAL_INPUT, minHeight: "68px", resize: "vertical", fontWeight: 500 }}
                   />
                 </div>
 
                 <div>
-                  <label htmlFor="su-quest" style={MODAL_LABEL}>Questionario Visita / Preferenze Cliente</label>
+                  <label htmlFor="su-quest" style={MODAL_LABEL}>
+                    {isAziendaScheda
+                      ? "Dettagli Operativi (in attesa del questionario dedicato)"
+                      : isWeddingScheda
+                        ? "Questionario Visita / Preferenze Sposi"
+                        : "Preferenze Raccolte / Questionario Rapido"}
+                  </label>
                   <textarea
                     id="su-quest"
+                    name="questionarioNote"
                     value={schedaForm.questionarioNote || ""}
                     onChange={(e) => setSchedaForm({ ...schedaForm, questionarioNote: e.target.value })}
-                    placeholder="Risposte del questionario cliente o richieste specifiche raccolte in sede..."
+                    placeholder={
+                      isAziendaScheda
+                        ? "Riferimenti operativi, menu concordato o richieste specifiche dell'azienda..."
+                        : "Richieste specifiche raccolte in sede o al telefono..."
+                    }
                     style={{ ...MODAL_INPUT, minHeight: "56px", resize: "vertical", fontWeight: 500 }}
                   />
                 </div>
@@ -6611,8 +6828,7 @@ export default function CalendarioClient({
                         onClick={() => {
                           const optSpec = salaSelectToOptionFields(schedaForm.preferenzaSalaTurno);
                           const targetDate = schedaForm.dataEvento || selectedEvent.optionTargetDate || (selectedEvent.tipo !== "visita" ? selectedEvent.data : "");
-                          const fullDisplay = [schedaForm.nome, schedaForm.cognome].filter(Boolean).join(" ").trim();
-                          const preNome = fullDisplay && schedaForm.partner ? `${fullDisplay} & ${schedaForm.partner}` : fullDisplay || selectedEvent.clientName;
+                          const preNome = getSchedaDisplayName(schedaForm, selectedEvent.clientName);
                           handleCloseSchedaModal();
                           setOptClientMode("new");
                           setOptSelectedClient(null);
@@ -6712,6 +6928,8 @@ export default function CalendarioClient({
                 </div>
               </div>
             </div>
+              );
+            })()}
 
           </div>
         </div>

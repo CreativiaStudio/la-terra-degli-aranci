@@ -344,6 +344,53 @@ test("Suite 32 — Sigle deterministiche, simbolo X, filtro eventi privati e Sch
         scheda: { email: "non-valida" },
       });
       assert.equal(badEmail.success, false);
+
+      // Salvataggio Azienda (Agritalia): ragioneSociale valorizzata, zero Nome/Cognome persona
+      const corpRes = await calActions.saveCalendarSchedaUnicaAction({
+        eventId: "gcal-agritalia32",
+        gcalId: "agritalia32",
+        scheda: {
+          tipoCliente: "azienda",
+          ragioneSociale: "Agritalia",
+          referenteAziendale: "Sabrina",
+          nome: "",
+          cognome: "",
+          sottoTipoEvento: "Evento Aziendale",
+          tipoEvento: "privato",
+          telefono: "3331112233",
+          esitoVisita: "confermato",
+        },
+      });
+      assert.equal(corpRes.success, true, corpRes.error);
+      assert.equal(corpRes.scheda.ragioneSociale, "Agritalia");
+      assert.equal(corpRes.scheda.referenteAziendale, "Sabrina");
+      const stCorp = localDb.getStore();
+      const corpCli = stCorp.clients.find((c) => c.id === corpRes.clientId);
+      assert.equal(corpCli.tipo_cliente, "azienda");
+      assert.equal(corpCli.ragione_sociale, "Agritalia");
+      assert.equal(corpCli.nome, "Agritalia");
+      assert.equal(corpCli.cognome, "Sabrina");
+
+      // Salvataggio Privato solo cognome (Roberti): NON deve forzare il cognome in nome
+      const surnameRes = await calActions.saveCalendarSchedaUnicaAction({
+        eventId: "gcal-roberti32",
+        gcalId: "roberti32",
+        scheda: {
+          tipoCliente: "privato",
+          nome: "",
+          cognome: "Roberti",
+          sottoTipoEvento: "Cena",
+          tipoEvento: "privato",
+          esitoVisita: "confermato",
+        },
+      });
+      assert.equal(surnameRes.success, true, surnameRes.error);
+      const stSur = localDb.getStore();
+      const surCli = stSur.clients.find((c) => c.id === surnameRes.clientId);
+      assert.equal(surCli.tipo_cliente, "privato");
+      assert.equal(surCli.nome, "");
+      assert.equal(surCli.cognome, "Roberti");
+      assert.equal(gcalFetchCount, 0, "Zero scritture verso Google Calendar");
     } finally {
       globalThis.fetch = origFetch;
       testCookieJar.clear();
@@ -356,7 +403,51 @@ test("Suite 32 — Sigle deterministiche, simbolo X, filtro eventi privati e Sch
     }
   });
 
-  await t.test("6. Verifiche statiche UI CalendarioClient, Legenda Viola/Sigle e Brand Vault", () => {
+  await t.test("6. Classificatore identità italiana (cognomi singoli, composti, aziende, Famiglia/demo)", () => {
+    const cases = [
+      // Singoli cognomi italiani -> Cognome (Nome vuoto)
+      { fullName: "Roberti", gcalRawSummary: "? Sala Tufo Cena Roberti", exp: { tipoCliente: "privato", nome: "", cognome: "Roberti" } },
+      { fullName: "Moschini", gcalRawSummary: "Sala Bianca Cena Moschini", exp: { tipoCliente: "privato", nome: "", cognome: "Moschini" } },
+      // Nomi propri certi -> Nome
+      { fullName: "Lucia", exp: { tipoCliente: "privato", nome: "Lucia", cognome: "" } },
+      { fullName: "Ilaria", exp: { tipoCliente: "privato", nome: "Ilaria", cognome: "" } },
+      // Nome + Cognome/i
+      { fullName: "Erica Rampini Borghese", exp: { tipoCliente: "privato", nome: "Erica", cognome: "Rampini Borghese" } },
+      { fullName: "Maria Giulia", exp: { tipoCliente: "privato", nome: "Maria", cognome: "Giulia" } },
+      // Cognomi composti e coppie di cognomi -> Cognome
+      { fullName: "De Peppo", exp: { tipoCliente: "privato", nome: "", cognome: "De Peppo" } },
+      { fullName: "Di Palo", exp: { tipoCliente: "privato", nome: "", cognome: "Di Palo" } },
+      { fullName: "Borrelli Esposito", exp: { tipoCliente: "privato", nome: "", cognome: "Borrelli Esposito" } },
+      { fullName: "Ciccarelli Arpaia", exp: { tipoCliente: "privato", nome: "", cognome: "Ciccarelli Arpaia" } },
+      // Famiglia + evento + demo -> solo Cognome pulito
+      { fullName: "Famiglia Ferretti — Battesimo Sara [DEMO]", sottoTipo: "Battesimo", exp: { tipoCliente: "privato", nome: "", cognome: "Ferretti" } },
+      { fullName: "Famiglia Ferretti Battesimo Sara Demo", sottoTipo: "Battesimo", exp: { tipoCliente: "privato", nome: "", cognome: "Ferretti" } },
+      { fullName: "Famiglia De Luca — Battesimo Leo [DEMO]", sottoTipo: "Battesimo", exp: { tipoCliente: "privato", nome: "", cognome: "De Luca" } },
+      { fullName: "Famiglia Conti — Battesimo Emma [DEMO LIVE]", sottoTipo: "Battesimo", exp: { tipoCliente: "privato", nome: "", cognome: "Conti" } },
+      // Aziende & Enti -> tipoCliente: "azienda", ragioneSociale
+      { fullName: "Agritalia", sottoTipo: "Evento Aziendale", gcalRawSummary: "? Sala Bianca Agritalia", exp: { tipoCliente: "azienda", ragioneSociale: "Agritalia", referenteAziendale: "", nome: "", cognome: "" } },
+      { fullName: "TIM Motorola", gcalRawSummary: "X Sala Bianca Evento Aziendale Tim Motorola", exp: { tipoCliente: "azienda", ragioneSociale: "TIM Motorola", nome: "", cognome: "" } },
+      { fullName: "Cisalpina", gcalRawSummary: "Sala Bianca Cisalpina", exp: { tipoCliente: "azienda", ragioneSociale: "Cisalpina", nome: "", cognome: "" } },
+      { fullName: "Progetto Acque", gcalRawSummary: "X Sala Bianca Progetto Acque (Sabrina)", exp: { tipoCliente: "azienda", ragioneSociale: "Progetto Acque", referenteAziendale: "Sabrina", nome: "", cognome: "" } },
+      { fullName: "Napoli Woman", gcalRawSummary: "Sala Bianca Napoli Woman", exp: { tipoCliente: "azienda", ragioneSociale: "Napoli Woman", nome: "", cognome: "" } },
+      { fullName: "Memodo srl", gcalRawSummary: "Evento Memodo srl", exp: { tipoCliente: "azienda", ragioneSociale: "Memodo srl", nome: "", cognome: "" } },
+      { fullName: "Daniela Salvadori", gcalRawSummary: "Evento aziendale Daniela Salvadori (Partner-Graf Srl)", exp: { tipoCliente: "azienda", ragioneSociale: "Partner-Graf srl", referenteAziendale: "Daniela Salvadori", nome: "", cognome: "" } },
+      { fullName: "Dott. Fabio Bellini [DEMO]", savedTipoCliente: "azienda", ragioneSocialeHint: "Studio Medico Bellini S.r.l.", exp: { tipoCliente: "azienda", ragioneSociale: "Studio Medico Bellini S.r.l.", referenteAziendale: "Dott. Fabio Bellini", nome: "", cognome: "" } },
+      // Protezione matrimonio personale che contiene "Tim"
+      { fullName: "Tim", sottoTipo: "Matrimonio", gcalRawSummary: "App conferma matr Tim 17 ottobre +491727379737", exp: { tipoCliente: "privato", nome: "Tim", cognome: "" } },
+    ];
+
+    for (const c of cases) {
+      const got = parser.classifyClientIdentityForScheda(c);
+      assert.equal(got.tipoCliente, c.exp.tipoCliente, `tipoCliente errato per ${c.fullName}`);
+      if ("ragioneSociale" in c.exp) assert.equal(got.ragioneSociale, c.exp.ragioneSociale, `ragioneSociale errata per ${c.fullName}`);
+      if ("referenteAziendale" in c.exp) assert.equal(got.referenteAziendale, c.exp.referenteAziendale, `referenteAziendale errato per ${c.fullName}`);
+      if ("nome" in c.exp) assert.equal(got.nome, c.exp.nome, `nome errato per ${c.fullName}`);
+      if ("cognome" in c.exp) assert.equal(got.cognome, c.exp.cognome, `cognome errato per ${c.fullName}`);
+    }
+  });
+
+  await t.test("7. Verifiche statiche UI CalendarioClient, Legenda Viola/Sigle e Brand Vault", () => {
     const calSrc = fs.readFileSync(
       path.join(projectRoot, "src/app/admin/calendario/CalendarioClient.tsx"),
       "utf8"
@@ -383,6 +474,12 @@ test("Suite 32 — Sigle deterministiche, simbolo X, filtro eventi privati e Sch
     assert.match(calSrc, /Preventivo PDF/);
     assert.match(calSrc, /Fissa Opzione 7gg/);
     assert.match(calSrc, /il nostro ecosistema/);
+    assert.match(calSrc, /Nome Azienda \/ Ente/);
+    assert.match(calSrc, /Referente Aziendale/);
+    assert.match(calSrc, /Inverti Nome\/Cognome/);
+    assert.match(calSrc, /Esigenze Evento Aziendale/);
+    assert.match(calSrc, /isWeddingScheda && \(/);
+    assert.match(calSrc, /Campi wedding \(stile e rito in villa\) solo per Matrimoni/);
     assert.match(segSrc, /schedaOverrides=\{calendarData\.schedaOverrides\}/);
 
     // Brand Vault: zero termini vietati nel codice/UI (rimuove i soli commenti JS/TS storici)
