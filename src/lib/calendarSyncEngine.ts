@@ -1977,12 +1977,21 @@ export async function syncGoogleCalendarLive(options?: {
         }
       }
 
-      for (const cal of calendars) {
-        const res = await fetchCalendarEventsIncremental(tokenInfo.accessToken, cal, {
-          timeMin,
-          timeMax,
-          forceFull: true,
-        });
+      const [calFetchResults, sbManualOverrides] = await Promise.all([
+        Promise.all(
+          calendars.map(async (cal) => ({
+            cal,
+            res: await fetchCalendarEventsIncremental(tokenInfo.accessToken, cal, {
+              timeMin,
+              timeMax,
+              forceFull: true,
+            }),
+          }))
+        ),
+        readManualEventOverridesFromSupabase().catch(() => ({})),
+      ]);
+
+      for (const { cal, res } of calFetchResults) {
         if (res.failed) {
           delete bootstrapTokens[cal.id];
           delete bootstrapCursors[cal.id];
@@ -1994,8 +2003,6 @@ export async function syncGoogleCalendarLive(options?: {
         else delete bootstrapTokens[cal.id];
         if (res.nextCursorIso) bootstrapCursors[cal.id] = res.nextCursorIso;
       }
-
-      const sbManualOverrides = await readManualEventOverridesFromSupabase().catch(() => ({}));
 
       // Scrivi prima i dati senza committare ancora i nuovi sync_tokens/sync_cursors fino a conferma Supabase ACID!
       const movedFullDeadlines: Array<{ quoteId: string; expiryIso: string }> = [];

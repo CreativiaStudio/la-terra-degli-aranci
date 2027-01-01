@@ -59,7 +59,8 @@ const CAPABILITY_TTL_MS = 5 * 60_000;
 const READ_CACHE_TTL_MS = 300_000; // 5 minuti (invalidata all'istante su ogni scrittura/sync/incasso) -> egress < 3% quota Free
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 50; // Fino a 50.000 righe/tabella (esce subito appena data.length < PAGE_SIZE)
-const UPSERT_CHUNK_SIZE = 200;
+const UPSERT_CHUNK_SIZE = 250;
+const UPSERT_CONCURRENCY = 4;
 
 const CLIENT_BASE_COLUMNS =
   "id,nome,cognome,email,telefono,partner,sposera_nome,codice_fiscale,partita_iva,ragione_sociale,sdi,pec,tipo_cliente,tags,lead_source,provenienza,note,created_at,updated_at";
@@ -455,17 +456,30 @@ async function upsertRowsInChunks(
     else signatureGroups.set(sig, [row]);
   }
 
+  const chunks: Record<string, any>[][] = [];
+  for (const groupRows of signatureGroups.values()) {
+    for (let i = 0; i < groupRows.length; i += UPSERT_CHUNK_SIZE) {
+      chunks.push(groupRows.slice(i, i + UPSERT_CHUNK_SIZE));
+    }
+  }
+
   let saved = 0;
   const errors: string[] = [];
 
-  for (const groupRows of signatureGroups.values()) {
-    for (let i = 0; i < groupRows.length; i += UPSERT_CHUNK_SIZE) {
-      const chunk = groupRows.slice(i, i + UPSERT_CHUNK_SIZE);
-      const { error } = await supabase.from(table).upsert(chunk, { onConflict });
-      if (error) {
-        errors.push(`${table}[${i}..${i + chunk.length - 1}]: ${error.message}`);
+  for (let offset = 0; offset < chunks.length; offset += UPSERT_CONCURRENCY) {
+    const batch = chunks.slice(offset, offset + UPSERT_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(async (chunk, idx) => {
+        const chunkIdx = offset + idx;
+        const { error } = await supabase.from(table).upsert(chunk, { onConflict });
+        return { chunkLen: chunk.length, chunkIdx, error };
+      })
+    );
+    for (const r of results) {
+      if (r.error) {
+        errors.push(`${table}[chunk#${r.chunkIdx}]: ${r.error.message}`);
       } else {
-        saved += chunk.length;
+        saved += r.chunkLen;
       }
     }
   }
@@ -1492,22 +1506,30 @@ export async function syncGCalStateToSupabase(
     return report;
   }
 
-  // 0. Legge i record esistenti su Supabase per NON sovrascrivere mai dati manuali CRM o prezzi contratto!
+  // 0. Legge i record esistenti su Supabase in parallelo (senza doppio download clients!)
   let existingClients: any[] = [];
   let existingQuotes: any[] = [];
   let existingAppts: Appointment[] = [];
   let sbManualOverrides: Record<string, ManualEventOverride> = {};
+  let existingGcalIdRows: Array<{ gcal_id: string; start_at?: string }> = [];
   try {
-    const [cRes, qRes, aRes, oRes] = await Promise.all([
+    const qCols = quoteColumnsForCaps(caps, "extended");
+    const [cRes, qRes, aRes, oRes, gIdRes] = await Promise.all([
       caps.hasClientsBase ? fetchAllClientsFromSupabase(true) : Promise.resolve([]),
-      caps.hasQuotesBase ? fetchAllQuotesFromSupabase(true) : Promise.resolve([]),
+      caps.hasQuotesBase
+        ? fetchAllRowsPaginated("quotes", qCols, { column: "created_at", ascending: false })
+        : Promise.resolve([]),
       caps.hasAppointmentsTable ? fetchAllAppointmentsFromSupabase(true) : Promise.resolve([]),
       caps.hasGCalSyncMetaTable ? readManualEventOverridesFromSupabase() : Promise.resolve({}),
+      caps.hasGCalEventsTable
+        ? fetchAllRowsPaginated<{ gcal_id: string; start_at?: string }>("gcal_events", "gcal_id,start_at")
+        : Promise.resolve([]),
     ]);
     existingClients = cRes || [];
     existingQuotes = qRes || [];
     existingAppts = aRes || [];
     sbManualOverrides = oRes || {};
+    existingGcalIdRows = gIdRes || [];
   } catch (err: any) {
     report.errors.push(`supabase_pre_sync_read: ${err?.message || err}`);
     return report;
@@ -1651,8 +1673,9 @@ export async function syncGCalStateToSupabase(
     };
   });
 
-  // 2. QUOTES (Eventi confermati, Opzioni, Amici)
-  if (caps.hasQuotesBase) {
+  // 2-5. QUOTES, APPOINTMENTS, GCAL_EVENTS (+ prune) e GCAL_SYNC_META in parallelo (tutti dipendono solo da clients FK già persistiti!)
+  const quotesTask = (async () => {
+    if (!caps.hasQuotesBase) return;
     const quoteRows: Record<string, any>[] = [];
     for (const ev of effectiveEvents) {
       if (!ev || ev.event_kind === "appuntamento") continue;
@@ -1701,10 +1724,10 @@ export async function syncGCalStateToSupabase(
       report.errors.push(...qRes.errors);
       invalidateSupabaseDbCache("quotes");
     }
-  }
+  })();
 
-  // 3. APPOINTMENTS (Visite, Call, Definizioni, Assaggi) — se tabella attiva
-  if (caps.hasAppointmentsTable) {
+  const apptsTask = (async () => {
+    if (!caps.hasAppointmentsTable) return;
     const apptRows: Record<string, any>[] = [];
     for (const ev of effectiveEvents) {
       if (!ev || ev.event_kind !== "appuntamento") continue;
@@ -1726,10 +1749,10 @@ export async function syncGCalStateToSupabase(
       report.errors.push(...aRes.errors);
       invalidateSupabaseDbCache("appointments");
     }
-  }
+  })();
 
-  // 4. GCAL_EVENTS (Specchio normalizzato completo di tutti gli eventi GCal) — se tabella attiva
-  if (caps.hasGCalEventsTable) {
+  const gcalEventsTask = (async () => {
+    if (!caps.hasGCalEventsTable) return;
     const gcalRows = effectiveEvents
       .filter((ev) => ev && (ev.gcal_id || ev.id))
       .map(mapGCalEventToRow);
@@ -1744,11 +1767,7 @@ export async function syncGCalStateToSupabase(
       const windowMinDate = (
         state.syncWindowMinIso || new Date(Date.now() - 365 * 4 * 86_400_000).toISOString()
       ).slice(0, 10);
-      const dbExisting = await fetchAllRowsPaginated<{ gcal_id: string; start_at?: string }>(
-        "gcal_events",
-        "gcal_id,start_at"
-      );
-      const staleIds = dbExisting
+      const staleIds = existingGcalIdRows
         .filter((r) => {
           const gid = String(r.gcal_id || "");
           if (!gid || currentGcalIds.has(gid)) return false;
@@ -1771,10 +1790,10 @@ export async function syncGCalStateToSupabase(
       report.errors.push(`gcal_events_prune: ${err?.message || err}`);
     }
     invalidateSupabaseDbCache("gcal_events");
-  }
+  })();
 
-  // 5. GCAL_SYNC_META (syncLinks + anomalies + manual_event_overrides) — se tabella attiva
-  if (caps.hasGCalSyncMetaTable) {
+  const metaTask = (async () => {
+    if (!caps.hasGCalSyncMetaTable) return;
     const metaRowsToWrite: Array<{ key: string; payload: any; updated_at: string }> = [
       { key: "sync_links", payload: state.syncLinks || {}, updated_at: new Date().toISOString() },
       { key: "anomalies", payload: state.anomalies || [], updated_at: new Date().toISOString() },
@@ -1790,7 +1809,9 @@ export async function syncGCalStateToSupabase(
     report.metaSaved = metaRes.errors.length === 0;
     report.errors.push(...metaRes.errors);
     invalidateSupabaseDbCache("gcal_sync_meta");
-  }
+  })();
+
+  await Promise.all([quotesTask, apptsTask, gcalEventsTask, metaTask]);
 
   report.ok = report.errors.length === 0;
   return report;

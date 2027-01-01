@@ -42,15 +42,17 @@ export async function GET(req: NextRequest) {
     }
 
     const origin = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/+$/, "");
-    // Esegue in parallelo i task leggeri per massimizzare il margine temporale del fullSync 1:1
-    const [outboxDrain, health] = await Promise.all([
-      drainPendingR2Outbox().catch(() => null),
+    // Esegue health check (sola lettura) in parallelo al fullSync 1:1;
+    // tutti i writer di gcal/auth.enc.json (sync -> watch renew -> outbox Drive) restano serializzati senza race.
+    const [health, syncRes] = await Promise.all([
       runSystemConnectionsHealthCheck({ logToBlackbox: true }).catch(() => null),
-      renewExpiringGCalWatchChannels(origin).catch(() => undefined),
+      syncGoogleCalendarLive({ force: true, fullSync: true }),
     ]);
-    // Riconciliazione notturna completa 1:1 con Google Calendar (self-healing su eventuali spostamenti/webhook persi)
-    const syncRes = await syncGoogleCalendarLive({ force: true, fullSync: true });
-    const optionSweep = await runOptionLifecycleSweep({ now: new Date() }).catch(() => null);
+    const [, optionSweep] = await Promise.all([
+      renewExpiringGCalWatchChannels(origin).catch(() => undefined),
+      runOptionLifecycleSweep({ now: new Date() }).catch(() => null),
+    ]);
+    const outboxDrain = await drainPendingR2Outbox().catch(() => null);
 
     if (!syncRes.success) {
       logError(

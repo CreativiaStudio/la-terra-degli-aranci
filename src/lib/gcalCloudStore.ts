@@ -492,40 +492,48 @@ async function writeGCalSyncStateUnlocked(
   let supabaseErrors: string[] = [];
   mirrorStateToLocal(normalized);
   if (!isLocalOnlyMode()) {
-    // 1. Scrittura Primaria ACID su Supabase PostgreSQL EU (clienti -> eventi/quotes -> appuntamenti -> gcal_events)
-    if (isSupabasePrimaryEnabled()) {
-      try {
-        const sbReport = await syncGCalStateToSupabase(normalized);
-        supabaseOk = Boolean(sbReport.ok);
-        supabaseErrors = Array.isArray(sbReport.errors) ? [...sbReport.errors] : [];
-        if (!sbReport.ok && sbReport.errors.length > 0) {
-          const snippet = sbReport.errors.slice(0, 3).join(" | ");
-          console.warn("[gcalCloudStore] Avvisi parziali sync Supabase:", snippet);
-          void import("./blackbox")
-            .then(({ logError }) =>
-              logError(
-                "EVENTI",
-                "Google Calendar Sync",
-                "GCAL_SUPABASE_SYNC_PARZIALE",
-                new Error(snippet),
-                { errorsCount: sbReport.errors.length }
+    // 1+2. Scrittura Primaria ACID su Supabase PostgreSQL EU + Backup cifrato AES-256-GCM R2 in parallelo
+    const supabaseTask = isSupabasePrimaryEnabled()
+      ? (async () => {
+          try {
+            const sbReport = await syncGCalStateToSupabase(normalized);
+            supabaseOk = Boolean(sbReport.ok);
+            supabaseErrors = Array.isArray(sbReport.errors) ? [...sbReport.errors] : [];
+            if (!sbReport.ok && sbReport.errors.length > 0) {
+              const snippet = sbReport.errors.slice(0, 3).join(" | ");
+              console.warn("[gcalCloudStore] Avvisi parziali sync Supabase:", snippet);
+              void import("./blackbox")
+                .then(({ logError }) =>
+                  logError(
+                    "EVENTI",
+                    "Google Calendar Sync",
+                    "GCAL_SUPABASE_SYNC_PARZIALE",
+                    new Error(snippet),
+                    { errorsCount: sbReport.errors.length }
+                  )
+                )
+                .catch(() => undefined);
+            }
+          } catch (err: any) {
+            supabaseOk = false;
+            supabaseErrors = [err?.message || "errore_sync_supabase"];
+            console.warn("[gcalCloudStore] Avviso scrittura primaria Supabase:", err?.message || err);
+            void import("./blackbox")
+              .then(({ logError }) =>
+                logError("EVENTI", "Google Calendar Sync", "GCAL_SUPABASE_SYNC_ERRORE", err)
               )
-            )
-            .catch(() => undefined);
-        }
-      } catch (err: any) {
-        supabaseOk = false;
-        supabaseErrors = [err?.message || "errore_sync_supabase"];
-        console.warn("[gcalCloudStore] Avviso scrittura primaria Supabase:", err?.message || err);
-        void import("./blackbox")
-          .then(({ logError }) =>
-            logError("EVENTI", "Google Calendar Sync", "GCAL_SUPABASE_SYNC_ERRORE", err)
-          )
-          .catch(() => undefined);
-      }
+              .catch(() => undefined);
+          }
+        })()
+      : Promise.resolve();
+
+    const [, r2Outcome] = await Promise.allSettled([
+      supabaseTask,
+      writeEncryptedToR2(GCAL_STATE_KEY, normalized),
+    ]);
+    if (r2Outcome.status === "rejected") {
+      throw r2Outcome.reason;
     }
-    // 2. Backup cifrato AES-256-GCM GDPR su Cloudflare R2
-    await writeEncryptedToR2(GCAL_STATE_KEY, normalized);
     cachedGCalStateCloud = { data: normalized, ts: Date.now() };
   }
   return { supabaseOk, supabaseErrors };
