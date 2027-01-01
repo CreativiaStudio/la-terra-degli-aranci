@@ -42,6 +42,23 @@ const PROTECTED_REAL_EVENT_WORDS_RE =
   /\b(?:matrimoni[oa]|battesim[oi]|comunion[ei]|laure[ae]|18\s*anni|diciottesim|fest[ae]|riceviment[oi]|compleann[oi]|aziend[ae]|appuntament[oi]|visit[ae]|sopralluog|definizion|assaggi|amic[oi])\b/i;
 
 /**
+ * Determina se uno slot `option_slot` (o `option_deadline`) creato dal gestionale su Google Calendar
+ * è stato rinominato da Roberto in un evento reale confermato (es. "OPZIONE Elena Bianchi" ->
+ * "Ricevimento prenotato semiesclusiva Elena Bianchi").
+ * Condivide la stessa regola dell'Hard Gate (`OPTION_PREFIX_RE`): ogni volta che l'Hard Gate protegge
+ * lo slot come evento reale, il motore inbound DEVE promuoverlo e importarlo in Supabase/Calendario.
+ */
+export function isPromotedRealEventFromOptionSlot(
+  entityType: ManagedGCalEntityType | string | null | undefined,
+  summary: string | null | undefined
+): boolean {
+  if (entityType !== "option_slot" && entityType !== "option_deadline") return false;
+  const clean = String(summary || "").trim();
+  if (!clean) return false;
+  return !OPTION_PREFIX_RE.test(clean);
+}
+
+/**
  * Flag dedicato ESCLUSIVAMENTE alle opzioni: di default è `false` (Dry-Run / Sola Lettura).
  * Richiede esplicitamente `GCAL_OPTIONS_WRITE_ENABLED=1` nelle env per scrivere/cancellare opzioni su GCal.
  */

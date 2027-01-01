@@ -1655,11 +1655,32 @@ export async function syncGCalStateToSupabase(
   if (caps.hasQuotesBase) {
     const quoteRows: Record<string, any>[] = [];
     for (const ev of effectiveEvents) {
-      if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") continue;
+      if (!ev || ev.event_kind === "appuntamento") continue;
       const gcalId = String(ev.gcal_id || ev.id || "").trim();
       const prev =
         (ev.tda_entity_id ? existingQuoteById.get(String(ev.tda_entity_id)) : undefined) ||
         existingQuoteById.get(`gcal-ev-${gcalId}`);
+      if (ev.event_kind === "interno") {
+        // Se un evento puro GCal senza dati commerciali (es. "No appuntamenti") era stato importato in precedenza
+        // in `quotes` come evento confermato, lo marca `interno` + `archiviato` (mai DELETE) per pulire conflitti/statistiche.
+        const hasCommercial = Boolean(
+          prev &&
+            (toFiniteNumber(prev.totale_calcolato, 0) > 0 ||
+              toFiniteNumber(prev.prezzo, 0) > 0 ||
+              Boolean(prev.data_firma) ||
+              (Array.isArray(prev.items) && prev.items.length > 0))
+        );
+        if (prev && !hasCommercial && (prev.event_kind !== "interno" || prev.status !== "archiviato")) {
+          quoteRows.push(
+            mapQuoteToSupabaseRow(
+              { ...prev, event_kind: "interno", status: "archiviato", updated_at: new Date().toISOString() },
+              caps.hasQuotesExtended,
+              caps.hasQuotesScontoFisso !== false
+            )
+          );
+        }
+        continue;
+      }
       const ov = resolveManualOverrideForEvent(mergedOverrides, ev, prev?.id);
       const safeOv =
         ov && ov.clientId && !validClientIds.has(String(ov.clientId))
@@ -2958,11 +2979,30 @@ export async function applyGCalDeltaWritesToSupabase(params: {
   if (params.caps.hasQuotesBase && params.upsertedEvents.length > 0) {
     const quoteRows: Record<string, any>[] = [];
     for (const ev of params.upsertedEvents) {
-      if (!ev || ev.event_kind === "appuntamento" || ev.event_kind === "interno") continue;
+      if (!ev || ev.event_kind === "appuntamento") continue;
       const gcalId = String(ev.gcal_id || ev.id || "").trim();
       const prev =
         (ev.tda_entity_id ? params.existingQuotesByKey.get(String(ev.tda_entity_id)) : undefined) ||
         params.existingQuotesByKey.get(`gcal-ev-${gcalId}`);
+      if (ev.event_kind === "interno") {
+        const hasCommercial = Boolean(
+          prev &&
+            (toFiniteNumber(prev.totale_calcolato, 0) > 0 ||
+              toFiniteNumber(prev.prezzo, 0) > 0 ||
+              Boolean(prev.data_firma) ||
+              (Array.isArray(prev.items) && prev.items.length > 0))
+        );
+        if (prev && !hasCommercial && (prev.event_kind !== "interno" || prev.status !== "archiviato")) {
+          quoteRows.push(
+            mapQuoteToSupabaseRow(
+              { ...prev, event_kind: "interno", status: "archiviato", updated_at: new Date().toISOString() },
+              params.caps.hasQuotesExtended,
+              params.caps.hasQuotesScontoFisso !== false
+            )
+          );
+        }
+        continue;
+      }
       const ov = resolveManualOverrideForEvent(params.manualOverrides, ev, prev?.id);
       const row = mapGCalEventToQuoteRow(
         ev,

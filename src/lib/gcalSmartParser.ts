@@ -1211,7 +1211,7 @@ function isInternalStaffMemo(cleanSummary: string, descText: string): boolean {
   // Salvaguarda veri eventi cliente (es. "Sala Tufo riunione condominio con aperitivo")
   if (REAL_CUSTOMER_EVENT_GUARD_RE.test(s)) return false;
   if (/^bni\b/i.test(s)) return true;
-  if (/^no\s+(?:eventi|simona|antonio|rosaria|roberto)\b/i.test(s)) return true;
+  if (/^no\s+(?:eventi|app(?:untament[oi]|\.)?|simona|antonio|rosaria|roberto)\b/i.test(s)) return true;
   if (/^rosaria\s+(?:app\.?\s*dentista|assente)\b/i.test(s)) return true;
   if (
     /\b(?:app\.?\s*dentista|visite\s+mediche|metti\s+macchina\s+in\s+carica|sistema\s+nuovi\s+link|riunione\s+di\s+cond(?:ominio)?|app\.?\s*commercialista|app\.?\s*rappresentante|app\.?\s*agenzia\s+musicale|lezione\s+dominic|20\s+anni\s+de\s+la\s+terra\s+degli\s+aranci|energy\s+flows|chiusura\s+segreteria|prove\s+stefania)\b/i.test(

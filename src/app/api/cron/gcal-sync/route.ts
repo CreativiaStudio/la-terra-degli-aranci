@@ -10,6 +10,7 @@ import { runSystemConnectionsHealthCheck } from "@/lib/systemHealthMonitor";
 import { runOptionLifecycleSweep } from "@/lib/optionLifecycleEngine";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 /**
  * Cron di sicurezza per rinnovo automatico dei canali webhook push (scadenza ~7gg)
@@ -17,13 +18,13 @@ export const dynamic = "force-dynamic";
  */
 export async function GET(req: NextRequest) {
   try {
-    // Svuota subito eventuali file parcheggiati temporaneamente in outbox Supabase verso R2/GDrive
-    const outboxDrain = await drainPendingR2Outbox().catch(() => null);
-    const health = await runSystemConnectionsHealthCheck({ logToBlackbox: true }).catch(() => null);
-
     const auth = await getGCalAuthCloud();
     if (!auth.connected) {
-      const optionSweep = await runOptionLifecycleSweep({ now: new Date() }).catch(() => null);
+      const [outboxDrain, health, optionSweep] = await Promise.all([
+        drainPendingR2Outbox().catch(() => null),
+        runSystemConnectionsHealthCheck({ logToBlackbox: true }).catch(() => null),
+        runOptionLifecycleSweep({ now: new Date() }).catch(() => null),
+      ]);
       logError(
         "SISTEMA",
         "Google Calendar Cron",
@@ -41,8 +42,14 @@ export async function GET(req: NextRequest) {
     }
 
     const origin = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/+$/, "");
-    await renewExpiringGCalWatchChannels(origin).catch(() => undefined);
-    const syncRes = await syncGoogleCalendarLive({ force: true });
+    // Esegue in parallelo i task leggeri per massimizzare il margine temporale del fullSync 1:1
+    const [outboxDrain, health] = await Promise.all([
+      drainPendingR2Outbox().catch(() => null),
+      runSystemConnectionsHealthCheck({ logToBlackbox: true }).catch(() => null),
+      renewExpiringGCalWatchChannels(origin).catch(() => undefined),
+    ]);
+    // Riconciliazione notturna completa 1:1 con Google Calendar (self-healing su eventuali spostamenti/webhook persi)
+    const syncRes = await syncGoogleCalendarLive({ force: true, fullSync: true });
     const optionSweep = await runOptionLifecycleSweep({ now: new Date() }).catch(() => null);
 
     if (!syncRes.success) {

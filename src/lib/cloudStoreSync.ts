@@ -141,6 +141,7 @@ export async function hydrateStoreFromCloud(options?: {
       const baseTickets = cloudStore && Array.isArray(cloudStore.service_tickets) ? cloudStore.service_tickets : local.service_tickets;
       const baseExtra = cloudStore && Array.isArray(cloudStore.extra_quotes) ? cloudStore.extra_quotes : local.extra_quotes;
 
+      const cloudAny = cloudStore as any;
       const merged: LocalStore = {
         ...local,
         ...(cloudStore && Array.isArray(cloudStore.clients) ? { clients: cloudStore.clients } : {}),
@@ -154,6 +155,32 @@ export async function hydrateStoreFromCloud(options?: {
         ...(cloudStore && Array.isArray(cloudStore.service_tickets) ? { service_tickets: cloudStore.service_tickets } : {}),
         ...(cloudStore && Array.isArray(cloudStore.extra_quotes) ? { extra_quotes: cloudStore.extra_quotes } : {}),
         ...(cloudStore && Array.isArray(cloudStore.final_contracts) ? { final_contracts: cloudStore.final_contracts } : {}),
+        ...(cloudAny && Array.isArray(cloudAny.project_builder_sessions)
+          ? { project_builder_sessions: cloudAny.project_builder_sessions }
+          : {}),
+        ...(cloudAny && Array.isArray(cloudAny.ticket_orders) ? { ticket_orders: cloudAny.ticket_orders } : {}),
+        ...(cloudAny && Array.isArray(cloudAny.email_outbox) ? { email_outbox: cloudAny.email_outbox } : {}),
+        ...(cloudAny && cloudAny.email_suppressions && typeof cloudAny.email_suppressions === "object"
+          ? { email_suppressions: cloudAny.email_suppressions }
+          : {}),
+        ...(cloudAny && cloudAny.coccola_custom_texts && typeof cloudAny.coccola_custom_texts === "object"
+          ? { coccola_custom_texts: cloudAny.coccola_custom_texts }
+          : {}),
+        ...(cloudAny && cloudAny.coccola_logs && typeof cloudAny.coccola_logs === "object"
+          ? { coccola_logs: cloudAny.coccola_logs }
+          : {}),
+        ...(cloudAny && cloudAny.openday_stats && typeof cloudAny.openday_stats === "object"
+          ? { openday_stats: cloudAny.openday_stats }
+          : {}),
+        ...(cloudAny && cloudAny.google_calendar_auth && typeof cloudAny.google_calendar_auth === "object"
+          ? { google_calendar_auth: cloudAny.google_calendar_auth }
+          : {}),
+        ...(cloudAny && cloudAny.google_calendar_sync_links && typeof cloudAny.google_calendar_sync_links === "object"
+          ? { google_calendar_sync_links: cloudAny.google_calendar_sync_links }
+          : {}),
+        ...(cloudAny && Array.isArray(cloudAny.google_calendar_anomalies)
+          ? { google_calendar_anomalies: cloudAny.google_calendar_anomalies }
+          : {}),
         ...(Array.isArray(sbAppointments) && sbAppointments.length > 0
           ? { appointments: mergePreservingDemo(sbAppointments, baseAppts) }
           : {}),
@@ -180,6 +207,164 @@ export async function hydrateStoreFromCloud(options?: {
 }
 
 /**
+ * Fonde in modo non-distruttivo lo snapshot cifrato R2 con lo store locale di un'istanza cold.
+ * Preserva integralmente tutte le collezioni (clienti, preventivi, contratti firmati, diari,
+ * appuntamenti, pagamenti, ticket, extra, outbox/suppression, sync links, auth GCal).
+ */
+export function mergeColdStoreWithCloud(
+  cloudStore: Partial<LocalStore>,
+  localStore: LocalStore,
+  options?: { authoritativeDemoState?: boolean }
+): LocalStore {
+  const mergeById = <T = any>(cloudArr: T[] = [], localArr: T[] = []): T[] => {
+    const byId = new Map<string, T>();
+    const cloudAnon: T[] = [];
+    for (const item of Array.isArray(cloudArr) ? cloudArr : []) {
+      if (!item) continue;
+      if (options?.authoritativeDemoState && isDemoEntity(item)) continue;
+      const id = String((item as any)?.id || (item as any)?.quote_id || "").trim();
+      if (id) byId.set(id, item);
+      else cloudAnon.push(item);
+    }
+    const localAnon: T[] = [];
+    for (const item of Array.isArray(localArr) ? localArr : []) {
+      if (!item) continue;
+      const id = String((item as any)?.id || (item as any)?.quote_id || "").trim();
+      if (id) byId.set(id, item);
+      else localAnon.push(item);
+    }
+    return [...Array.from(byId.values()), ...cloudAnon, ...localAnon];
+  };
+
+  const mergeRecordMap = <T extends Record<string, any>>(
+    cloudMap: T | undefined,
+    localMap: T | undefined
+  ): T | undefined => {
+    const c = cloudMap && typeof cloudMap === "object" ? cloudMap : undefined;
+    const l = localMap && typeof localMap === "object" ? localMap : undefined;
+    if (!c && !l) return undefined;
+    return { ...(c || {}), ...(l || {}) } as T;
+  };
+
+  const cloudAny = cloudStore as any;
+  const localAny = localStore as any;
+
+  const cloudOd = cloudAny?.openday_stats && typeof cloudAny.openday_stats === "object"
+    ? cloudAny.openday_stats
+    : undefined;
+  const localOd = localAny?.openday_stats && typeof localAny.openday_stats === "object"
+    ? localAny.openday_stats
+    : undefined;
+  let mergedOpendayStats: any = undefined;
+  if (cloudOd || localOd) {
+    const cloudScans = Array.isArray(cloudOd?.scans_history) ? cloudOd.scans_history : [];
+    const localScans = Array.isArray(localOd?.scans_history) ? localOd.scans_history : [];
+    const seenScans = new Map<string, any>();
+    for (const s of [...cloudScans, ...localScans]) {
+      if (!s) continue;
+      const key =
+        String(s.id || "") ||
+        `${s.timestamp || ""}|${s.device_id || s.ip_hash || s.userAgent || ""}` ||
+        JSON.stringify(s);
+      seenScans.set(key, s);
+    }
+    const mergedScans = Array.from(seenScans.values());
+    mergedOpendayStats = {
+      ...(cloudOd || {}),
+      ...(localOd || {}),
+      total_scans: Math.max(
+        Number(cloudOd?.total_scans || 0),
+        Number(localOd?.total_scans || 0),
+        mergedScans.length
+      ),
+      unique_devices: Math.max(
+        Number(cloudOd?.unique_devices || 0),
+        Number(localOd?.unique_devices || 0)
+      ),
+      ...(mergedScans.length > 0 ? { scans_history: mergedScans } : {}),
+    };
+  }
+
+  const mergeNestedObjectMap = (
+    cloudMap: Record<string, Record<string, any>> | undefined,
+    localMap: Record<string, Record<string, any>> | undefined
+  ) => {
+    const c = cloudMap && typeof cloudMap === "object" ? cloudMap : undefined;
+    const l = localMap && typeof localMap === "object" ? localMap : undefined;
+    if (!c && !l) return undefined;
+    const out: Record<string, Record<string, any>> = {};
+    for (const k of new Set([...Object.keys(c || {}), ...Object.keys(l || {})])) {
+      out[k] = { ...(c?.[k] || {}), ...(l?.[k] || {}) };
+    }
+    return out;
+  };
+
+  const mergeNestedArrayMap = (
+    cloudMap: Record<string, any[]> | undefined,
+    localMap: Record<string, any[]> | undefined
+  ) => {
+    const c = cloudMap && typeof cloudMap === "object" ? cloudMap : undefined;
+    const l = localMap && typeof localMap === "object" ? localMap : undefined;
+    if (!c && !l) return undefined;
+    const out: Record<string, any[]> = {};
+    for (const k of new Set([...Object.keys(c || {}), ...Object.keys(l || {})])) {
+      out[k] = mergeById(c?.[k], l?.[k]);
+    }
+    return out;
+  };
+
+  const mergedGcalAuth =
+    localAny?.google_calendar_auth?.connected
+      ? localAny.google_calendar_auth
+      : cloudAny?.google_calendar_auth?.connected
+        ? cloudAny.google_calendar_auth
+        : localAny?.google_calendar_auth || cloudAny?.google_calendar_auth;
+
+  const mergedSuppressions = mergeRecordMap(cloudAny?.email_suppressions, localAny?.email_suppressions);
+  const mergedSyncLinks = mergeRecordMap(
+    cloudAny?.google_calendar_sync_links,
+    localAny?.google_calendar_sync_links
+  );
+  const mergedCoccolaTexts = mergeNestedObjectMap(
+    cloudAny?.coccola_custom_texts,
+    localAny?.coccola_custom_texts
+  );
+  const mergedCoccolaLogs = mergeNestedArrayMap(cloudAny?.coccola_logs, localAny?.coccola_logs);
+
+  return {
+    ...cloudStore,
+    ...localStore,
+    clients: mergeById(cloudStore.clients, localStore.clients),
+    quotes: mergeById(cloudStore.quotes, localStore.quotes),
+    signed_contracts: mergeById(cloudStore.signed_contracts, localStore.signed_contracts),
+    final_contracts: mergeById(cloudStore.final_contracts, localStore.final_contracts),
+    wedding_diaries: mergeById(cloudStore.wedding_diaries, localStore.wedding_diaries),
+    quote_changes: mergeById(cloudStore.quote_changes, localStore.quote_changes),
+    blog_posts: mergeById(cloudStore.blog_posts, localStore.blog_posts),
+    appointments: mergeById(cloudStore.appointments, localStore.appointments),
+    payments: mergeById(cloudStore.payments, localStore.payments),
+    service_tickets: mergeById(cloudStore.service_tickets, localStore.service_tickets),
+    extra_quotes: mergeById(cloudStore.extra_quotes, localStore.extra_quotes),
+    project_builder_sessions: mergeById(
+      cloudAny?.project_builder_sessions,
+      localAny?.project_builder_sessions
+    ),
+    ticket_orders: mergeById(cloudAny?.ticket_orders, localAny?.ticket_orders),
+    email_outbox: mergeById(cloudAny?.email_outbox, localAny?.email_outbox),
+    google_calendar_anomalies: mergeById(
+      cloudAny?.google_calendar_anomalies,
+      localAny?.google_calendar_anomalies
+    ),
+    ...(mergedSuppressions ? { email_suppressions: mergedSuppressions } : {}),
+    ...(mergedSyncLinks ? { google_calendar_sync_links: mergedSyncLinks } : {}),
+    ...(mergedCoccolaTexts ? { coccola_custom_texts: mergedCoccolaTexts } : {}),
+    ...(mergedCoccolaLogs ? { coccola_logs: mergedCoccolaLogs } : {}),
+    ...(mergedOpendayStats ? { openday_stats: mergedOpendayStats } : {}),
+    ...(mergedGcalAuth ? { google_calendar_auth: mergedGcalAuth } : {}),
+  } as LocalStore;
+}
+
+/**
  * Persiste le entità relazionali su Supabase PostgreSQL EU (Source of Truth primaria)
  * e aggiorna lo snapshot di backup cifrato AES-256-GCM GDPR su Cloudflare R2.
  */
@@ -189,10 +374,12 @@ export async function persistStoreToCloud(
 ): Promise<{ ok: boolean; error?: string }> {
   if (isCloudSyncDisabled()) return { ok: true };
   try {
-    // Su istanze cold serverless evita che persistStoreToCloud sovrascriva lo snapshot R2
-    // prima che i contratti/diari/modifiche siano stati idratati dal vault.
+    // Su istanze cold serverless (ANCHE se viene passato storeOverride, es. emailSes o cron!)
+    // legge SEMPRE prima lo snapshot R2 e fa merge completo di tutti gli array/mappe.
+    // Fail-closed: se la lettura R2 fallisce (errore != NoSuchKey/404), blocca la scrittura R2
+    // per impedire matematicamente qualsiasi sovrascrittura distruttiva con uno store parziale.
     let store = storeOverride || getStore();
-    if (!storeOverride && !scopeHydratedAt.r2) {
+    if (!scopeHydratedAt.r2) {
       try {
         const res = await executeR2Command<any>(
           new GetObjectCommand({ Bucket: BUCKET_NAME, Key: STORE_VAULT_KEY })
@@ -200,35 +387,26 @@ export async function persistStoreToCloud(
         const body = await res?.Body?.transformToString?.("utf-8");
         const cloudStore = body ? decryptVaultJson<Partial<LocalStore>>(JSON.parse(body)) : null;
         if (cloudStore) {
-          const mergeById = (cloudArr: any[] = [], localArr: any[] = []) => {
-            const byId = new Map<string, any>();
-            for (const item of cloudArr) {
-              if (options?.authoritativeDemoState && isDemoEntity(item)) continue;
-              if (item?.id) byId.set(String(item.id), item);
-            }
-            const anon: any[] = [];
-            for (const item of localArr) {
-              if (item?.id) byId.set(String(item.id), item);
-              else if (item) anon.push(item);
-            }
-            return [...Array.from(byId.values()), ...anon];
-          };
-          store = {
-            ...store,
-            clients: mergeById(cloudStore.clients, store.clients),
-            quotes: mergeById(cloudStore.quotes, store.quotes),
-            signed_contracts: mergeById(cloudStore.signed_contracts, store.signed_contracts),
-            wedding_diaries: mergeById(cloudStore.wedding_diaries, store.wedding_diaries),
-            quote_changes: mergeById(cloudStore.quote_changes, store.quote_changes),
-            blog_posts: mergeById(cloudStore.blog_posts, store.blog_posts),
-            service_tickets: mergeById(cloudStore.service_tickets, store.service_tickets),
-            final_contracts: mergeById(cloudStore.final_contracts, store.final_contracts),
-          };
+          store = mergeColdStoreWithCloud(cloudStore, store, {
+            authoritativeDemoState: options?.authoritativeDemoState,
+          });
           saveStore(store);
         }
         scopeHydratedAt.r2 = Date.now();
-      } catch {
-        // se R2 assente o vuoto, prosegue con lo store corrente
+      } catch (readErr: any) {
+        const isNotFound =
+          readErr?.name === "NoSuchKey" ||
+          readErr?.Code === "NoSuchKey" ||
+          readErr?.$metadata?.httpStatusCode === 404;
+        if (!isNotFound) {
+          console.error(
+            "[cloudStoreSync] ABORT scrittura R2 su istanza cold: lettura preventiva fallita:",
+            readErr?.message || readErr
+          );
+          logSyncErrorThrottled("CLOUD_SYNC_R2_COLD_READ_ABORT", readErr);
+          return { ok: false, error: "r2_cold_merge_read_failed" };
+        }
+        scopeHydratedAt.r2 = Date.now();
       }
     }
 

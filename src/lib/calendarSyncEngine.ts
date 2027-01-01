@@ -17,6 +17,7 @@ import {
   buildOptionGCalPairPayloads,
   getGCalOptionsTargetCalendarId,
   isGCalOptionsWriteEnabled,
+  isPromotedRealEventFromOptionSlot,
   isSafeToDeleteAsOptionOnGCal,
   type ManagedGCalEntityType,
 } from "./optionGuard";
@@ -861,7 +862,7 @@ export function reconcileInboundGCalItems(params: {
   };
 
   const seenGcalIds = new Set<string>();
-  const nativeEvents: GoogleCalendarEvent[] = [];
+  const nativeEventsById = new Map<string, GoogleCalendarEvent>();
   const linkedUpdates: InboundReconciliationResult["linkedUpdates"] = [];
 
   for (const item of params.items || []) {
@@ -872,6 +873,7 @@ export function reconcileInboundGCalItems(params: {
 
     seenGcalIds.add(item.id);
     const priv = item.extendedProperties?.private;
+    let promotedFromOptionSlot = false;
 
     if (priv?.tdaSource === "ecosistema-tda" && priv?.tdaEntityId && priv?.tdaEntityType) {
       const entityType = priv.tdaEntityType as ManagedGCalEntityType;
@@ -880,43 +882,65 @@ export function reconcileInboundGCalItems(params: {
       const existingLink = syncLinks[linkKey];
 
       const itemSummary = String(item.summary || "").trim();
-      const itemDate = start.slice(0, 10);
-      const oldDate = existingLink?.start ? existingLink.start.slice(0, 10) : "";
-      const wasQuestion = existingLink?.summary ? existingLink.summary.trim().startsWith("?") : false;
-      const isQuestionNow = itemSummary.startsWith("?");
-
-      const dateChanged = Boolean(oldDate && itemDate && itemDate !== oldDate);
-      const timeChanged = Boolean(
-        entityType === "appointment" && existingLink?.start && existingLink.start.slice(0, 16) !== start.slice(0, 16)
-      );
-      const questionRemoved = wasQuestion && !isQuestionNow;
-
-      if (entityType !== "option_slot" && (dateChanged || timeChanged || questionRemoved)) {
-        linkedUpdates.push({
+      if (isPromotedRealEventFromOptionSlot(entityType, itemSummary)) {
+        // Roberto ha rinominato uno slot opzione su Google Calendar in un evento reale confermato
+        // (es. "Ricevimento prenotato semiesclusiva ..."): conserva il marker `promotedToRealEvent: true`
+        // così lo sweep non ricrea mai uno slot "OPZIONE ..." duplicato e marca lo storico `opzione_convertita`,
+        // mentre l'evento viene importato regolarmente in Supabase/Calendario.
+        promotedFromOptionSlot = true;
+        syncLinks[linkKey] = {
           entityType,
           entityId,
-          newStart: start,
-          newSummary: itemSummary,
-          questionRemoved,
-        });
+          calendarId: item.calendarId || existingLink?.calendarId || "primary",
+          gcalEventId: item.id,
+          lastHash:
+            existingLink?.lastHash ||
+            hashPayload({ summary: itemSummary, start, end, description: item.description }),
+          lastSyncedAt: nowIso,
+          lastGcalUpdated: item.updated || nowIso,
+          summary: itemSummary,
+          start,
+          promotedToRealEvent: true,
+        };
+      } else {
+        const itemDate = start.slice(0, 10);
+        const oldDate = existingLink?.start ? existingLink.start.slice(0, 10) : "";
+        const wasQuestion = existingLink?.summary ? existingLink.summary.trim().startsWith("?") : false;
+        const isQuestionNow = itemSummary.startsWith("?");
+
+        const dateChanged = Boolean(oldDate && itemDate && itemDate !== oldDate);
+        const timeChanged = Boolean(
+          entityType === "appointment" && existingLink?.start && existingLink.start.slice(0, 16) !== start.slice(0, 16)
+        );
+        const questionRemoved = wasQuestion && !isQuestionNow;
+
+        if (entityType !== "option_slot" && (dateChanged || timeChanged || questionRemoved)) {
+          linkedUpdates.push({
+            entityType,
+            entityId,
+            newStart: start,
+            newSummary: itemSummary,
+            questionRemoved,
+          });
+        }
+
+        syncLinks[linkKey] = {
+          entityType,
+          entityId,
+          calendarId: item.calendarId || existingLink?.calendarId || "primary",
+          gcalEventId: item.id,
+          lastHash:
+            existingLink?.lastHash ||
+            hashPayload({ summary: itemSummary, start, end, description: item.description }),
+          lastSyncedAt: nowIso,
+          lastGcalUpdated: item.updated || nowIso,
+          summary: itemSummary,
+          start,
+        };
+
+        // Evento di proprietà TDA già mostrato dalle entità native del gestionale: non duplicare in gcalEvents.
+        continue;
       }
-
-      syncLinks[linkKey] = {
-        entityType,
-        entityId,
-        calendarId: item.calendarId || existingLink?.calendarId || "primary",
-        gcalEventId: item.id,
-        lastHash:
-          existingLink?.lastHash ||
-          hashPayload({ summary: itemSummary, start, end, description: item.description }),
-        lastSyncedAt: nowIso,
-        lastGcalUpdated: item.updated || nowIso,
-        summary: itemSummary,
-        start,
-      };
-
-      // Evento di proprietà TDA già mostrato dalle entità native del gestionale: non duplicare in gcalEvents.
-      continue;
     }
 
     const parsed = parseGCalEvent({
@@ -932,7 +956,7 @@ export function reconcileInboundGCalItems(params: {
       attendees: item.attendees,
       updated: item.updated,
       etag: item.etag,
-      extendedProperties: item.extendedProperties,
+      extendedProperties: promotedFromOptionSlot ? undefined : item.extendedProperties,
     });
 
     const manualOv = resolveManualOverrideForEvent(
@@ -955,14 +979,15 @@ export function reconcileInboundGCalItems(params: {
       parsed.client_id = undefined;
       parsed.client_nome = undefined;
       parsed.has_incomplete_data = false;
-      nativeEvents.push(parsed);
+      nativeEventsById.set(String(parsed.gcal_id || parsed.id), parsed);
       continue;
     }
 
     const client = matchOrCreateClient(parsed, manualOv, nowIso);
     parsed.client_id = client.id;
-    nativeEvents.push(parsed);
+    nativeEventsById.set(String(parsed.gcal_id || parsed.id), parsed);
   }
+  const nativeEvents: GoogleCalendarEvent[] = Array.from(nativeEventsById.values());
 
   // Archivio Storico Permanente Cumulativo:
   // qualsiasi evento già importato con data precedente alla finestra mobile (-4 anni)
@@ -1156,16 +1181,40 @@ export function reconcileIncrementalGCalDelta(params: {
     if (v?.gcalEventId) linkByGcalId.set(String(v.gcalEventId), { linkKey: k, link: v });
   }
 
+  // Pre-scansione anti-cancellazione per spostamenti tra calendari (es. Segreteria <-> Pagodina):
+  // quando un evento viene spostato di calendario su Google Calendar mantiene lo stesso `id`,
+  // emettendo `confirmed` sul calendario destinazione e `cancelled` sul calendario origine.
+  const activeCalendarByGcalId = new Map<string, string>();
+  for (const item of params.changedItems || []) {
+    if (!item?.id || item.status === "cancelled") continue;
+    const gid = String(item.id).trim();
+    if (gid) activeCalendarByGcalId.set(gid, String(item.calendarId || ""));
+  }
+
   for (const item of params.changedItems || []) {
     if (!item?.id) continue;
     const gid = String(item.id).trim();
     if (!gid) continue;
 
     if (item.status === "cancelled") {
-      upsertedEventsMap.delete(gid);
-      deletedGcalIdsSet.add(gid);
       const prevEv = params.existingEventsByGcalId.get(gid);
       const linkEntry = linkByGcalId.get(gid);
+      // 1) Se lo stesso gcal_id è attivo su un altro calendario in questo stesso batch, è uno spostamento: NON cancellare!
+      if (activeCalendarByGcalId.has(gid)) {
+        continue;
+      }
+      // 2) Se il webhook `cancelled` arriva in ritardo dal vecchio calendario mentre l'evento (nativo o gestito TDA) vive già su un altro calendario, NON cancellare!
+      const knownCalId = prevEv?.calendar_id || linkEntry?.link.calendarId;
+      if (
+        knownCalId &&
+        item.calendarId &&
+        String(knownCalId).trim() !== String(item.calendarId).trim()
+      ) {
+        continue;
+      }
+
+      upsertedEventsMap.delete(gid);
+      deletedGcalIdsSet.add(gid);
       const linkedQuote =
         (prevEv?.tda_entity_id ? params.existingQuotesByKey.get(String(prevEv.tda_entity_id)) : undefined) ||
         params.existingQuotesByKey.get(`gcal-ev-${gid}`);
@@ -1226,6 +1275,7 @@ export function reconcileIncrementalGCalDelta(params: {
     if (!start) continue;
     const end = item.end?.dateTime || item.end?.date || start;
     const priv = item.extendedProperties?.private;
+    let promotedFromOptionSlot = false;
 
     if (priv?.tdaSource === "ecosistema-tda" && priv?.tdaEntityId && priv?.tdaEntityType) {
       const entityType = priv.tdaEntityType as ManagedGCalEntityType;
@@ -1234,35 +1284,57 @@ export function reconcileIncrementalGCalDelta(params: {
       const existingLink = syncLinks[linkKey];
 
       const itemSummary = String(item.summary || "").trim();
-      const itemDate = start.slice(0, 10);
-      const oldDate = existingLink?.start ? existingLink.start.slice(0, 10) : "";
-      const wasQuestion = existingLink?.summary ? existingLink.summary.trim().startsWith("?") : false;
-      const isQuestionNow = itemSummary.startsWith("?");
-      const dateChanged = Boolean(oldDate && itemDate && itemDate !== oldDate);
-      const timeChanged = Boolean(
-        entityType === "appointment" && existingLink?.start && existingLink.start.slice(0, 16) !== start.slice(0, 16)
-      );
-      const questionRemoved = wasQuestion && !isQuestionNow;
+      if (isPromotedRealEventFromOptionSlot(entityType, itemSummary)) {
+        // Roberto ha rinominato lo slot opzione in un evento confermato reale su Google Calendar:
+        // conserva `promotedToRealEvent: true` (blocca respawn "OPZIONE ..." e converte lo storico)
+        // e lascia importare l'evento confermato in Supabase/Calendario.
+        promotedFromOptionSlot = true;
+        syncLinks[linkKey] = {
+          entityType,
+          entityId,
+          calendarId: item.calendarId || existingLink?.calendarId || "primary",
+          gcalEventId: gid,
+          lastHash:
+            existingLink?.lastHash ||
+            hashPayload({ summary: itemSummary, start, end, description: item.description }),
+          lastSyncedAt: nowIso,
+          lastGcalUpdated: item.updated || nowIso,
+          summary: itemSummary,
+          start,
+          promotedToRealEvent: true,
+        };
+        syncLinksChanged = true;
+      } else {
+        const itemDate = start.slice(0, 10);
+        const oldDate = existingLink?.start ? existingLink.start.slice(0, 10) : "";
+        const wasQuestion = existingLink?.summary ? existingLink.summary.trim().startsWith("?") : false;
+        const isQuestionNow = itemSummary.startsWith("?");
+        const dateChanged = Boolean(oldDate && itemDate && itemDate !== oldDate);
+        const timeChanged = Boolean(
+          entityType === "appointment" && existingLink?.start && existingLink.start.slice(0, 16) !== start.slice(0, 16)
+        );
+        const questionRemoved = wasQuestion && !isQuestionNow;
 
-      if (entityType !== "option_slot" && (dateChanged || timeChanged || questionRemoved)) {
-        linkedUpdates.push({ entityType, entityId, newStart: start, newSummary: itemSummary, questionRemoved });
+        if (entityType !== "option_slot" && (dateChanged || timeChanged || questionRemoved)) {
+          linkedUpdates.push({ entityType, entityId, newStart: start, newSummary: itemSummary, questionRemoved });
+        }
+
+        syncLinks[linkKey] = {
+          entityType,
+          entityId,
+          calendarId: item.calendarId || existingLink?.calendarId || "primary",
+          gcalEventId: gid,
+          lastHash:
+            existingLink?.lastHash ||
+            hashPayload({ summary: itemSummary, start, end, description: item.description }),
+          lastSyncedAt: nowIso,
+          lastGcalUpdated: item.updated || nowIso,
+          summary: itemSummary,
+          start,
+        };
+        syncLinksChanged = true;
+        continue;
       }
-
-      syncLinks[linkKey] = {
-        entityType,
-        entityId,
-        calendarId: item.calendarId || existingLink?.calendarId || "primary",
-        gcalEventId: gid,
-        lastHash:
-          existingLink?.lastHash ||
-          hashPayload({ summary: itemSummary, start, end, description: item.description }),
-        lastSyncedAt: nowIso,
-        lastGcalUpdated: item.updated || nowIso,
-        summary: itemSummary,
-        start,
-      };
-      syncLinksChanged = true;
-      continue;
     }
 
     const parsed = parseGCalEvent({
@@ -1278,7 +1350,7 @@ export function reconcileIncrementalGCalDelta(params: {
       attendees: item.attendees,
       updated: item.updated,
       etag: item.etag,
-      extendedProperties: item.extendedProperties,
+      extendedProperties: promotedFromOptionSlot ? undefined : item.extendedProperties,
     });
 
     const manualOv = resolveManualOverrideForEvent(manualOverrides, parsed, `gcal-ev-${gid}`);
@@ -1535,7 +1607,8 @@ export async function syncGoogleCalendarLive(options?: {
   }
 
   const lockOwner = `sync-${crypto.randomUUID().slice(0, 8)}`;
-  const acquired = await acquireGCalSyncLock(lockOwner, 45_000).catch(() => false);
+  const lockTtlMs = options?.fullSync ? 90_000 : 45_000;
+  const acquired = await acquireGCalSyncLock(lockOwner, lockTtlMs).catch(() => false);
   if (!acquired) {
     if (options?.force) {
       await markGCalSyncDirty().catch(() => undefined);

@@ -388,15 +388,33 @@ export async function loadCalendarioPageData(options: {
       .sort((a, b) => `${a.nome} ${a.cognome}`.localeCompare(`${b.nome} ${b.cognome}`));
   }
 
+  const activeGCalIdsInWindow = new Set<string>(
+    resolvedWindowGCal.map((ev) => String(ev?.gcal_id || ev?.id || "").replace(/^gcal-/i, "").trim()).filter(Boolean)
+  );
+  const hasAuthoritativeGCalWindow = sbPrimary && Array.isArray(sbGCalWindow);
+
   const mergedApptsMap = new Map<string, Appointment>();
   for (const a of sbWindowAppointments || []) {
     if (a && a.id && a.stato !== "annullato" && a.dataAppuntamento) {
-      mergedApptsMap.set(String(a.id), a);
+      const idStr = String(a.id);
+      // Se l'appuntamento era specchiato da Google Calendar (`gcal-appt-...`) ma è stato cancellato
+      // sul Google Calendar (non più in `gcal_events`), conserva lo storico in DB ma non mostrarlo come visita attiva.
+      if (hasAuthoritativeGCalWindow && idStr.startsWith("gcal-appt-")) {
+        const gcalKey = idStr.slice("gcal-appt-".length);
+        if (gcalKey && !activeGCalIdsInWindow.has(gcalKey)) continue;
+      }
+      mergedApptsMap.set(idStr, a);
     }
   }
   for (const a of Array.isArray(store.appointments) ? store.appointments : []) {
-    if (a && a.id && a.stato !== "annullato" && a.dataAppuntamento && !mergedApptsMap.has(String(a.id))) {
-      mergedApptsMap.set(String(a.id), a);
+    if (a && a.id && a.stato !== "annullato" && a.dataAppuntamento) {
+      const idStr = String(a.id);
+      if (mergedApptsMap.has(idStr)) continue;
+      if (hasAuthoritativeGCalWindow && idStr.startsWith("gcal-appt-")) {
+        const gcalKey = idStr.slice("gcal-appt-".length);
+        if (gcalKey && !activeGCalIdsInWindow.has(gcalKey)) continue;
+      }
+      mergedApptsMap.set(idStr, a);
     }
   }
   const localAppointments = Array.from(mergedApptsMap.values());

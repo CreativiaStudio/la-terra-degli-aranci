@@ -253,6 +253,9 @@ export async function saveCoccolaCustomTextAction(input: {
     const quoteId = String(input?.quoteId || '').trim();
     if (!quoteId) return { success: false, error: 'Evento non specificato.' };
     const isDemoTarget = isDemoEntity({ id: quoteId });
+    if (isDemoTarget) {
+      await hydrateStoreFromCloud({ scopes: ['r2'] }).catch(() => undefined);
+    }
 
     const currentMap = isDemoTarget
       ? (((getStore() as any)?.coccola_custom_texts as CoccolaCustomTextsMap) || {})
@@ -279,7 +282,7 @@ export async function saveCoccolaCustomTextAction(input: {
       const store = getStore() as any;
       store.coccola_custom_texts = nextMap;
       saveStore(store);
-      await persistStoreToCloud(store, { skipSupabase: true }).catch(() => undefined);
+      await persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined);
     } else {
       const sbSafeMap: CoccolaCustomTextsMap = Object.fromEntries(
         Object.entries(nextMap).filter(([k]) => !isDemoEntity({ id: k }))
@@ -334,6 +337,9 @@ async function recordCoccolaLogEntry(input: {
 }): Promise<CoccolaLogEntry> {
   const quoteId = input.quoteId;
   const isDemoTarget = isDemoEntity({ id: quoteId });
+  if (isDemoTarget) {
+    await hydrateStoreFromCloud({ scopes: ['r2'] }).catch(() => undefined);
+  }
   const currentMap = isDemoTarget
     ? (((getStore() as any)?.coccola_logs as CoccolaLogsMap) || {})
     : (await readMetaPayloadFromSupabase<CoccolaLogsMap>('coccola_logs').catch(() => null)) || {};
@@ -355,7 +361,7 @@ async function recordCoccolaLogEntry(input: {
     const store = getStore() as any;
     store.coccola_logs = nextMap;
     saveStore(store);
-    await persistStoreToCloud(store, { skipSupabase: true }).catch(() => undefined);
+    await persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined);
   } else {
     const sbSafeMap: CoccolaLogsMap = Object.fromEntries(
       Object.entries(nextMap).filter(([k]) => !isDemoEntity({ id: k }))

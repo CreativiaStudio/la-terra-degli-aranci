@@ -18,7 +18,7 @@
  */
 
 import type { Quote } from "./localDb";
-import { isQuestionMarkUnpaidEvent } from "./gcalSmartParser";
+import { isPrivateOrPersonalGCalEvent, isQuestionMarkUnpaidEvent } from "./gcalSmartParser";
 
 /* ------------------------------------------------------------------ */
 /* Tipi                                                                */
@@ -348,6 +348,9 @@ export function checkVenueConflict(
     if (onlyDate((quote as Record<string, any>).data_evento) !== target) continue;
 
     if (deriveEventStage(quote).stage === "archiviato") continue;
+    const rawKind = str((quote as Record<string, any>).event_kind).toLowerCase();
+    if (rawKind === "interno" || rawKind === "appuntamento") continue;
+    if (isPrivateOrPersonalGCalEvent(quote as Record<string, any>)) continue;
 
     const quoteTurno = resolveQuoteTurno(quote);
     const sameTurno = !quoteTurno || !turnoTarget || quoteTurno === turnoTarget;

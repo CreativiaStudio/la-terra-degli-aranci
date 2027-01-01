@@ -5,7 +5,7 @@ import {
   type EmailOutboxRecord,
   type EmailSuppressionRecord,
 } from "./localDb";
-import { persistStoreToCloud } from "./cloudStoreSync";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "./cloudStoreSync";
 import { isDemoEntity } from "./demoRolePlay";
 import { logActivity, logError } from "./blackbox";
 import {
@@ -252,6 +252,7 @@ export async function getEmailOutboxRecords(options?: {
   includeDemo?: boolean;
 }): Promise<EmailOutboxRecord[]> {
   const includeDemo = options?.includeDemo !== false;
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
   const store = getStore();
   const localRecords = Array.isArray(store.email_outbox) ? store.email_outbox : [];
   const sbRecords = isSupabasePrimaryEnabled()
@@ -270,6 +271,7 @@ export async function getEmailOutboxRecords(options?: {
 
 /** Legge la mappa delle suppression (bounce permanenti e complaint). */
 export async function getEmailSuppressionMap(): Promise<Record<string, EmailSuppressionRecord>> {
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
   const store = getStore();
   const localMap =
     store.email_suppressions && typeof store.email_suppressions === "object"
@@ -297,20 +299,29 @@ async function saveOutboxRecords(
   records: EmailOutboxRecord[],
   options: { isDemoTarget?: boolean } = {}
 ): Promise<void> {
-  const capped = records
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+  const store = getStore();
+  const existingLocal = Array.isArray(store.email_outbox) ? store.email_outbox : [];
+  const byId = new Map<string, EmailOutboxRecord>();
+  for (const r of existingLocal) {
+    if (r?.id) byId.set(r.id, r);
+  }
+  for (const r of records) {
+    if (r?.id) byId.set(r.id, r);
+  }
+  const capped = Array.from(byId.values())
     .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
     .slice(0, MAX_OUTBOX_RECORDS);
 
-  const store = getStore();
   store.email_outbox = capped;
   saveStore(store);
 
   if (options.isDemoTarget) {
-    await persistStoreToCloud(store, { skipSupabase: true }).catch(() => undefined);
+    await persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined);
     return;
   }
 
-  await persistStoreToCloud(store).catch(() => undefined);
+  await persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined);
   if (isSupabasePrimaryEnabled()) {
     const nonDemoOnly = capped.filter(
       (r) => !r.is_demo && !isDemoEntity({ id: r.quoteId, email: r.to })
@@ -322,17 +333,22 @@ async function saveOutboxRecords(
 async function saveSuppressionMap(
   suppressions: Record<string, EmailSuppressionRecord>
 ): Promise<void> {
-  const cleanMap: Record<string, EmailSuppressionRecord> = {};
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
+  const store = getStore();
+  const cleanMap: Record<string, EmailSuppressionRecord> = {
+    ...(store.email_suppressions && typeof store.email_suppressions === "object"
+      ? store.email_suppressions
+      : {}),
+  };
   for (const [k, v] of Object.entries(suppressions || {})) {
     const lower = String(k || "").trim().toLowerCase();
     if (!lower || !v || isDemoEntity({ email: lower })) continue;
     cleanMap[lower] = { ...v, email: lower };
   }
 
-  const store = getStore();
   store.email_suppressions = cleanMap;
   saveStore(store);
-  await persistStoreToCloud(store).catch(() => undefined);
+  await persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined);
 
   if (isSupabasePrimaryEnabled()) {
     await writeMetaPayloadToSupabase(EMAIL_SUPPRESSIONS_META_KEY, cleanMap).catch(() => undefined);

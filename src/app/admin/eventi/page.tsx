@@ -6,6 +6,7 @@ import {
   collectPaymentsForEvent,
   formatClientCode,
   formatEventCode,
+  isPrivateOrPersonalGCalEvent,
   isQuestionMarkUnpaidEvent,
   mergePaymentsDeduplicated,
 } from "@/lib/gcalSmartParser";
@@ -112,6 +113,7 @@ export default async function EventiPage() {
     }
     const eventKind = String(q.event_kind ?? "").trim().toLowerCase();
     if (eventKind === "interno" || eventKind === "appuntamento") return false;
+    if (isPrivateOrPersonalGCalEvent(q)) return false;
     if (statusLower === "firmato") return true;
     if (q.signed_at || q.data_firma) return true;
     if (isQuestionMarkUnpaidEvent(q)) return true;

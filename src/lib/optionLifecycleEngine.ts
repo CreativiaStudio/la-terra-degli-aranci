@@ -36,7 +36,8 @@ import {
 } from "./calendarSyncEngine";
 import { sendSesEmail } from "./emailSes";
 import { isDemoEntity } from "./demoRolePlay";
-import { persistStoreToCloud } from "./cloudStoreSync";
+import { hydrateStoreFromCloud, persistStoreToCloud } from "./cloudStoreSync";
+import { upsertQuotesToSupabase } from "./supabaseDb";
 import { logActivity } from "./blackbox";
 
 export {
@@ -228,15 +229,25 @@ export async function runOptionLifecycleSweep(
     errors: [],
   };
 
+  // Idrata sempre lo snapshot cifrato R2 su istanze serverless cold prima di leggere opzioni CRM o persistere
+  await hydrateStoreFromCloud({ scopes: ["r2"] }).catch(() => undefined);
   const store = getStore();
   const cloudState = await getGCalSyncStateCloud();
-  const clients = Array.isArray(store.clients) ? store.clients : [];
+  const clientsById = new Map<string, any>();
+  for (const c of Array.isArray(store.clients) ? store.clients : []) {
+    if (c?.id) clientsById.set(String(c.id), c);
+  }
+  for (const c of Array.isArray(cloudState.clients) ? cloudState.clients : []) {
+    if (c?.id) clientsById.set(String(c.id), c);
+  }
+  const clients = Array.from(clientsById.values());
   const quotes = Array.isArray(store.quotes) ? store.quotes : [];
   const gcalEvents = Array.isArray(cloudState.events) ? cloudState.events : [];
   const syncLinks = cloudState.syncLinks || {};
   const confirmedPool = collectConfirmedQuotes(quotes, gcalEvents);
 
   const handledGCalEventIds = new Set<string>();
+  const changedQuoteIds = new Set<string>();
   let storeChanged = false;
 
   // FASE A — Opzioni rapide gestite nel CRM
@@ -268,6 +279,7 @@ export async function runOptionLifecycleSweep(
     );
     const confirmedMatch =
       explicitConversion ||
+      (slotLink?.promotedToRealEvent ? { id: slotLink.gcalEventId || opt.quoteId } : undefined) ||
       confirmedPool.find((cq: any) => {
         if (opt.clientId && cq?.client_id && cq.client_id !== opt.clientId) return false;
         if (!opt.clientId && !cq?.client_id) return false;
@@ -278,10 +290,14 @@ export async function runOptionLifecycleSweep(
     if (confirmedMatch) {
       if (markQuickOptionConvertedLocal(opt.quoteId, String(confirmedMatch.id || opt.quoteId))) {
         storeChanged = true;
+        changedQuoteIds.add(opt.quoteId);
         report.confirmedOptionsConverted++;
       }
       if (!isDemo && writeEnabled) {
-        for (const entityType of ["option_deadline", "option_slot", "option"] as const) {
+        const typesToClean: Array<"option_deadline" | "option_slot" | "option"> = slotLink?.promotedToRealEvent
+          ? ["option_deadline", "option"]
+          : ["option_deadline", "option_slot", "option"];
+        for (const entityType of typesToClean) {
           const del = await deleteEntityFromGCal(entityType, opt.quoteId, {
             reason: "confirmed",
             todayIso,
@@ -298,6 +314,7 @@ export async function runOptionLifecycleSweep(
       // Prima blindiamo lo storico nel CRM (mai perdere la traccia del percorso cliente)
       if (markQuickOptionExpiredLocal(opt.quoteId)) {
         storeChanged = true;
+        changedQuoteIds.add(opt.quoteId);
         report.expiredCrmClosed++;
       }
       if (!isDemo) {
@@ -417,7 +434,8 @@ export async function runOptionLifecycleSweep(
       todayIso
     );
 
-    if (classification.outcome === "confirmed") {
+    const rawSlotLink = syncLinks[`option_slot:${optionKey}`];
+    if (classification.outcome === "confirmed" || rawSlotLink?.promotedToRealEvent) {
       // Prima snapshot storico CRM, poi eventuale pulizia GCal con Hard Gate reason='confirmed'
       if (
         saveExpiredOptionHistorySnapshotLocal({
@@ -431,6 +449,7 @@ export async function runOptionLifecycleSweep(
         })
       ) {
         storeChanged = true;
+        changedQuoteIds.add(snapshotId);
         report.expiredGCalRawSnapshotted++;
       }
       report.confirmedOptionsConverted++;
@@ -443,12 +462,14 @@ export async function runOptionLifecycleSweep(
         });
         if (delRaw.deleted) report.expiredGCalDeleted++;
         if (delRaw.blockedReason) report.blockedByHardGate++;
-        const delSlot = await deleteEntityFromGCal("option_slot", optionKey, {
-          reason: "confirmed",
-          todayIso,
-        });
-        if (delSlot.deleted) report.expiredGCalDeleted++;
-        if (delSlot.blockedReason) report.blockedByHardGate++;
+        if (!rawSlotLink?.promotedToRealEvent) {
+          const delSlot = await deleteEntityFromGCal("option_slot", optionKey, {
+            reason: "confirmed",
+            todayIso,
+          });
+          if (delSlot.deleted) report.expiredGCalDeleted++;
+          if (delSlot.blockedReason) report.blockedByHardGate++;
+        }
       }
       continue;
     }
@@ -467,6 +488,7 @@ export async function runOptionLifecycleSweep(
         })
       ) {
         storeChanged = true;
+        changedQuoteIds.add(snapshotId);
         report.expiredGCalRawSnapshotted++;
       }
 
@@ -495,7 +517,28 @@ export async function runOptionLifecycleSweep(
             todayIso,
           });
           if (delSlot.deleted) report.expiredGCalDeleted++;
-          if (delSlot.blockedReason) report.blockedByHardGate++;
+          if (delSlot.blockedReason) {
+            report.blockedByHardGate++;
+            // Se l'Hard Gate ha protetto lo slot perché Roberto l'ha rinominato in evento confermato (incluso prefisso '?'),
+            // aggiorna lo snapshot CRM da 'scaduto' a 'opzione_convertita'
+            if (
+              delSlot.blockedReason === "protected_real_event_title" ||
+              delSlot.blockedReason === "managed_event_renamed_protected" ||
+              delSlot.blockedReason === "question_mark_confirmed_event_protected"
+            ) {
+              saveExpiredOptionHistorySnapshotLocal({
+                snapshotId,
+                clientId: client?.id,
+                clientName,
+                targetEventDate: targetIso || expiryIso,
+                expiryDate: expiryIso,
+                summary: ev.summary,
+                outcome: "opzione_convertita",
+              });
+              storeChanged = true;
+              changedQuoteIds.add(snapshotId);
+            }
+          }
         } else {
           report.expiredGCalDryRunSkipped++;
         }
@@ -522,7 +565,7 @@ export async function runOptionLifecycleSweep(
         expiryDate: expiryIso,
         formula: mappedFormula,
       });
-      if (!syncLinks[`option_slot:${optionKey}`]?.gcalEventId) {
+      if (!rawSlotLink?.gcalEventId && !rawSlotLink?.promotedToRealEvent) {
         const resSlot = await upsertGCalEntityEvent({
           ...slotPayload,
           targetCalendarIdOverride: ev.calendar_id,
@@ -563,7 +606,18 @@ export async function runOptionLifecycleSweep(
   }
 
   if (storeChanged) {
-    await persistStoreToCloud().catch(() => undefined);
+    // Scrive su R2 senza mai sovrascrivere in blocco clients/appointments/payments su Supabase con snapshot R2 stantii;
+    // aggiorna su Supabase SOLO i record quote/snapshot effettivamente modificati dallo sweep!
+    const latestStore = getStore();
+    const changedRealQuotes = (latestStore.quotes || []).filter(
+      (q: any) => q?.id && changedQuoteIds.has(String(q.id)) && !isDemoEntity(q)
+    );
+    await Promise.all([
+      persistStoreToCloud(undefined, { skipSupabase: true }).catch(() => undefined),
+      changedRealQuotes.length > 0
+        ? upsertQuotesToSupabase(changedRealQuotes).catch(() => undefined)
+        : Promise.resolve(),
+    ]);
   }
 
   logActivity({

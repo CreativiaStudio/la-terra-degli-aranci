@@ -31,6 +31,8 @@ export interface GCalSyncLink {
   lastGcalUpdated?: string;
   summary?: string;
   start?: string;
+  /** true se Roberto ha rinominato uno slot opzione su GCal in un evento confermato reale: evita respawn "OPZIONE ..." e segna l'opzione come convertita. */
+  promotedToRealEvent?: boolean;
 }
 
 export interface GCalSyncAnomaly {
